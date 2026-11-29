@@ -100,6 +100,23 @@ export interface Guidance {
   one_time_stats?: { n: number; decided_90: number; rebooked_90: number | null; decided: number; rebooked_120: number | null } | null;
 }
 
+export interface DecisionOption { key: string; label: string; rank: number | null; avg_cost: number | null; no_cost: boolean; credit: boolean }
+export interface DecisionLog {
+  id: number; chosen_response: string; chosen_label: string; chosen_rank: number | null; chosen_by_name: string | null;
+  approved_by: string | null; approval_link: string | null; real_cost: number; root_cause: string | null; note: string | null; decided_on: string;
+  shown: { rank: number; response: string; label: string }[];
+}
+export interface CustomerCredit {
+  id: number; record_id: number | null; customer_name: string | null; amount: number; reason: string | null; issued_by_name: string | null;
+  issued_on: string; expires_on: string | null; redeemed_on: string | null; redeemed_booking_id: number | null; redeemed_by_name: string | null; voided_on: string | null;
+  status: 'open' | 'redeemed' | 'expired' | 'voided';
+}
+export interface Decisions {
+  options: DecisionOption[]; causes: { key: string; label: string }[]; guessed_cause: string | null;
+  credit_amounts: number[]; credit_expiry_days: number; log: DecisionLog[]; credits: CustomerCredit[];
+}
+export interface DecisionForm { chosen_response: string; real_cost: string; approved_by?: string; approval_link?: string; root_cause?: string; note?: string; credit_amount?: string; credit_expires_on?: string }
+
 export interface AdjustmentMeta { categories: string[]; net_impacts: string[]; reason_max: number; sheet_url: string | null; mode: 'live' | 'sandbox' | 'not_set_up' }
 export interface AdjustmentForm {
   cleaner_name: string; amount: string; category: string; reason: string; customer_name: string; net_impact: string;
@@ -126,6 +143,10 @@ export const tracker = {
   list: (p: { view: string; sort?: string; dir?: string; q?: string }) => call<ComplaintList>('GET', `/tracker/complaints${qs(p)}`),
   get: (id: number) => call<ComplaintDetail>('GET', `/tracker/complaints/${id}`),
   guidance: (id: number) => call<Guidance>('GET', `/tracker/complaints/${id}/guidance`),
+  decisions: (id: number) => call<Decisions>('GET', `/tracker/complaints/${id}/decisions`),
+  logDecision: (id: number, body: DecisionForm) => call<Decisions>('POST', `/tracker/complaints/${id}/decisions`, body),
+  credits: () => call<{ credits: CustomerCredit[]; open: number; open_total: number }>('GET', '/tracker/credits'),
+  setCredit: (id: number, body: { action: 'redeem' | 'void' | 'reopen'; booking_id?: string }) => call<CustomerCredit>('POST', `/tracker/credits/${id}`, body),
   create: (body: ComplaintPatch) => call<ComplaintDetail>('POST', '/tracker/complaints', body),
   patch: (id: number, body: ComplaintPatch) => call<ComplaintDetail>('PATCH', `/tracker/complaints/${id}`, body),
   bulk: (ids: number[], patch: ComplaintPatch) => call<{ updated: number }>('POST', '/tracker/complaints/bulk', { ids, patch }),
