@@ -420,7 +420,7 @@ function PlaybookTab({ period, isAdmin, onSetCauses }: { period: Period; isAdmin
 
       <section className="card">
         <h2>What we did: retention and real cost of each response</h2>
-        <p className="muted small">Each case is counted at the biggest thing we gave. Refunds are grouped by size (we've actually given 20%, 30%, 40%, 50% and full). Escalated cases are left out (they're never on the ladder). A reclean costs its hours times the wage of the cleaner who did it. Refunds and price adjustments come from Launch27.</p>
+        <p className="muted small">Each case is counted at the biggest thing we gave. Refunds are grouped by size (we've actually given 20%, 30%, 40%, 50% and full). Escalated cases are left out (they're never on the ladder). A reclean costs its hours times the wage of the cleaner who did it. Refunds come from Launch27.</p>
         <div className="table-scroll">
           <table>
             <thead><tr><th>Response</th><th>Level</th><th>Cases</th>{STAT_HEADS}</tr></thead>

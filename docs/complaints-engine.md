@@ -453,8 +453,12 @@ What changed (`hints.js`, `relinkSystemSenders` in `service.js`, migration 0050)
   client-value split are off the page (the data is still stored).
 - **Average cost** is shown first over the cases where we gave something (`avg_cost_given`),
   then across every case. The all-case average is pulled down by every apology that cost nothing.
-- **Money comes from Launch27**: refunds on the booking, and a price adjustment in the client's
-  favour on it (stored as a credit). A Slack refund post only fills in where Launch27 shows none.
+- **Money comes from Launch27**: refunds on the booking. A Slack refund post only fills in where
+  Launch27 shows none. Price adjustments are NOT counted: for one day (Nov 29 2026) a price
+  adjustment in the client's favour was stored as a credit, and it put $21,000 on 110 cases,
+  because most adjustments are standing price changes on the plan. Those lines are removed at
+  start-up; adjustments are now only counted in the log (`price_adjustments`), with how many
+  carry a comment that reads like compensation.
 - **Root causes**: cases with none are sent to the Check accuracy tab ("No root cause yet") for
   the Office Manager to set.
 - Tables keep their column titles and first column in place while scrolling.
