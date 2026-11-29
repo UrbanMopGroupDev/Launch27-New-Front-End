@@ -1332,7 +1332,19 @@ a.seg-card { text-decoration: none; }
 
 .seg-table-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; border-bottom: 1px solid var(--border); }
 .seg-table-head h2 { margin: 0 0 2px; }
-.table-scroll { overflow-x: auto; }
+.table-scroll { overflow: auto; max-height: 72vh; border: 1px solid var(--border); border-radius: 8px; scrollbar-width: auto; scrollbar-color: #9aa5b1 #eef1f4;
+  background: linear-gradient(to right, #fff 30%, rgba(255,255,255,0)) left center / 40px 100% no-repeat local, linear-gradient(to left, #fff 30%, rgba(255,255,255,0)) right center / 40px 100% no-repeat local,
+    linear-gradient(to right, rgba(15,23,42,.16), rgba(15,23,42,0)) left center / 14px 100% no-repeat scroll, linear-gradient(to left, rgba(15,23,42,.16), rgba(15,23,42,0)) right center / 14px 100% no-repeat scroll; }
+.table-scroll::-webkit-scrollbar { height: 12px; width: 12px; }
+.table-scroll::-webkit-scrollbar-track { background: #eef1f4; }
+.table-scroll::-webkit-scrollbar-thumb { background: #9aa5b1; border-radius: 6px; border: 2px solid #eef1f4; }
+/* Column titles stay put while scrolling down; the first column stays put while scrolling sideways. */
+.table-scroll > table { border-collapse: separate; border-spacing: 0; }
+.table-scroll > table thead th { position: sticky; top: 0; z-index: 2; background: #f4f6f8; box-shadow: 0 1px 0 var(--border); }
+.table-scroll > table tr > :first-child { position: sticky; left: 0; z-index: 1; background: #fff; box-shadow: 1px 0 0 var(--border); }
+.table-scroll > table thead th:first-child { z-index: 3; background: #f4f6f8; }
+.table-scroll > table tr.cmp-group > th { background: #f4f6f8; }
+.cmp-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 14px; position: sticky; top: 0; z-index: 4; background: var(--bg, #f6f7f9); padding: 8px 0; }
 .seg-table { min-width: 860px; }
 .seg-table.compact { min-width: 0; }
 .seg-table th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 12px; font-weight: 600; }

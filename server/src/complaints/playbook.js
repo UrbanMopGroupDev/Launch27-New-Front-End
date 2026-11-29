@@ -33,15 +33,14 @@ const sum = (list) => list.reduce((s, c) => s + c.cost, 0);
 
 // Why a case has no saved/lost verdict. Every rate is "x of decided"; these are the rest.
 export const EXCLUDED_LABEL = {
-  one_time: 'one-time clients (measured on booking again instead)',
-  unmatched: 'not matched to a Launch27 client',
-  too_recent: 'not yet 60 days old',
+  one_time: 'one-time clients',
+  unmatched: 'client not identified in Launch27',
+  too_recent: 'too early to tell (under 60 days; 90 for one-time clients)',
   no_outcome: 'no outcome recorded',
 };
 function whyExcluded(c) {
-  if (c.one_time) return 'one_time';
   if (!c.l27_customer_id) return 'unmatched';
-  return c.age_days != null && c.age_days < 60 ? 'too_recent' : 'no_outcome';
+  return c.age_days != null && c.age_days < (c.one_time ? 90 : 60) ? 'too_recent' : 'no_outcome';
 }
 
 // Every figure comes with the case ids behind it, so the page can open the exact list.
@@ -50,8 +49,12 @@ function whyExcluded(c) {
 function outcomeStats(list) {
   const decided = list.filter((c) => c.outcome60 && c.outcome60 !== 'pending');
   const costs = list.map((c) => c.cost);
-  const of = (o) => decided.filter((c) => c.outcome60 === o);
-  const [saved, partial, lost] = [of('saved'), of('partial_save'), of('lost')];
+  const of = (...o) => decided.filter((c) => o.includes(c.outcome60));
+  // No "partial save" (Derek, Nov 28 2026): a client who left is lost. Rows stored under the old
+  // rule count as lost until they are recomputed. Whether a lost client also left a 1-2 star
+  // review is kept beside it, so responses that prevented reviews can still be seen.
+  const [saved, partial, lost] = [of('saved'), [], of('lost', 'partial_save')];
+  const lostReviewed = lost.filter((c) => c.review60 != null && c.review60 <= 2);
   const excluded = {};
   for (const c of list) if (!decided.includes(c)) (excluded[whyExcluded(c)] ||= []).push(c.id);
   return {
@@ -68,9 +71,18 @@ function outcomeStats(list) {
     lost: share(lost.length, decided.length),
     lost_n: lost.length,
     lost_ids: ids(lost),
+    lost_with_review_n: lostReviewed.length,
+    lost_with_review_ids: ids(lostReviewed),
+    lost_no_review_n: lost.length - lostReviewed.length,
+    lost_no_review_ids: ids(lost.filter((c) => !lostReviewed.includes(c))),
     excluded_n: list.length - decided.length,
     excluded,
     total_cost: r2(sum(list)),
+    // What it cost when we gave something: the average over the cases that have a cost at all.
+    // The all-case average (avg_cost) is pulled down by every apology that cost nothing.
+    costed_n: list.filter((c) => c.cost > 0).length,
+    costed_ids: ids(list.filter((c) => c.cost > 0)),
+    avg_cost_given: list.some((c) => c.cost > 0) ? r2(sum(list) / list.filter((c) => c.cost > 0).length) : null,
     avg_cost: list.length ? r2(sum(list) / list.length) : null,
     avg_cost_decided: decided.length ? r2(sum(decided) / decided.length) : null,
     median_cost: r2(median(costs)),
@@ -104,7 +116,7 @@ function oneTimeStats(list) {
   };
 }
 
-export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions = [], reviews = [], reviewTotals = null, visits = [], from, to, settings, today, mining = false }) {
+export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions = [], reviews = [], reviewTotals = null, baselineCosts = null, readWindows = null, visits = [], from, to, settings, today, mining = false, scope = 'all' }) {
   const byCase = (rows) => {
     const m = new Map();
     for (const r of rows) {
@@ -117,9 +129,16 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   const R = byCase(resolutions);
   const K = byCase(costs);
   const O = byCase(outcomes);
-  const rows = cases.map((c) => {
+  const everyRow = cases.map((c) => {
     const id = Number(c.id ?? c.case_id);
     const k = K.get(id) || [];
+    const o = O.get(id) || [];
+    const oneTime = !!c.one_time;
+    // One verdict for every client: kept or lost. A recurring client is kept when still
+    // booking at 60 days (the 90-day rule and two missed cycles decide "left"); a one-time
+    // client is kept when they booked again within 90 days, and lost when they did not.
+    const o90 = o.find((x) => x.day === 90)?.outcome || null;
+    const verdict = oneTime ? (o90 === 'rebooked' ? 'saved' : o90 === 'not_rebooked' ? 'lost' : o90 ? 'pending' : null) : o.find((x) => x.day === 60)?.outcome || null;
     return {
       ...c,
       id,
@@ -128,7 +147,10 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       cost: k.reduce((s, x) => s + Number(x.amount), 0),
       costBy: Object.fromEntries(['refund', 'credit', 'reclean', 'damage'].map((t) => [t, k.filter((x) => x.kind.startsWith(t)).reduce((s, x) => s + Number(x.amount), 0)])),
       estimatedCost: k.some((x) => x.estimated),
-      outcome60: (O.get(id) || []).find((o) => o.day === 60)?.outcome || null,
+      outcome60: verdict,
+      type: !c.l27_customer_id ? 'unknown' : oneTime ? 'one_time' : 'recurring',
+      close_days: c.resolved_at && c.opened_at && Date.parse(c.resolved_at) >= Date.parse(c.opened_at) ? (Date.parse(c.resolved_at) - Date.parse(c.opened_at)) / 86_400_000 : null,
+      review60: (O.get(id) || []).find((o) => o.day === 60)?.public_review_stars ?? null,
       outcome90: (O.get(id) || []).find((o) => o.day === 90)?.outcome || null,
       outcome120: (O.get(id) || []).find((o) => o.day === 120)?.outcome || null,
       one_time: !!c.one_time,
@@ -137,6 +159,10 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       refund: (R.get(id) || []).some((r) => r.action === 'refund'),
     };
   });
+  // The headline and the funnel always describe every case in the dates; the tables below them
+  // can be narrowed to recurring or one-time clients (scope).
+  const headline = buildHeadline(everyRow, reviews, reviewTotals);
+  const rows = scope === 'recurring' || scope === 'one_time' ? everyRow.filter((c) => c.type === scope) : everyRow;
   const ladderRows = rows.filter((c) => !c.hard_route);
 
   // Taxonomy
@@ -317,6 +343,20 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   });
   const noValue = rows.filter((c) => tierOf(c) == null);
 
+  // What each response cost and kept. Every figure on a row rests only on the cases that got
+  // that response (never an all-case average), and each row is split by how hard the client
+  // pushed and by how serious the complaint was: angrier, more serious complaints get bigger
+  // responses, so a response's overall rate says as much about who got it as about what it did.
+  const splitBy = (list, keyOf, levels) => levels.map((l) => ({ response: String(l.key), label: l.label, ...outcomeStats(list.filter((c) => keyOf(c) === l.key)) })).filter((x) => x.n);
+  const respGroups = new Map();
+  for (const c of rows) respGroups.set(responseOf(c), [...(respGroups.get(responseOf(c)) || []), c]);
+  const sevOf = (c) => Math.min(4, Math.max(1, Number(c.severity) || 1));
+  const byResponse = [...respGroups]
+    .map(([k, l]) => ({ key: k, label: offerLabel(k), share: share(l.length, rows.length), ...outcomeStats(l), by_threat: splitBy(l, levelOf, THREATS), by_severity: splitBy(l, sevOf, SEVERITIES) }))
+    .sort((a, b) => b.n - a.n);
+
+  const funnel = buildFunnel(everyRow);
+
   // Ladder: cost and retention per rung (hard-routed cases excluded: they're not on the ladder)
   const ladder = RUNGS.map((r) => ({ ...r, ...outcomeStats(ladderRows.filter((c) => c.rung === r.rung)) }));
 
@@ -353,7 +393,21 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     if (!months.has(m)) months.set(m, { month: m, revenue: 0, cost: 0, refunds: 0, credits: 0, recleans: 0, cases: 0, case_ids: [] });
     months.get(m).revenue += v.revenue || 0;
   }
-  for (const c of rows) {
+  // Every month of history counts here, whatever dates the page is showing: the page's own
+  // cases only (the old behaviour) made every month outside those dates read $0 / 0 cases.
+  const baseRows = baselineCosts
+    ? (() => {
+        const by = new Map();
+        for (const r of baselineCosts) {
+          const id = Number(r.id);
+          if (!by.has(id)) by.set(id, { id, opened_at: r.opened_at, costBy: { refund: 0, credit: 0, reclean: 0, damage: 0 } });
+          const t = ['refund', 'credit', 'reclean', 'damage'].find((k) => String(r.kind || '').startsWith(k));
+          if (t) by.get(id).costBy[t] += Number(r.amount) || 0;
+        }
+        return [...by.values()];
+      })()
+    : rows;
+  for (const c of baseRows) {
     const m = new Date(c.opened_at).toISOString().slice(0, 7);
     if (!months.has(m)) months.set(m, { month: m, revenue: 0, cost: 0, refunds: 0, credits: 0, recleans: 0, cases: 0, case_ids: [] });
     const x = months.get(m);
@@ -364,16 +418,21 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     x.recleans += c.costBy.reclean;
     x.cost += c.costBy.refund + c.costBy.credit + c.costBy.reclean;
   }
-  const monthly = [...months.values()].filter((m) => m.revenue > 0 && m.month < today.slice(0, 7)).sort((a, b) => a.month.localeCompare(b.month)).map((m) => ({ ...m, revenue: Math.round(m.revenue), cost: r2(m.cost), rate: share(m.cost, m.revenue) }));
-  const rates = monthly.map((m) => m.rate).filter((x) => x != null);
+  // A month is complete when every one of its days has been read from Kustomer and info@.
+  // Only complete months go into the average and the target; the rest are shown, marked.
+  const complete = (m) => (readWindows ? monthRead(m, readWindows) : true);
+  const monthly = [...months.values()].filter((m) => m.revenue > 0 && m.month < today.slice(0, 7)).sort((a, b) => a.month.localeCompare(b.month)).map((m) => ({ ...m, revenue: Math.round(m.revenue), cost: r2(m.cost), rate: share(m.cost, m.revenue), complete: complete(m.month) }));
+  const rates = monthly.filter((m) => m.complete).map((m) => m.rate).filter((x) => x != null);
   const avg = rates.length ? rates.reduce((s, x) => s + x, 0) / rates.length : null;
   const baseline = {
     months: monthly,
     average: avg == null ? null : Math.round(avg * 10000) / 10000,
-    best: monthly.length ? monthly.reduce((a, b) => (b.rate < a.rate ? b : a)) : null,
-    worst: monthly.length ? monthly.reduce((a, b) => (b.rate > a.rate ? b : a)) : null,
+    best: monthly.some((m) => m.complete) ? monthly.filter((m) => m.complete).reduce((a, b) => (b.rate < a.rate ? b : a)) : null,
+    worst: monthly.some((m) => m.complete) ? monthly.filter((m) => m.complete).reduce((a, b) => (b.rate > a.rate ? b : a)) : null,
+    included_months: monthly.filter((m) => m.complete).map((m) => m.month),
+    incomplete_months: monthly.filter((m) => !m.complete).map((m) => m.month),
     default_target: avg == null ? null : Math.round(avg * (1 - settings.budget.below_average_by) * 10000) / 10000,
-    caveat: 'Only complaints the engine has found are counted, so this is a floor until the backfill is complete. Revenue is Launch27 booking totals; QuickBooks reconciliation is not connected yet.',
+    caveat: 'The average and the target use only months that have been fully read from Kustomer and info@; months still being read are shown but left out. Revenue is Launch27 booking totals; QuickBooks reconciliation is not connected yet.',
   };
 
   // Response and handling
@@ -387,15 +446,15 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   const pct = (x) => `${Math.round((x / Math.max(1, n)) * 100)}%`;
   const unlinked = rows.filter((c) => !c.l27_customer_id).length;
   if (unlinked) gaps.push(`${unlinked} of ${n} cases (${pct(unlinked)}) couldn't be matched to a Launch27 client, so they have no journey or outcome.`);
-  const pending = rows.filter((c) => (c.one_time ? !c.outcome120 || c.outcome120 === 'pending' : !c.outcome60 || c.outcome60 === 'pending')).length;
-  if (pending) gaps.push(`${pending} cases are too recent (or unmatched) for an outcome (60 days for recurring clients, 120 days for one-time clients).`);
+  const pending = rows.filter((c) => !c.outcome60 || c.outcome60 === 'pending').length;
+  if (pending) gaps.push(`${pending} cases are too recent (or unmatched) for an outcome (60 days for recurring clients, 90 days for one-time clients).`);
   const oneTimers = rows.filter((c) => c.one_time).length;
-  if (oneTimers) gaps.push(`${oneTimers} cases are one-time clients. They're left out of Saved/Lost and measured on whether they booked again within 90 and 120 days.`);
+  if (oneTimers) gaps.push(`${oneTimers} cases are one-time clients. They count as Kept when they booked again within 90 days of the complaint, and Lost when they did not.`);
   if (visits.length && !visits.some((v) => v.svc)) gaps.push('Service type (deep clean, move in/out) appears after the next Launch27 history rebuild (it rebuilds daily when someone opens Reports).');
   const rulesOnly = rows.filter((c) => c.classified_by === 'rules').length;
   if (rulesOnly) gaps.push(`${rulesOnly} cases were classified by keyword rules only (lower confidence).`);
   const est = rows.filter((c) => c.estimatedCost).length;
-  if (est) gaps.push(`${est} cases include estimated costs (reclean travel and lost-slot margin are modelled, not invoiced).`);
+  if (est) gaps.push(`${est} cases include an estimated cost (a reclean with no hours or pay on file is costed at the default hours and wage).`);
   if (reviewView.imported) gaps.push(`Public reviews: ${reviewView.imported} Google reviews imported (${String(reviewView.first_at).slice(0, 10)} to ${String(reviewView.last_at).slice(0, 10)}), matched to complaints by the reviewer's full name and date. A matched 1–2★ review counts the client as LOST. Reviews under a different name, initials or a business name are not matched.`);
   else gaps.push('Public reviews: no Google reviews imported yet, so LOST is based on churn only. 1–2★ Launch27 ratings are counted as complaints, not as public reviews.');
   gaps.push(`Client history goes back 12 months (nightly Launch27 sync), so tenure and lifetime spend are capped at 12 months.`);
@@ -409,6 +468,10 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     threats,
     reviews: reviewView,
     value_tiers: valueTiers,
+    funnel,
+    headline,
+    scope,
+    by_response: byResponse,
     value_unknown_ids: ids(noValue),
     cause_groups: causeGroups,
     ladder,
@@ -429,20 +492,119 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   };
 }
 
-// "Cheapest that works" always answers, and says how much to trust the answer.
+/**
+ * The headline: who complained, who we kept, what it cost, how fast we were. Always over every
+ * case in the dates. Each figure carries the case ids behind it. Pure.
+ */
+export function buildHeadline(rows, reviews = [], reviewTotals = null) {
+  const pick = (f) => {
+    const l = rows.filter(f);
+    return { n: l.length, ids: ids(l) };
+  };
+  const kept = (c) => c.outcome60 === 'saved';
+  const lost = (c) => c.outcome60 === 'lost' || c.outcome60 === 'partial_save';
+  const rec = (c) => c.type === 'recurring';
+  const one = (c) => c.type === 'one_time';
+  const costed = rows.filter((c) => c.cost > 0);
+  const low = new Set(reviews.filter((r) => Number(r.stars) <= 2).map((r) => Number(r.case_id)));
+  const replyHours = rows.filter((c) => c.first_response_at).map((c) => (new Date(c.first_response_at) - new Date(c.opened_at)) / 3_600_000).filter((h) => h >= 0);
+  const closed = rows.filter((c) => c.close_days != null);
+  const part = (t) => r2(rows.reduce((s, c) => s + (c.costBy?.[t] || 0), 0));
+  return {
+    total: pick(() => true),
+    recurring: pick(rec),
+    one_time: pick(one),
+    unknown: pick((c) => c.type === 'unknown'),
+    recurring_kept: pick((c) => rec(c) && kept(c)),
+    recurring_lost: pick((c) => rec(c) && lost(c)),
+    recurring_waiting: pick((c) => rec(c) && !kept(c) && !lost(c)),
+    one_time_back: pick((c) => one(c) && kept(c)),
+    one_time_gone: pick((c) => one(c) && lost(c)),
+    one_time_waiting: pick((c) => one(c) && !kept(c) && !lost(c)),
+    // Did not book again within 90 days, but did by day 120.
+    one_time_back_later: pick((c) => one(c) && lost(c) && c.outcome120 === 'rebooked'),
+    cost: { total: r2(sum(rows)), with_cost: { n: costed.length, ids: ids(costed) }, avg_given: costed.length ? r2(sum(rows) / costed.length) : null, avg_all: rows.length ? r2(sum(rows) / rows.length) : null, refunds: part('refund'), recleans: part('reclean'), credits: part('credit'), damage: part('damage') },
+    low_reviews: pick((c) => low.has(c.id)),
+    reviews_connected: (Number(reviewTotals?.imported) || 0) > 0,
+    first_reply_hours: r2(median(replyHours)),
+    first_reply_n: replyHours.length,
+    close_days: closed.length ? Math.round(median(closed.map((c) => c.close_days)) * 10) / 10 : null,
+    closed: { n: closed.length, ids: ids(closed) },
+  };
+}
+
+export const SEVERITIES = [
+  { key: 1, label: 'Minor' },
+  { key: 2, label: 'Moderate' },
+  { key: 3, label: 'Serious' },
+  { key: 4, label: 'Severe (damage, safety, legal)' },
+];
+
+export const UNMATCHED_WHY = {
+  system_sender: 'Sent by a system (a Launch27 notice, a RingCentral voicemail or text, Stripe), so the sender is not the client',
+  no_contact: 'No email or phone on the case',
+  not_in_launch27: 'Email, phone and name not found in Launch27',
+};
+
+/**
+ * The data-quality funnel: how many cases survive each step on the way to a saved / lost
+ * verdict, and which cases drop out at each one. The last step is the "decided" count every
+ * rate on the page rests on. Pure.
+ */
+export function buildFunnel(rows) {
+  const known = (c) => !!c.outcome60 && c.outcome60 !== 'pending';
+  const steps = [
+    ['total', 'All complaint cases', () => true, null],
+    ['matched', 'Client identified in Launch27', (c) => !!c.l27_customer_id, 'client not identified in Launch27'],
+    ['old_enough', 'Old enough to tell (60 days; 90 for one-time clients)', (c) => known(c) || (c.age_days != null && c.age_days >= (c.one_time ? 90 : 60)), 'too early to tell'],
+    ['outcome_known', 'Outcome known: kept or lost', known, 'no outcome recorded yet'],
+  ];
+  let cur = rows;
+  const out = [];
+  for (const [key, label, test, dropped] of steps) {
+    const next = cur.filter(test);
+    const gone = cur.filter((c) => !next.includes(c));
+    out.push({ key, label, n: next.length, ids: ids(next), of_total: share(next.length, rows.length), dropped_n: gone.length, dropped_ids: ids(gone), dropped_label: dropped });
+    cur = next;
+  }
+  const unmatched = rows.filter((c) => !c.l27_customer_id);
+  const why = new Map();
+  for (const c of unmatched) why.set(c.unmatched_why || 'not_in_launch27', [...(why.get(c.unmatched_why || 'not_in_launch27') || []), c.id]);
+  return {
+    steps: out,
+    unmatched_share: share(unmatched.length, rows.length),
+    unmatched_high: rows.length > 0 && unmatched.length / rows.length > 0.25,
+    unmatched_reasons: [...why].map(([k, l]) => ({ key: k, label: UNMATCHED_WHY[k] || k, n: l.length, ids: l })).sort((a, b) => b.n - a.n),
+  };
+}
+
+/** Has every day of month 'YYYY-MM' been read? windows: [{from, to}] as YYYY-MM-DD. Pure. */
+export function monthRead(month, windows) {
+  const [y, m] = month.split('-').map(Number);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  for (let d = 1; d <= days; d++) {
+    const day = `${month}-${String(d).padStart(2, '0')}`;
+    if (!windows.some((w) => w.from <= day && w.to >= day)) return false;
+  }
+  return true;
+}
+
+// "Cheapest that works" names a response only when the data supports it.
 //   compared:    the cheapest response whose save rate is within 10 points of the best one,
 //                among responses with at least 3 known outcomes
 //   few:         fewer than 3 known outcomes anywhere: the best-saving response we have seen
 //   no_outcomes: nothing decided yet: only what we usually did
 // The grade here is by number of known outcomes (30+ High, 10-29 Medium, under 10 Low).
+export const CHEAPEST_MIN_CASES = 5;
 function cheapestThatWorks(byRung, typical) {
-  const withOutcome = byRung.filter((b) => b.decided >= 1 && b.saved != null);
-  const solid = withOutcome.filter((b) => b.decided >= 3);
-  const pool = solid.length ? solid : withOutcome;
+  // Never name a response on fewer than CHEAPEST_MIN_CASES cases with a known outcome of its own
+  // (Derek, Nov 28 2026): say there isn't enough data and point to the standard ladder instead.
+  const pool = byRung.filter((b) => b.decided >= CHEAPEST_MIN_CASES && b.saved != null);
+  const solid = pool;
   if (!pool.length) {
     const b = byRung.find((x) => x.rung === typical);
-    if (!b) return null;
-    return { rung: b.rung, name: b.name, saved: null, saved_n: 0, avg_cost: b.avg_cost, n: 0, cases: b.n, ids: b.ids, basis: 'no_outcomes', grade: 'Low', reason: `no outcomes yet: this is only what we usually did (${b.n} ${b.n === 1 ? 'case' : 'cases'})` };
+    const most = byRung.reduce((m, x) => Math.max(m, x.decided || 0), 0);
+    return { rung: null, name: null, saved: null, saved_n: 0, avg_cost: null, n: 0, cases: b?.n || 0, ids: [], basis: 'not_enough', grade: 'Low', reason: `Not enough data: use the standard ladder (no response has ${CHEAPEST_MIN_CASES} cases with a known outcome here; the most is ${most})`, usual: b?.name || null };
   }
   const best = pool.reduce((m, b) => Math.max(m, b.saved), 0);
   const b = pool.filter((x) => x.saved >= best - 0.1).sort((x, y) => (x.avg_cost ?? 0) - (y.avg_cost ?? 0))[0];
