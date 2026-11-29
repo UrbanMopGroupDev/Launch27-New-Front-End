@@ -6,8 +6,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInboxMe } from '../inbox/util';
-import { complaintsApi, CAUSE_BY_LABEL, ENDING_LABEL, OFFER_LABEL, RESPONSE_LABEL, OUTCOME_LABEL, RUNG_NAME, SOURCE_LABEL, TONE_LABEL, whatWeDid, type CaseRow, type CauseTally, type ClientRow, type Codebook, type ReviewItem, type ReviewTally, type Confidence, type ExcludedReason, type OutcomeStats, type Playbook, type Settings, type Status } from '../complaints/api';
-import { Kpi } from '../reports/ui';
+import { complaintsApi, type Pick, type Scope, CAUSE_BY_LABEL, ENDING_LABEL, OFFER_LABEL, RESPONSE_LABEL, OUTCOME_LABEL, RUNG_NAME, SOURCE_LABEL, TONE_LABEL, whatWeDid, type CaseRow, type CauseTally, type ClientRow, type Codebook, type ReviewItem, type ReviewTally, type Confidence, type ExcludedReason, type OutcomeStats, type Playbook, type Settings, type Status } from '../complaints/api';
 import { money, pct } from '../reports/api';
 
 const CATEGORY_LABEL: Record<string, string> = {
@@ -64,6 +63,7 @@ export function ComplaintsPage() {
   const me = useInboxMe();
   const [tab, setTab] = useState<'playbook' | 'cases' | 'clients' | 'check' | 'rules'>('playbook');
   const [chosen, setChosen] = useState<Period | null>(null);
+  const [checkCause, setCheckCause] = useState('');
   const status = useQuery({ queryKey: ['complaints', 'status'], queryFn: complaintsApi.status, refetchInterval: (q) => (q.state.data?.running ? 5000 : false), retry: false });
   const isAdmin = me.data?.role === 'admin';
   const period = chosen || (status.data ? lastDays(90, status.data.window.to) : null);
@@ -94,10 +94,10 @@ export function ComplaintsPage() {
           </button>
         ))}
       </div>
-      {tab === 'playbook' && period && <PlaybookTab period={period} isAdmin={isAdmin} />}
+      {tab === 'playbook' && period && <PlaybookTab period={period} isAdmin={isAdmin} onSetCauses={() => { setCheckCause('unset'); setTab('check'); }} />}
       {tab === 'cases' && period && <CasesTab period={period} />}
       {tab === 'clients' && <ClientsTab />}
-      {tab === 'check' && <CheckTab />}
+      {tab === 'check' && <CheckTab startCause={checkCause} />}
       {tab === 'rules' && <RulesTab canEdit={isAdmin} />}
     </div>
   );
@@ -212,7 +212,7 @@ function RunBar({ status, isAdmin, period, onPeriod }: { status: Status; isAdmin
 // ---- Traceable numbers: every figure opens the exact cases behind it ----
 type Drill = { title: string; ids: number[]; why?: Record<number, string> };
 type Open = (d: Drill) => void;
-const EXCLUDED_SHORT: Record<ExcludedReason, string> = { too_recent: 'not yet 60 days', one_time: 'one-time', unmatched: 'unmatched', no_outcome: 'no outcome' };
+const EXCLUDED_SHORT: Record<ExcludedReason, string> = { too_recent: 'too early', one_time: 'one-time', unmatched: 'client not identified', no_outcome: 'no outcome' };
 const ESCALATED_TIP = 'Escalated: damage over $100, theft or a missing item, safety, misconduct, legal or chargeback. These go to the Office Manager and are never handled on the normal ladder.';
 
 function Num({ ids, title, open, why, children }: { ids: number[]; title: string; open: Open; why?: Record<number, string>; children: React.ReactNode }) {
@@ -222,11 +222,11 @@ function Num({ ids, title, open, why, children }: { ids: number[]; title: string
 
 function RateCell({ s, k, name, open }: { s: OutcomeStats; k: 'saved' | 'partial' | 'lost'; name: string; open: Open }) {
   if (!s.decided) return <td className="muted">—</td>;
-  const word = k === 'saved' ? 'saved' : k === 'partial' ? 'partly saved' : 'lost';
+  const word = k === 'saved' ? 'kept' : k === 'partial' ? 'partly saved' : 'lost';
   return (
     <td>
       <b>{pct(s[k])}</b>{' '}
-      <span className="small muted cmp-nd"><Num ids={s[`${k}_ids`]} title={`${name}: ${word}`} open={open}>{s[`${k}_n`]}</Num> of <Num ids={s.decided_ids} title={`${name}: cases with a known outcome (decided)`} open={open}>{s.decided}</Num> decided</span>
+      <span className="small muted cmp-nd"><Num ids={s[`${k}_ids`]} title={`${name}: ${word}`} open={open}>{s[`${k}_n`]}</Num> of <Num ids={s.decided_ids} title={`${name}: cases with a known outcome (decided)`} open={open}>{s.decided}</Num></span>
     </td>
   );
 }
@@ -249,8 +249,8 @@ function CostCell({ s, name, open }: { s: OutcomeStats; name: string; open: Open
   if (!s.n) return <td className="muted">—</td>;
   return (
     <td>
-      {money(s.avg_cost)} <span className="small muted cmp-nd">all <Num ids={s.ids} title={`${name}: every case (total cost ${money(s.total_cost)})`} open={open}>{s.n}</Num></span>
-      {s.decided > 0 && <span className="small muted cmp-nd"><br />{money(s.avg_cost_decided)} on the <Num ids={s.decided_ids} title={`${name}: decided cases`} open={open}>{s.decided}</Num> decided</span>}
+      {s.costed_n ? <><b>{money(s.avg_cost_given)}</b> <span className="small muted cmp-nd">on the <Num ids={s.costed_ids} title={`${name}: cases where we gave something (total ${money(s.total_cost)})`} open={open}>{s.costed_n}</Num> with a cost</span></> : <span className="muted">$0</span>}
+      <span className="small muted cmp-nd"><br />{money(s.avg_cost)} across all {s.n}</span>
     </td>
   );
 }
@@ -259,7 +259,6 @@ function StatCells({ s, name, labels, open }: { s: OutcomeStats; name: string; l
   return (
     <>
       <RateCell s={s} k="saved" name={name} open={open} />
-      <td className="small">{s.lost_n ? <><Num ids={s.lost_no_review_ids} title={`${name}: left, no 1–2★ review`} open={open}>{s.lost_no_review_n}</Num> of {s.lost_n} lost{s.lost_with_review_n ? <> · <Num ids={s.lost_with_review_ids} title={`${name}: left and posted a 1–2★ review`} open={open}>{s.lost_with_review_n}</Num> with a 1–2★ review</> : null}</> : <span className="muted">—</span>}</td>
       <RateCell s={s} k="lost" name={name} open={open} />
       <ExcludedCell s={s} name={name} labels={labels} open={open} />
       <CostCell s={s} name={name} open={open} />
@@ -269,11 +268,10 @@ function StatCells({ s, name, labels, open }: { s: OutcomeStats; name: string; l
 }
 const STAT_HEADS = (
   <>
-    <th title="Still booking 60+ days after the complaint, not gone within 90 days, and no 1–2★ review, as a share of decided cases">Saved</th>
-    <th title="Of the clients we lost, how many left without posting a 1–2★ review. Leaving is lost either way; this shows which responses at least prevented a bad review. Only reviews matched to the complaint are counted.">Left, no bad review</th>
-    <th title="The 90-day rule and two missed cycles: left within 90 days of the complaint (no visit for two of their own cycles), or posted a 1–2★ review, as a share of decided cases">Lost</th>
-    <th title="Cases with no saved / lost verdict, and why">Not counted</th>
-    <th title="Average cost over every case, then over the decided cases the rates use">Avg cost</th>
+    <th title="Recurring clients still booking 60+ days after the complaint; one-time clients who booked again within 90 days. A share of the cases with a known outcome.">Kept</th>
+    <th title="Recurring clients who left within 90 days of the complaint (two missed cycles) or posted a 1–2★ review; one-time clients who did not book again within 90 days.">Lost</th>
+    <th title="No kept / lost answer yet: too early to tell, or the client could not be identified in Launch27. Click to see which.">Still waiting</th>
+    <th title="The average over the cases where we gave something (refund, reclean, credit), then across every case including those that cost nothing">Avg cost</th>
     <th>Confidence</th>
   </>
 );
@@ -341,36 +339,36 @@ function DrillDialog({ drill, cases, loading, onClose }: { drill: Drill; cases: 
   );
 }
 
-function PlaybookTab({ period, isAdmin }: { period: Period; isAdmin: boolean }) {
-  const q = useQuery({ queryKey: ['complaints', 'playbook', period.from, period.to], queryFn: () => complaintsApi.playbook({ from: period.from, to: period.to }), retry: false, placeholderData: (prev) => prev });
+function PlaybookTab({ period, isAdmin, onSetCauses }: { period: Period; isAdmin: boolean; onSetCauses: () => void }) {
+  const [scope, setScope] = useState<Scope>('all');
+  const q = useQuery({ queryKey: ['complaints', 'playbook', period.from, period.to, scope], queryFn: () => complaintsApi.playbook({ from: period.from, to: period.to, scope: scope === 'all' ? undefined : scope }), retry: false, placeholderData: (prev) => prev });
   const [drill, setDrill] = useState<Drill | null>(null);
   const cases = useQuery({ queryKey: ['complaints', 'cases', '', period.from, period.to], queryFn: () => complaintsApi.cases({ from: period.from, to: period.to }), retry: false, enabled: !!drill });
   const p = q.data;
   if (q.isLoading) return <p className="muted">Loading…</p>;
   if (q.isError) return <div className="error">{(q.error as Error).message}</div>;
   if (!p) return null;
-  if (!p.totals.cases) return <section className="card seg-empty"><h2>No cases stored for these dates</h2><p className="muted">Pick other dates above, or update these dates from the sources.</p></section>;
+  if (!p.headline.total.n) return <section className="card seg-empty"><h2>No cases stored for these dates</h2><p className="muted">Pick other dates above, or update these dates from the sources.</p></section>;
   const open: Open = setDrill;
   const L = p.excluded_labels;
   const t = p.totals;
-  const oneTime = p.taxonomy.filter((x) => x.one_time.n > 0);
   return (
     <>
-      <div className="tiles">
-        <Kpi label="Complaint cases" value={String(t.cases)} note={Object.entries(t.by_source).map(([k, v]) => `${SOURCE_LABEL[k] || k} ${v}`).join(' · ')} />
-        <Kpi label="Recurring clients kept (60 days)" value={pct(t.saved)} note={`${t.saved_n} of ${t.decided} decided`} />
-        <Kpi label="Recurring clients lost" value={pct(t.lost)} note={`${t.lost_n} of ${t.decided} decided`} tone={(t.lost || 0) > 0.3 ? 'warn' : undefined} />
-        <Kpi label="One-time clients who booked again" value={pct(t.one_time.rebooked_120)} note={`${t.one_time.rebooked_120_n} of ${t.one_time.decided} within 120 days`} />
-        <Kpi label="Total cost" value={money(t.total_cost)} note={`avg ${money(t.avg_cost)} over all ${t.n} cases`} />
-        <Kpi label="Escalated" value={String(t.hard_routed)} note="damage / theft / safety / legal" />
-        <Kpi label="First reply (median)" value={p.response.first_response_median_hours == null ? '—' : `${p.response.first_response_median_hours} h`} note={`${p.response.with_response_time} cases with reply times`} />
-      </div>
+      <Headline p={p} open={open} />
 
       <Funnel p={p} open={open} />
+
+      <div className="cmp-scope" role="group" aria-label="Which clients the tables below show">
+        <span className="small muted">The tables below show:</span>
+        {([['all', `All clients (${p.headline.total.n})`], ['recurring', `Recurring clients (${p.headline.recurring.n})`], ['one_time', `One-time clients (${p.headline.one_time.n})`]] as [Scope, string][]).map(([k, label]) => (
+          <button key={k} type="button" className={`chip-btn ${scope === k ? 'active' : ''}`} aria-pressed={scope === k} onClick={() => setScope(k)}>{label}</button>
+        ))}
+      </div>
 
       <section className="card">
         <h2>How the totals are counted</h2>
         <p className="muted small">Click any underlined number on this page to see the exact cases behind it and download them.</p>
+        <div className="table-scroll">
         <table>
           <thead><tr><th>All complaints</th>{STAT_HEADS}<th title={ESCALATED_TIP}>Escalated</th></tr></thead>
           <tbody>
@@ -381,12 +379,13 @@ function PlaybookTab({ period, isAdmin }: { period: Period; isAdmin: boolean }) 
             </tr>
           </tbody>
         </table>
+        </div>
         {p.hard_routes.some((h) => h.n > 0) && <p className="small muted">Escalated by reason: {p.hard_routes.filter((h) => h.n > 0).map((h, i) => <span key={h.key}>{i ? ' · ' : ''}{h.label} <Num ids={h.ids} title={`Escalated: ${h.label}`} open={open}>{h.n}</Num></span>)}</p>}
       </section>
 
       <section className="card">
         <h2>Taxonomy: what comes up, what we did, what worked</h2>
-        <p className="muted small">Saved, Partial and Lost are shares of <b>decided</b> cases: recurring clients matched in Launch27 whose complaint is at least 60 days old. Everything else is listed under Not counted, with the reason. Average cost is shown over every case, then over the same decided cases the rates use. One-time clients have their own table below.</p>
+        <p className="muted small">Kept and Lost are shares of the cases with a known outcome. Still waiting is the rest: too early to tell, or the client could not be identified. Average cost is what it cost when we gave something, then across every case.</p>
         <div className="table-scroll">
           <table>
             <thead><tr><th>Category</th><th title="This category's cases as a share of every complaint in these dates">% of all complaints</th><th>We usually</th>{STAT_HEADS}<th title="The lowest-cost response whose save rate is within 10 points of the best one, among responses with at least 3 known outcomes. With fewer outcomes it shows the best we have seen and says so.">Cheapest that works</th></tr></thead>
@@ -409,7 +408,7 @@ function PlaybookTab({ period, isAdmin }: { period: Period; isAdmin: boolean }) 
         </div>
       </section>
 
-      <WhyItHappened p={p} open={open} labels={L} />
+      <WhyItHappened p={p} open={open} labels={L} onSetCauses={onSetCauses} />
 
       <WhatWeOffered p={p} open={open} labels={L} />
 
@@ -419,36 +418,9 @@ function PlaybookTab({ period, isAdmin }: { period: Period; isAdmin: boolean }) 
 
       <GoogleReviews p={p} open={open} isAdmin={isAdmin} />
 
-      <ValueTiers p={p} open={open} labels={L} />
-
-      <section className="card">
-        <h2>One-time clients: did they book again?</h2>
-        <p className="muted small">One-time clients have no schedule to keep, so they are left out of Saved and Lost above. The question here is whether they booked again within 90 and 120 days of the complaint. Recleans and free visits don't count as booking again.</p>
-        {oneTime.length === 0 ? <p className="muted">No one-time clients among these complaints.</p> : (
-          <table>
-            <thead><tr><th>Category</th><th>One-time cases</th><th>Booked again within 90 days</th><th>Booked again within 120 days</th><th>Too early to tell</th></tr></thead>
-            <tbody>
-              {[{ key: 'all', one_time: t.one_time }, ...oneTime].map((x) => {
-                const o = x.one_time;
-                const name = x.key === 'all' ? 'All one-time clients' : `${catLabel(x.key)}: one-time clients`;
-                return (
-                  <tr key={x.key} className="static">
-                    <td>{x.key === 'all' ? <b>All categories</b> : catLabel(x.key)}</td>
-                    <td><Num ids={o.ids} title={name} open={open}>{o.n}</Num></td>
-                    <td>{o.decided_90 ? <><b>{pct(o.rebooked_90)}</b> <span className="small muted cmp-nd"><Num ids={o.rebooked_90_ids} title={`${name}, booked again within 90 days`} open={open}>{o.rebooked_90_n}</Num> of <Num ids={o.decided_90_ids} title={`${name}, at least 90 days old`} open={open}>{o.decided_90}</Num></span></> : <span className="muted">—</span>}</td>
-                    <td>{o.decided ? <><b>{pct(o.rebooked_120)}</b> <span className="small muted cmp-nd"><Num ids={o.rebooked_120_ids} title={`${name}, booked again within 120 days`} open={open}>{o.rebooked_120_n}</Num> of <Num ids={o.decided_ids} title={`${name}, at least 120 days old`} open={open}>{o.decided}</Num></span></> : <span className="muted">—</span>}</td>
-                    <td><Num ids={o.too_early_ids} title={`${name}, not yet 120 days old or unmatched`} open={open}>{o.too_early_ids.length}</Num></td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </section>
-
       <section className="card">
         <h2>What we did: retention and real cost of each response</h2>
-        <p className="muted small">Each case is counted at the biggest thing we gave. Refunds are grouped by size (we've actually given 20%, 30%, 40%, 50% and full). Escalated cases are left out (they're never on the ladder). Reclean cost includes the cleaner's pay, travel and the margin of the slot it used up.</p>
+        <p className="muted small">Each case is counted at the biggest thing we gave. Refunds are grouped by size (we've actually given 20%, 30%, 40%, 50% and full). Escalated cases are left out (they're never on the ladder). A reclean costs its hours times the wage of the cleaner who did it. Refunds and price adjustments come from Launch27.</p>
         <div className="table-scroll">
           <table>
             <thead><tr><th>Response</th><th>Level</th><th>Cases</th>{STAT_HEADS}</tr></thead>
@@ -477,7 +449,7 @@ function PlaybookTab({ period, isAdmin }: { period: Period; isAdmin: boolean }) 
 
 // Root causes: the same view as the taxonomy, by why it happened instead of what was said.
 // This is what the ranked responses per cause will be built on, once the causes are checked.
-function WhyItHappened({ p, open, labels }: { p: Playbook; open: Open; labels: Record<ExcludedReason, string> }) {
+function WhyItHappened({ p, open, labels, onSetCauses }: { p: Playbook; open: Open; labels: Record<ExcludedReason, string>; onSetCauses: () => void }) {
   const rows = p.by_cause || [];
   if (!rows.length) return null;
   const unset = rows.find((r) => r.key === 'unset');
@@ -486,7 +458,13 @@ function WhyItHappened({ p, open, labels }: { p: Playbook; open: Open; labels: R
   return (
     <section className="card">
       <h2>Why it happened: root causes</h2>
-      <p className="muted small">The category is what the client complained about; the root cause is why it happened. A complaint about missed areas can be caused by a cleaner who left. Each case counts once, under its root cause; "also a factor in" counts the cases where it contributed.{unset ? ` ${unset.n} ${unset.n === 1 ? 'case has' : 'cases have'} no root cause yet: older cases get one when their dates are updated again, or when someone checks them.` : ''}</p>
+      <p className="muted small">The category is what the client complained about; the root cause is why it happened. A complaint about missed areas can be caused by a cleaner who left. Each case counts once, under its root cause; "also a factor in" counts the cases where it contributed.</p>
+      {unset && unset.n > 0 && (
+        <div className="cmp-note">
+          <b><Num ids={unset.ids} title="No root cause yet" open={open}>{unset.n}</Num> of {p.totals.n} {unset.n === 1 ? 'case has' : 'cases have'} no root cause yet.</b> The engine could not tell why from the conversation. The Office Manager can set it in a few seconds each, and every answer makes the playbook smarter.{' '}
+          <button type="button" className="secondary" onClick={onSetCauses}>Set root causes</button>
+        </div>
+      )}
       <div className="cmp-arms">
         {p.cause_groups.map((g) => (
           <div className="cmp-arm" key={g.key}>
@@ -651,18 +629,55 @@ function GoogleReviews({ p, open, isAdmin }: { p: Playbook; open: Open; isAdmin:
   );
 }
 
-// Client value: do we lose our best clients more often, and what keeps them?
-function ValueTiers({ p, open, labels }: { p: Playbook; open: Open; labels: Record<ExcludedReason, string> }) {
-  const levels = (p.value_tiers || []).filter((t) => t.n > 0);
-  if (!levels.length) return null;
+// The headline: who complained, who we kept, what it cost, how fast we were.
+function Headline({ p, open }: { p: Playbook; open: Open }) {
+  const h = p.headline;
+  const N = ({ x, title }: { x: Pick; title: string }) => <Num ids={x.ids} title={title} open={open}>{x.n}</Num>;
+  const share = (a: number, b: number) => (b ? pct(a / b) : '—');
+  const recKnown = h.recurring_kept.n + h.recurring_lost.n;
+  const oneKnown = h.one_time_back.n + h.one_time_gone.n;
   return (
-    <SplitSection
-      title="By client value"
-      intro={<>The same responses, split by what the client's plan is worth in a year: their usual visit price times the visits a year their frequency means (Launch27). That is what's at stake when they complain; past spend says little, because most complaints come on a first or second clean. One-time clients have no plan and are shown apart. Losing a top plan costs many times what a refund does, so compare what kept those clients with what we usually do.{p.value_unknown_ids?.length ? <> <Num ids={p.value_unknown_ids} title="No Launch27 visits on file" open={open}>{p.value_unknown_ids.length}</Num> cases have no paid visit on file (not matched to a Launch27 client) and are left out.</> : null}</>}
-      levels={levels.map((t) => ({ ...t, extra: t.avg_spend != null ? (t.key === 'one' ? `avg ${money(t.avg_spend)} a visit` : `avg plan ${money(t.avg_spend)} a year`) : '' }))}
-      open={open}
-      labels={labels}
-    />
+    <section className="card">
+      <h2>The short version</h2>
+      <div className="cmp-arms">
+        <div className="cmp-arm">
+          <span className="small muted">Complaints</span>
+          <span className="cmp-arm-value"><N x={h.total} title="Every complaint in these dates" /></span>
+          <span className="small"><N x={h.recurring} title="Complaints from recurring clients" /> recurring · <N x={h.one_time} title="Complaints from one-time clients" /> one-time{h.unknown.n ? <> · <N x={h.unknown} title="Client not identified in Launch27" /> client not identified</> : null}</span>
+        </div>
+        <div className="cmp-arm">
+          <span className="small muted">Recurring clients kept</span>
+          <span className="cmp-arm-value">{share(h.recurring_kept.n, recKnown)}</span>
+          <span className="small"><N x={h.recurring_kept} title="Recurring clients we kept" /> kept · <N x={h.recurring_lost} title="Recurring clients we lost" /> lost{h.recurring_waiting.n ? <> · <N x={h.recurring_waiting} title="Recurring clients: too early to tell" /> too early to tell</> : null}</span>
+        </div>
+        <div className="cmp-arm">
+          <span className="small muted">One-time clients who came back</span>
+          <span className="cmp-arm-value">{share(h.one_time_back.n, oneKnown)}</span>
+          <span className="small"><N x={h.one_time_back} title="One-time clients who booked again within 90 days" /> booked again within 90 days · <N x={h.one_time_gone} title="One-time clients who did not book again within 90 days" /> never did{h.one_time_back_later.n ? <> (<N x={h.one_time_back_later} title="Came back after day 90" /> came back later)</> : null}{h.one_time_waiting.n ? <> · <N x={h.one_time_waiting} title="One-time clients: too early to tell" /> too early to tell</> : null}</span>
+        </div>
+        <div className="cmp-arm">
+          <span className="small muted">What it cost us</span>
+          <span className="cmp-arm-value">{money(h.cost.total)}</span>
+          <span className="small">{h.cost.with_cost.n ? <><b>{money(h.cost.avg_given)}</b> on average across the <N x={h.cost.with_cost} title="Cases where we gave a refund, reclean or credit" /> cases where we gave something</> : 'No refund, reclean or credit on file'}</span>
+          <span className="small muted">Refunds {money(h.cost.refunds)} · recleans {money(h.cost.recleans)} · credits {money(h.cost.credits)}{h.cost.damage ? ` · damage ${money(h.cost.damage)}` : ''}</span>
+        </div>
+        <div className="cmp-arm">
+          <span className="small muted">Became a 1–2★ Google review</span>
+          <span className="cmp-arm-value">{h.reviews_connected ? <N x={h.low_reviews} title="Complaints followed by a 1-2 star Google review" /> : '—'}</span>
+          <span className="small muted">{h.reviews_connected ? 'reviews matched to the complaint by name and date' : 'Google reviews are not connected yet, so this is not known'}</span>
+        </div>
+        <div className="cmp-arm">
+          <span className="small muted">First reply</span>
+          <span className="cmp-arm-value">{h.first_reply_hours == null ? '—' : `${h.first_reply_hours} h`}</span>
+          <span className="small muted">median, on the {h.first_reply_n} cases with a reply time</span>
+        </div>
+        <div className="cmp-arm">
+          <span className="small muted">Time to close</span>
+          <span className="cmp-arm-value">{h.close_days == null ? '—' : `${h.close_days} days`}</span>
+          <span className="small muted">median, on the <N x={h.closed} title="Cases with a close date" /> cases with a close date</span>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -675,7 +690,7 @@ function Funnel({ p, open }: { p: Playbook; open: Open }) {
   return (
     <section className="card">
       <h2>How much of the data the numbers rest on</h2>
-      <p className="muted small">Every Saved and Lost rate on this page rests on the last box. Click a number to see the cases, or the cases that dropped out at that step.</p>
+      <p className="muted small">Every Kept and Lost rate on this page rests on the last box. The cases that drop out on the way are the ones to chase: click a number to open them and see where each one was left.</p>
       <div className="cmp-arms">
         {f.steps.map((s) => (
           <div className="cmp-arm" key={s.key}>
@@ -686,18 +701,18 @@ function Funnel({ p, open }: { p: Playbook; open: Open }) {
         ))}
       </div>
       <div className="cmp-note ok">
-        <b>How we decide Saved and Lost (recurring clients).</b>
+        <b>How we decide Kept and Lost.</b>
         <ul className="small">
           <li><b>The 90-day rule:</b> a client who leaves within 90 days of the complaint is Lost, with or without a bad review. Leaving after day 90 is not put down to the complaint.</li>
           <li><b>Two missed cycles:</b> a client has left once two of their own cycles pass with no visit done or booked: weekly 21 days (never sooner than 3 weeks), biweekly 28, every 3 weeks 42, monthly 56.</li>
-          <li><b>Saved at 60 days:</b> still booking 60+ days after the complaint, and no 1–2★ review. A 1–2★ review is always Lost.</li>
-          <li><b>One-time clients</b> are measured on whether they booked again within 90 and 120 days.</li>
+          <li><b>Kept at 60 days:</b> still booking 60+ days after the complaint, and no 1–2★ review. A 1–2★ review is always Lost.</li>
+          <li><b>One-time clients:</b> Kept if they booked again within 90 days of the complaint, Lost if they did not.</li>
         </ul>
       </div>
       {f.unmatched_reasons.length > 0 && (
         <div className={`cmp-note ${f.unmatched_high ? '' : 'ok'}`}>
           <b>{f.unmatched_high ? `Too many cases are not matched to a client (${pct(f.unmatched_share)} of ${total}; the aim is under 10%).` : `${pct(f.unmatched_share)} of cases are not matched to a client.`}</b> Why:{' '}
-          {f.unmatched_reasons.map((r, i) => <span key={r.key}>{i ? ' · ' : ''}<Num ids={r.ids} title={`Not matched: ${r.label}`} open={open}>{r.n}</Num> {r.label.charAt(0).toLowerCase() + r.label.slice(1)}</span>)}. Unmatched cases have no outcome, so they are in no rate.
+          {f.unmatched_reasons.map((r, i) => <span key={r.key}>{i ? ' · ' : ''}<Num ids={r.ids} title={`Not matched: ${r.label}`} open={open}>{r.n}</Num> {r.label.charAt(0).toLowerCase() + r.label.slice(1)}</span>)}. A case with no client has no outcome, so it is in no rate.
         </div>
       )}
     </section>
@@ -758,7 +773,7 @@ function SplitSection({ title, intro, levels, open, labels, rowHead = 'What we d
           <thead><tr><th>{rowHead}</th><th>Cases</th>{STAT_HEADS}</tr></thead>
           <tbody>
             {levels.map((t) => [
-              <tr key={`t-${t.key}`} className="static"><th colSpan={8}>{t.label}</th></tr>,
+              <tr key={`t-${t.key}`} className="static cmp-group"><th colSpan={7}>{t.label}</th></tr>,
               ...t.by_response.map((r) => (
                 <tr key={`${t.key}-${r.response}`} className="static">
                   <td>{r.label}</td>
@@ -1158,12 +1173,12 @@ function CodebookPanel({ cb }: { cb: Codebook }) {
   );
 }
 
-function CheckTab() {
+function CheckTab({ startCause = '' }: { startCause?: string }) {
   const qc = useQueryClient();
   const cb = useCodebook();
   const [category, setCategory] = useState('');
   const [source, setSource] = useState('');
-  const [cause, setCause] = useState('');
+  const [cause, setCause] = useState(startCause);
   const [done, setDone] = useState<number[]>([]);
   const q = useQuery({ queryKey: ['complaints', 'review', category, source, cause], queryFn: () => complaintsApi.review({ category: category || undefined, source: source || undefined, cause: cause || undefined }), retry: false, refetchOnWindowFocus: false });
   const send = useMutation({
@@ -1250,6 +1265,7 @@ function CheckTab() {
         <label className="cmp-date">Root cause
           <select value={cause} onChange={(e) => { setCause(e.target.value); setDone([]); }}>
             <option value="">All root causes</option>
+            <option value="unset">No root cause yet</option>
             {cb && <CauseOptions cb={cb} />}
             <option value="other">Other / not on the list</option>
           </select>

@@ -33,15 +33,14 @@ const sum = (list) => list.reduce((s, c) => s + c.cost, 0);
 
 // Why a case has no saved/lost verdict. Every rate is "x of decided"; these are the rest.
 export const EXCLUDED_LABEL = {
-  one_time: 'one-time clients (measured on booking again instead)',
-  unmatched: 'not matched to a Launch27 client',
-  too_recent: 'not yet 60 days old',
+  one_time: 'one-time clients',
+  unmatched: 'client not identified in Launch27',
+  too_recent: 'too early to tell (under 60 days; 90 for one-time clients)',
   no_outcome: 'no outcome recorded',
 };
 function whyExcluded(c) {
-  if (c.one_time) return 'one_time';
   if (!c.l27_customer_id) return 'unmatched';
-  return c.age_days != null && c.age_days < 60 ? 'too_recent' : 'no_outcome';
+  return c.age_days != null && c.age_days < (c.one_time ? 90 : 60) ? 'too_recent' : 'no_outcome';
 }
 
 // Every figure comes with the case ids behind it, so the page can open the exact list.
@@ -79,6 +78,11 @@ function outcomeStats(list) {
     excluded_n: list.length - decided.length,
     excluded,
     total_cost: r2(sum(list)),
+    // What it cost when we gave something: the average over the cases that have a cost at all.
+    // The all-case average (avg_cost) is pulled down by every apology that cost nothing.
+    costed_n: list.filter((c) => c.cost > 0).length,
+    costed_ids: ids(list.filter((c) => c.cost > 0)),
+    avg_cost_given: list.some((c) => c.cost > 0) ? r2(sum(list) / list.filter((c) => c.cost > 0).length) : null,
     avg_cost: list.length ? r2(sum(list) / list.length) : null,
     avg_cost_decided: decided.length ? r2(sum(decided) / decided.length) : null,
     median_cost: r2(median(costs)),
@@ -112,7 +116,7 @@ function oneTimeStats(list) {
   };
 }
 
-export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions = [], reviews = [], reviewTotals = null, baselineCosts = null, readWindows = null, visits = [], from, to, settings, today, mining = false }) {
+export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions = [], reviews = [], reviewTotals = null, baselineCosts = null, readWindows = null, visits = [], from, to, settings, today, mining = false, scope = 'all' }) {
   const byCase = (rows) => {
     const m = new Map();
     for (const r of rows) {
@@ -125,9 +129,16 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   const R = byCase(resolutions);
   const K = byCase(costs);
   const O = byCase(outcomes);
-  const rows = cases.map((c) => {
+  const everyRow = cases.map((c) => {
     const id = Number(c.id ?? c.case_id);
     const k = K.get(id) || [];
+    const o = O.get(id) || [];
+    const oneTime = !!c.one_time;
+    // One verdict for every client: kept or lost. A recurring client is kept when still
+    // booking at 60 days (the 90-day rule and two missed cycles decide "left"); a one-time
+    // client is kept when they booked again within 90 days, and lost when they did not.
+    const o90 = o.find((x) => x.day === 90)?.outcome || null;
+    const verdict = oneTime ? (o90 === 'rebooked' ? 'saved' : o90 === 'not_rebooked' ? 'lost' : o90 ? 'pending' : null) : o.find((x) => x.day === 60)?.outcome || null;
     return {
       ...c,
       id,
@@ -136,7 +147,9 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       cost: k.reduce((s, x) => s + Number(x.amount), 0),
       costBy: Object.fromEntries(['refund', 'credit', 'reclean', 'damage'].map((t) => [t, k.filter((x) => x.kind.startsWith(t)).reduce((s, x) => s + Number(x.amount), 0)])),
       estimatedCost: k.some((x) => x.estimated),
-      outcome60: (O.get(id) || []).find((o) => o.day === 60)?.outcome || null,
+      outcome60: verdict,
+      type: !c.l27_customer_id ? 'unknown' : oneTime ? 'one_time' : 'recurring',
+      close_days: c.resolved_at && c.opened_at && Date.parse(c.resolved_at) >= Date.parse(c.opened_at) ? (Date.parse(c.resolved_at) - Date.parse(c.opened_at)) / 86_400_000 : null,
       review60: (O.get(id) || []).find((o) => o.day === 60)?.public_review_stars ?? null,
       outcome90: (O.get(id) || []).find((o) => o.day === 90)?.outcome || null,
       outcome120: (O.get(id) || []).find((o) => o.day === 120)?.outcome || null,
@@ -146,6 +159,10 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       refund: (R.get(id) || []).some((r) => r.action === 'refund'),
     };
   });
+  // The headline and the funnel always describe every case in the dates; the tables below them
+  // can be narrowed to recurring or one-time clients (scope).
+  const headline = buildHeadline(everyRow, reviews, reviewTotals);
+  const rows = scope === 'recurring' || scope === 'one_time' ? everyRow.filter((c) => c.type === scope) : everyRow;
   const ladderRows = rows.filter((c) => !c.hard_route);
 
   // Taxonomy
@@ -338,7 +355,7 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     .map(([k, l]) => ({ key: k, label: offerLabel(k), share: share(l.length, rows.length), ...outcomeStats(l), by_threat: splitBy(l, levelOf, THREATS), by_severity: splitBy(l, sevOf, SEVERITIES) }))
     .sort((a, b) => b.n - a.n);
 
-  const funnel = buildFunnel(rows);
+  const funnel = buildFunnel(everyRow);
 
   // Ladder: cost and retention per rung (hard-routed cases excluded: they're not on the ladder)
   const ladder = RUNGS.map((r) => ({ ...r, ...outcomeStats(ladderRows.filter((c) => c.rung === r.rung)) }));
@@ -429,15 +446,15 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   const pct = (x) => `${Math.round((x / Math.max(1, n)) * 100)}%`;
   const unlinked = rows.filter((c) => !c.l27_customer_id).length;
   if (unlinked) gaps.push(`${unlinked} of ${n} cases (${pct(unlinked)}) couldn't be matched to a Launch27 client, so they have no journey or outcome.`);
-  const pending = rows.filter((c) => (c.one_time ? !c.outcome120 || c.outcome120 === 'pending' : !c.outcome60 || c.outcome60 === 'pending')).length;
-  if (pending) gaps.push(`${pending} cases are too recent (or unmatched) for an outcome (60 days for recurring clients, 120 days for one-time clients).`);
+  const pending = rows.filter((c) => !c.outcome60 || c.outcome60 === 'pending').length;
+  if (pending) gaps.push(`${pending} cases are too recent (or unmatched) for an outcome (60 days for recurring clients, 90 days for one-time clients).`);
   const oneTimers = rows.filter((c) => c.one_time).length;
-  if (oneTimers) gaps.push(`${oneTimers} cases are one-time clients. They're left out of Saved/Lost and measured on whether they booked again within 90 and 120 days.`);
+  if (oneTimers) gaps.push(`${oneTimers} cases are one-time clients. They count as Kept when they booked again within 90 days of the complaint, and Lost when they did not.`);
   if (visits.length && !visits.some((v) => v.svc)) gaps.push('Service type (deep clean, move in/out) appears after the next Launch27 history rebuild (it rebuilds daily when someone opens Reports).');
   const rulesOnly = rows.filter((c) => c.classified_by === 'rules').length;
   if (rulesOnly) gaps.push(`${rulesOnly} cases were classified by keyword rules only (lower confidence).`);
   const est = rows.filter((c) => c.estimatedCost).length;
-  if (est) gaps.push(`${est} cases include estimated costs (reclean travel and lost-slot margin are modelled, not invoiced).`);
+  if (est) gaps.push(`${est} cases include an estimated cost (a reclean with no hours or pay on file is costed at the default hours and wage).`);
   if (reviewView.imported) gaps.push(`Public reviews: ${reviewView.imported} Google reviews imported (${String(reviewView.first_at).slice(0, 10)} to ${String(reviewView.last_at).slice(0, 10)}), matched to complaints by the reviewer's full name and date. A matched 1–2★ review counts the client as LOST. Reviews under a different name, initials or a business name are not matched.`);
   else gaps.push('Public reviews: no Google reviews imported yet, so LOST is based on churn only. 1–2★ Launch27 ratings are counted as complaints, not as public reviews.');
   gaps.push(`Client history goes back 12 months (nightly Launch27 sync), so tenure and lifetime spend are capped at 12 months.`);
@@ -452,6 +469,8 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     reviews: reviewView,
     value_tiers: valueTiers,
     funnel,
+    headline,
+    scope,
     by_response: byResponse,
     value_unknown_ids: ids(noValue),
     cause_groups: causeGroups,
@@ -470,6 +489,47 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     gaps,
     thin_threshold: THIN,
     excluded_labels: EXCLUDED_LABEL,
+  };
+}
+
+/**
+ * The headline: who complained, who we kept, what it cost, how fast we were. Always over every
+ * case in the dates. Each figure carries the case ids behind it. Pure.
+ */
+export function buildHeadline(rows, reviews = [], reviewTotals = null) {
+  const pick = (f) => {
+    const l = rows.filter(f);
+    return { n: l.length, ids: ids(l) };
+  };
+  const kept = (c) => c.outcome60 === 'saved';
+  const lost = (c) => c.outcome60 === 'lost' || c.outcome60 === 'partial_save';
+  const rec = (c) => c.type === 'recurring';
+  const one = (c) => c.type === 'one_time';
+  const costed = rows.filter((c) => c.cost > 0);
+  const low = new Set(reviews.filter((r) => Number(r.stars) <= 2).map((r) => Number(r.case_id)));
+  const replyHours = rows.filter((c) => c.first_response_at).map((c) => (new Date(c.first_response_at) - new Date(c.opened_at)) / 3_600_000).filter((h) => h >= 0);
+  const closed = rows.filter((c) => c.close_days != null);
+  const part = (t) => r2(rows.reduce((s, c) => s + (c.costBy?.[t] || 0), 0));
+  return {
+    total: pick(() => true),
+    recurring: pick(rec),
+    one_time: pick(one),
+    unknown: pick((c) => c.type === 'unknown'),
+    recurring_kept: pick((c) => rec(c) && kept(c)),
+    recurring_lost: pick((c) => rec(c) && lost(c)),
+    recurring_waiting: pick((c) => rec(c) && !kept(c) && !lost(c)),
+    one_time_back: pick((c) => one(c) && kept(c)),
+    one_time_gone: pick((c) => one(c) && lost(c)),
+    one_time_waiting: pick((c) => one(c) && !kept(c) && !lost(c)),
+    // Did not book again within 90 days, but did by day 120.
+    one_time_back_later: pick((c) => one(c) && lost(c) && c.outcome120 === 'rebooked'),
+    cost: { total: r2(sum(rows)), with_cost: { n: costed.length, ids: ids(costed) }, avg_given: costed.length ? r2(sum(rows) / costed.length) : null, avg_all: rows.length ? r2(sum(rows) / rows.length) : null, refunds: part('refund'), recleans: part('reclean'), credits: part('credit'), damage: part('damage') },
+    low_reviews: pick((c) => low.has(c.id)),
+    reviews_connected: (Number(reviewTotals?.imported) || 0) > 0,
+    first_reply_hours: r2(median(replyHours)),
+    first_reply_n: replyHours.length,
+    close_days: closed.length ? Math.round(median(closed.map((c) => c.close_days)) * 10) / 10 : null,
+    closed: { n: closed.length, ids: ids(closed) },
   };
 }
 
@@ -495,10 +555,9 @@ export function buildFunnel(rows) {
   const known = (c) => !!c.outcome60 && c.outcome60 !== 'pending';
   const steps = [
     ['total', 'All complaint cases', () => true, null],
-    ['matched', 'Matched to a Launch27 client', (c) => !!c.l27_customer_id, 'not matched to a Launch27 client'],
-    ['recurring', 'Recurring client', (c) => !c.one_time, 'one-time clients (measured on booking again instead)'],
-    ['old_enough', '60+ days old (or already lost)', (c) => known(c) || (c.age_days != null && c.age_days >= 60), 'not yet 60 days old'],
-    ['outcome_known', 'Outcome known: saved or lost', known, 'no outcome recorded yet'],
+    ['matched', 'Client identified in Launch27', (c) => !!c.l27_customer_id, 'client not identified in Launch27'],
+    ['old_enough', 'Old enough to tell (60 days; 90 for one-time clients)', (c) => known(c) || (c.age_days != null && c.age_days >= (c.one_time ? 90 : 60)), 'too early to tell'],
+    ['outcome_known', 'Outcome known: kept or lost', known, 'no outcome recorded yet'],
   ];
   let cur = rows;
   const out = [];

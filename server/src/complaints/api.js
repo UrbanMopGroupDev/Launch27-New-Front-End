@@ -35,7 +35,7 @@ export function registerComplaintRoutes(r, { complaints, needRole, wrap, now = (
     complaints.maybeRun({ bearer: req.bearer }).catch(() => {});
     res.json({ ...(await complaints.status()), window: await windowOf(req) });
   }));
-  r.get('/complaints/playbook', lead, h(async (req, res) => res.json(await complaints.playbook(await windowOf(req)))));
+  r.get('/complaints/playbook', lead, h(async (req, res) => res.json(await complaints.playbook({ ...(await windowOf(req)), scope: ['recurring', 'one_time'].includes(req.query.scope) ? req.query.scope : 'all' }))));
   r.get('/complaints/cases', lead, h(async (req, res) => {
     const w = await windowOf(req);
     const category = CATEGORY_KEYS.includes(req.query.category) ? req.query.category : null;
