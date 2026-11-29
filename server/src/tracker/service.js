@@ -7,6 +7,7 @@ import { createKustomerClient, discover } from '../complaints/sources/kustomer.j
 import { audit } from '../inbox/service.js';
 import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, missingToClose } from './fields.js';
 import { categoryLabel, causeLabel, causeRules, classifyRules, HARD_ROUTES } from '../complaints/taxonomy.js';
+import { createDecisions } from './decisions.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
@@ -633,5 +634,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return samples.length;
   }
 
-  return { meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, startLoad, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  // Decision logging and the credits ledger (decisions.js).
+  const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
+
+  return { decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, startLoad, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }

@@ -10,6 +10,7 @@ import { cleanerIndex, cleanerTitle, createTracker, fromKustomer, torontoDay } f
 import { FIELDS, VIEWS, cleanValue } from '../src/tracker/fields.js';
 import { ADJUSTMENT_CATEGORIES, cleanAdjustment, createAdjustments, sheetCells, sheetSerial } from '../src/tracker/adjustments.js';
 import { parseAdjustmentRows } from '../src/reports/adjustments.js';
+import { CREDIT_EXPIRY_DAYS, creditStatus, normalizeDecision } from '../src/tracker/decisions.js';
 
 const quiet = Object.assign(() => {}, { info() {}, warn() {}, error() {}, debug() {} });
 const NOW = Date.parse('2026-11-26T15:00:00Z');
@@ -519,5 +520,70 @@ describe('Tracker and adjustments over the API', () => {
       await new Promise((r) => server.close(r));
       await db.close();
     }
+  });
+});
+
+describe('Complaints tracker: logging the decision, and the credits list', () => {
+  test('only the option and the real cost are required; the rest is recorded or optional', () => {
+    const today = '2026-11-30';
+    assert.throws(() => normalizeDecision({}, { today }), /Pick what we did/);
+    assert.throws(() => normalizeDecision({ chosen_response: 'reclean' }, { today }), /really cost/);
+    assert.equal(normalizeDecision({ chosen_response: 'apology' }, { today }).real_cost, 0, 'an apology costs nothing unless told otherwise');
+    const d = normalizeDecision({ chosen_response: 'reclean', real_cost: '66.5' }, { today });
+    assert.deepEqual([d.chosen_response, d.chosen_label, d.real_cost, d.decided_on, d.credit, d.approved_by], ['reclean', 'Reclean', 66.5, today, null, null]);
+    assert.throws(() => normalizeDecision({ chosen_response: 'reclean', real_cost: -1 }, { today }), /between 0/);
+    assert.throws(() => normalizeDecision({ chosen_response: 'reclean', real_cost: 5, approval_link: 'slack message' }, { today }), /https/);
+    assert.throws(() => normalizeDecision({ chosen_response: 'reclean', real_cost: 5, root_cause: 'made_up' }, { today }), /Root cause/);
+    const c = normalizeDecision({ chosen_response: 'credit', real_cost: 10, credit_amount: '10' }, { today });
+    assert.deepEqual(c.credit, { amount: 10, expires_on: '2026-02-28'.replace('2026', '2027') }, `expires ${CREDIT_EXPIRY_DAYS} days after it was given`);
+    assert.equal(normalizeDecision({ chosen_response: 'reclean', real_cost: 5, credit_amount: '10' }, { today }).credit, null, 'only a credit or a discount makes a credit');
+  });
+
+  test('a logged decision keeps what was shown, its rank, who chose; a credit goes on the list and is used once', async () => {
+    const db = await freshDb();
+    try {
+      const complaints = {
+        getSettings: async () => ({ pilot_months: 6 }),
+        playbook: async () => ({ taxonomy: [], by_cause: [] }),
+        rankFor: async () => ({ groups: [], client_value: null, considered: 2, options: [{ rank: 1, response: 'credit', label: 'Credit on a future clean', kept: 0.7, decided: 20, avg_cost: 10, grade: 'Medium' }, { rank: 2, response: 'reclean', label: 'Reclean', kept: 0.6, decided: 30, avg_cost: 70, grade: 'High' }] }),
+      };
+      const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, complaints });
+      const id = Number((await t.create(user, { title: 'Missed the kitchen', complaint_type: 'Quality of Cleaning', customer_name: 'Odalys Brennock' })).record.id);
+      const before = await t.decisions.forRecord(id);
+      assert.deepEqual(before.options.slice(0, 2).map((o) => [o.key, o.rank]), [['credit', 1], ['reclean', 2]], 'ranked options come first');
+      assert.equal(before.log.length, 0);
+
+      const after = await t.decisions.log(user, id, { chosen_response: 'reclean', real_cost: '72', approved_by: 'Jose Manager', approval_link: 'https://example.slack.com/archives/C1/p1' });
+      assert.equal(after.log.length, 1);
+      const l = after.log[0];
+      assert.deepEqual([l.chosen_response, l.chosen_rank, l.real_cost, l.chosen_by_name, l.approved_by, l.decided_on], ['reclean', 2, 72, 'Ana Agent', 'Jose Manager', '2026-11-26']);
+      assert.deepEqual(l.shown.map((o) => [o.rank, o.response]), [[1, 'credit'], [2, 'reclean']], 'the options shown are kept with their rank');
+      assert.equal((await t.get(id)).record.final_resolution_category, 'Reclean', 'the tracker field is filled in, not entered twice');
+
+      // A response the playbook did not list has no rank; the tracker field already set is left alone.
+      const other = await t.decisions.log(user, id, { chosen_response: 'complimentary_clean', real_cost: 150 });
+      assert.deepEqual([other.log[0].chosen_response, other.log[0].chosen_rank], ['complimentary_clean', null]);
+      assert.equal((await t.get(id)).record.final_resolution_category, 'Reclean');
+
+      // A credit goes on the ledger, shows on the complaint, and can be used once.
+      const withCredit = await t.decisions.log(user, id, { chosen_response: 'credit', real_cost: 10, credit_amount: 10 });
+      assert.deepEqual(withCredit.credits.map((c) => [c.amount, c.status, c.expires_on, c.customer_name]), [[10, 'open', '2027-02-24', 'Odalys Brennock']]);
+      const ledger = await t.decisions.credits();
+      assert.deepEqual([ledger.open, ledger.open_total], [1, 10]);
+      const cid = ledger.credits[0].id;
+      const used = await t.decisions.setCredit(user, cid, { action: 'redeem', booking_id: '48213' });
+      assert.deepEqual([used.status, used.redeemed_booking_id == null ? null : Number(used.redeemed_booking_id), used.redeemed_by_name], ['redeemed', 48213, 'Ana Agent']);
+      await assert.rejects(() => t.decisions.setCredit(user, cid, { action: 'redeem' }), /already been used/);
+      assert.equal((await t.decisions.credits()).open, 0);
+      assert.equal(await t.decisions.forRecord(999999), null);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('a credit past its expiry date reads as expired', () => {
+    assert.equal(creditStatus({ expires_on: '2026-11-01' }, '2026-11-30'), 'expired');
+    assert.equal(creditStatus({ expires_on: '2026-12-01' }, '2026-11-30'), 'open');
+    assert.equal(creditStatus({ expires_on: '2026-11-01', redeemed_on: '2026-10-20' }, '2026-11-30'), 'redeemed');
   });
 });
