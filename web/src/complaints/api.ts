@@ -28,6 +28,8 @@ export interface OutcomeStats {
   excluded: Partial<Record<ExcludedReason, number[]>>;
   total_cost: number;
   avg_cost: number | null;
+  // What it cost when we gave something: the average over the cases that have a cost.
+  costed_n: number; costed_ids: number[]; avg_cost_given: number | null;
   avg_cost_decided: number | null;
   median_cost: number | null;
   confidence: Confidence;
@@ -37,6 +39,9 @@ export interface OutcomeStats {
 export interface Cheapest { rung: string | null; name: string | null; saved: number | null; saved_n: number; avg_cost: number | null; n: number; cases: number; ids: number[]; basis: 'compared' | 'not_enough'; grade: 'High' | 'Medium' | 'Low'; reason: string; usual?: string | null }
 
 export interface Rung { rung: string; name: string; tier: string; action: string; label: string; amount?: number; pct?: number }
+
+export interface Pick { n: number; ids: number[] }
+export type Scope = 'all' | 'recurring' | 'one_time';
 
 export interface Playbook {
   window: { from: string; to: string };
@@ -80,6 +85,16 @@ export interface Playbook {
     unmatched_share: number | null;
     unmatched_high: boolean;
     unmatched_reasons: { key: string; label: string; n: number; ids: number[] }[];
+  };
+  scope: 'all' | 'recurring' | 'one_time';
+  headline: {
+    total: Pick; recurring: Pick; one_time: Pick; unknown: Pick;
+    recurring_kept: Pick; recurring_lost: Pick; recurring_waiting: Pick;
+    one_time_back: Pick; one_time_gone: Pick; one_time_waiting: Pick; one_time_back_later: Pick;
+    cost: { total: number; with_cost: Pick; avg_given: number | null; avg_all: number | null; refunds: number; recleans: number; credits: number; damage: number };
+    low_reviews: Pick; reviews_connected: boolean;
+    first_reply_hours: number | null; first_reply_n: number;
+    close_days: number | null; closed: Pick;
   };
   by_response: (OutcomeStats & { key: string; label: string; share: number | null; by_threat: (OutcomeStats & { response: string; label: string })[]; by_severity: (OutcomeStats & { response: string; label: string })[] })[];
   reviews: {
@@ -313,7 +328,7 @@ const qs = (w?: Record<string, string | number | undefined>) => {
 
 export const complaintsApi = {
   status: () => call<Status>('GET', '/status'),
-  playbook: (w?: { from?: string; to?: string }) => call<Playbook>('GET', `/playbook${qs(w)}`),
+  playbook: (w?: { from?: string; to?: string; scope?: string }) => call<Playbook>('GET', `/playbook${qs(w)}`),
   cases: (w?: { from?: string; to?: string; category?: string; cause?: string }) => call<CaseRow[]>('GET', `/cases${qs(w)}`),
   codebook: () => call<Codebook>('GET', '/codebook'),
   reviews: () => call<ReviewsSummary>('GET', '/reviews'),

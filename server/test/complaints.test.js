@@ -736,19 +736,39 @@ describe('complaints: every playbook number is traceable', () => {
     const t = m.build().taxonomy.find((x) => x.key === 'punctuality');
     assert.equal(t.n, 10);
     assert.equal(t.ids.length, 10);
-    assert.equal(t.decided, 5);
-    assert.deepEqual([t.saved_n, t.partial_n, t.lost_n], [2, 0, 3], 'a row stored as a partial save counts as lost');
-    assert.equal(t.saved_n + t.lost_n, t.decided, 'saved and lost add up to decided');
-    assert.deepEqual([t.lost_with_review_n, t.lost_no_review_n], [0, 3], 'lost clients split by whether they left a bad review');
-    assert.equal(t.saved, 0.4);
-    assert.equal(t.excluded_n, 5);
-    assert.deepEqual(Object.fromEntries(Object.entries(t.excluded).map(([k, v]) => [k, v.length])), { too_recent: 1, unmatched: 1, one_time: 2, no_outcome: 1 });
-    assert.equal(t.decided + t.excluded_n, t.n, 'decided plus not counted is every case');
+    // One verdict for every client: a one-time client who booked again within 90 days is kept,
+    // one who did not is lost.
+    assert.equal(t.decided, 7);
+    assert.deepEqual([t.saved_n, t.partial_n, t.lost_n], [3, 0, 4], 'a row stored as a partial save counts as lost');
+    assert.equal(t.saved_n + t.lost_n, t.decided, 'kept and lost add up to decided');
+    assert.equal(t.excluded_n, 3);
+    assert.deepEqual(Object.fromEntries(Object.entries(t.excluded).map(([k, v]) => [k, v.length])), { too_recent: 1, unmatched: 1, no_outcome: 1 });
+    assert.equal(t.decided + t.excluded_n, t.n, 'decided plus still waiting is every case');
     assert.equal(t.avg_cost, 54, 'average over all 10 cases');
-    assert.equal(t.avg_cost_decided, 100, 'average over the same 5 cases the rates use');
+    assert.deepEqual([t.costed_n, t.avg_cost_given], [6, 90], 'what it cost when we gave something: $540 over the 6 cases with a cost');
     assert.equal(t.total_cost, 540);
     assert.equal(t.total_n, 10);
-    assert.deepEqual([t.one_time.n, t.one_time.decided, t.one_time.rebooked_120_n, t.one_time.rebooked_120], [2, 2, 1, 0.5]);
+  });
+
+  test('the headline splits recurring and one-time clients, and the tables can be narrowed to either', () => {
+    const m = mk();
+    for (let i = 0; i < 5; i++) m.add('punctuality', { outcome: i < 2 ? 'saved' : 'lost', cost: 100 });
+    m.add('punctuality', { outcome: 'pending', opened: '2026-11-01T12:00:00Z' });
+    m.add('punctuality', { matched: false, cost: 40 });
+    m.add('punctuality', { one_time: true, o120: 'rebooked' });
+    m.add('punctuality', { one_time: true, o120: 'not_rebooked' });
+    m.add('punctuality', { one_time: true, opened: '2026-10-20T12:00:00Z' });
+    const h = m.build().headline;
+    assert.deepEqual([h.total.n, h.recurring.n, h.one_time.n, h.unknown.n], [10, 6, 3, 1]);
+    assert.deepEqual([h.recurring_kept.n, h.recurring_lost.n, h.recurring_waiting.n], [2, 3, 1]);
+    assert.deepEqual([h.one_time_back.n, h.one_time_gone.n, h.one_time_waiting.n], [1, 1, 1]);
+    assert.equal(h.recurring_kept.n + h.recurring_lost.n + h.recurring_waiting.n, h.recurring.n);
+    assert.deepEqual([h.cost.total, h.cost.with_cost.n, h.cost.avg_given, h.cost.avg_all], [540, 6, 90, 54]);
+    const rec = buildPlaybook({ cases: m.cases, resolutions: m.resolutions, costs: m.costs, outcomes: m.outcomes, visits: [], from: '2026-05-01', to: '2026-11-15', settings: normalizeSettings({}), today: '2026-11-16', scope: 'recurring' });
+    assert.equal(rec.totals.cases, 6, 'the tables hold recurring clients only');
+    assert.equal(rec.headline.total.n, 10, 'the headline still describes every case');
+    const one = buildPlaybook({ cases: m.cases, resolutions: m.resolutions, costs: m.costs, outcomes: m.outcomes, visits: [], from: '2026-05-01', to: '2026-11-15', settings: normalizeSettings({}), today: '2026-11-16', scope: 'one_time' });
+    assert.deepEqual([one.totals.cases, one.totals.saved_n, one.totals.lost_n], [3, 1, 1]);
   });
 
   test('"cheapest that works" names a response only on 5+ cases with a known outcome of its own', () => {
@@ -1533,7 +1553,7 @@ describe('complaints: data-quality funnel and cost per response', () => {
 
   test('the funnel counts each step, lists who dropped out, and ends on the decided count', () => {
     const n = Object.fromEntries(pb.funnel.steps.map((s) => [s.key, s.n]));
-    assert.deepEqual(n, { total: 8, matched: 5, recurring: 4, old_enough: 3, outcome_known: 3 });
+    assert.deepEqual(n, { total: 8, matched: 5, old_enough: 4, outcome_known: 3 });
     assert.equal(pb.funnel.steps.at(-1).n, pb.totals.decided);
     assert.deepEqual(pb.funnel.steps.find((s) => s.key === 'matched').dropped_ids, [6, 7, 8]);
     assert.deepEqual(pb.funnel.steps.find((s) => s.key === 'old_enough').dropped_ids, [4]);

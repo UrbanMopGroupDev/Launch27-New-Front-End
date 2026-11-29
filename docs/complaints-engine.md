@@ -438,3 +438,23 @@ What changed (`hints.js`, `relinkSystemSenders` in `service.js`, migration 0050)
   clean as leaving.
 - **Saved at 60 days.** Still booking 60+ days after the complaint and no 1-2 star review. A
   1-2 star review is always LOST. One-time clients: booked again within 90 / 120 days.
+
+### One verdict for every client, and a simpler page (Derek, Nov 29 2026)
+
+- **Kept or Lost for everyone.** Recurring clients: the 90-day rule, two missed cycles, kept at 60
+  days (above). One-time clients: Kept if they booked again within 90 days of the complaint, Lost
+  if they did not (the 120-day check is only shown as "came back later"). There is no separate
+  one-time table and no "not counted": a case with no answer yet is "still waiting" (too early to
+  tell, or the client could not be identified).
+- **The short version** (`buildHeadline`) always describes every case in the dates: recurring vs
+  one-time, kept and lost for each, cost, 1-2 star reviews, first reply, time to close.
+- **Tables** can be narrowed to recurring or one-time clients (`scope`); columns are what we did,
+  cases, kept, lost, still waiting, average cost, confidence. "Left, no bad review" and the
+  client-value split are off the page (the data is still stored).
+- **Average cost** is shown first over the cases where we gave something (`avg_cost_given`),
+  then across every case. The all-case average is pulled down by every apology that cost nothing.
+- **Money comes from Launch27**: refunds on the booking, and a price adjustment in the client's
+  favour on it (stored as a credit). A Slack refund post only fills in where Launch27 shows none.
+- **Root causes**: cases with none are sent to the Check accuracy tab ("No root cause yet") for
+  the Office Manager to set.
+- Tables keep their column titles and first column in place while scrolling.

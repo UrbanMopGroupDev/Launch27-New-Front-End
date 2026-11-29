@@ -689,6 +689,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     // Cases whose conversation shows a reclean the client took, or that ended in one.
     const convRecleans = new Set((await many(db, "SELECT DISTINCT case_id FROM complaint_resolutions WHERE source = 'conversation' AND action LIKE 'reclean%'")).map((r) => Number(r.case_id)));
     let refundsFound = 0;
+    let adjustmentsFound = 0;
     let recleans = 0;
     for (const c of rows) {
       const at = new Date(c.opened_at).getTime();
@@ -713,6 +714,13 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
              ON CONFLICT (source, source_id) DO UPDATE SET rung = EXCLUDED.rung, pct = EXCLUDED.pct, amount = EXCLUDED.amount`,
             [c.id, rungForRefund(pct), pct, refunded, `booking:${visit.id}`],
           );
+        }
+        // A price adjustment in the client's favour on that booking is money given too (Launch27 is
+        // the source of truth for refunds and adjustments; Slack only fills in where it shows none).
+        const adjustment = Number(b?.summary?.adjustment ?? b?.price_adjustment) || 0;
+        if (adjustment < 0) {
+          adjustmentsFound++;
+          await addCost(c.id, 'credit', Math.round(-adjustment * 100) / 100, 'launch27', `adjustment:${visit.id}`);
         }
       }
 
@@ -806,7 +814,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
         }
       }
     }
-    note('info', `enriched ${rows.length} cases: ${refundsFound} with a Launch27 refund, ${recleans} recleans`);
+    note('info', `enriched ${rows.length} cases: ${refundsFound} with a Launch27 refund, ${adjustmentsFound} with a Launch27 price adjustment in the client's favour, ${recleans} recleans`);
   }
 
   async function l27Get(bearer, path) {
@@ -1411,9 +1419,9 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     await db.query("INSERT INTO audit_log (actor_id, action, object_type, object_id, detail) VALUES ($1, 'complaint.reclassified', 'complaint_case', $2, $3::jsonb)", [userId, String(id), json({ category, hard_route })]);
   }
 
-  async function playbook({ from, to }) {
+  async function playbook({ from, to, scope = 'all' }) {
     const settings = await getSettings();
-    const cases = await many(db, `SELECT j.*, c.id, c.source, c.opened_at, c.category, c.tone, c.severity, c.hard_route, c.first_response_at, c.exchanges, c.handled_by, c.l27_customer_id, c.l27_booking_id, c.classified_by, c.cause, c.contributing_causes, c.cause_by,
+    const cases = await many(db, `SELECT j.*, c.id, c.source, c.opened_at, c.category, c.tone, c.severity, c.hard_route, c.first_response_at, c.resolved_at, c.exchanges, c.handled_by, c.l27_customer_id, c.l27_booking_id, c.classified_by, c.cause, c.contributing_causes, c.cause_by,
         CASE WHEN c.l27_customer_id IS NOT NULL THEN NULL
              WHEN split_part(lower(coalesce(c.customer_email, '')), '@', 2) = ANY($3::text[]) THEN 'system_sender'
              WHEN coalesce(c.customer_email, '') = '' AND coalesce(c.customer_phone, '') = '' THEN 'no_contact'
@@ -1445,7 +1453,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const baselineCosts = await many(db, `SELECT c.id, c.opened_at, k.kind, k.amount FROM complaint_cases c LEFT JOIN complaint_costs k ON k.case_id = c.id
       WHERE c.merged_into IS NULL AND c.excluded_at IS NULL AND c.opened_at > now() - interval '400 days'`);
     const readWindows = (await many(db, `SELECT window_from::text AS f, window_to::text AS t FROM complaint_runs WHERE ${RUN_READ} AND label IS DISTINCT FROM 'rules'`)).map((r) => ({ from: r.f.slice(0, 10), to: r.t.slice(0, 10) }));
-    return buildPlaybook({ baselineCosts, readWindows, cases, resolutions, costs, outcomes, solutions, reviews, reviewTotals, visits, from, to, settings, today: isoDay(now()), mining: !!solutionReader });
+    return buildPlaybook({ baselineCosts, readWindows, cases, resolutions, costs, outcomes, solutions, reviews, reviewTotals, visits, from, to, settings, today: isoDay(now()), mining: !!solutionReader, scope });
   }
 
   // Clients view: who complains repeatedly, and who looks at risk of leaving right now.
@@ -1478,7 +1486,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
            FROM complaint_cases c LEFT JOIN complaint_journeys j ON j.case_id = c.id
           WHERE c.merged_into IS NULL AND c.excluded_at IS NULL AND c.classified_by <> 'human'
             AND NOT EXISTS (SELECT 1 FROM complaint_reviews v WHERE v.case_id = c.id)
-            AND ($2::text IS NULL OR c.category = $2) AND ($3::text IS NULL OR c.source = $3) AND ($4::text IS NULL OR c.cause = $4)
+            AND ($2::text IS NULL OR c.category = $2) AND ($3::text IS NULL OR c.source = $3) AND ($4::text IS NULL OR c.cause = $4 OR ($4 = 'unset' AND (c.cause IS NULL OR c.cause = 'other')))
        ) q WHERE pick <= $1 ORDER BY category, pick`,
       [Math.max(1, Math.min(100, Number(per) || 20)), category, source, cause],
     );
