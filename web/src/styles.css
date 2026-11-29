@@ -2481,3 +2481,16 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-ranked td:nth-child(3) { min-width: 0; white-space: nowrap; }
 .ct-ranked td:nth-child(2) { white-space: normal; min-width: 150px; }
 .ct-ranked th, .ct-ranked td { padding: 8px 8px; }
+
+/* Complaint tracker: logging the decision, and the credits list */
+.ct-decision { display: flex; flex-direction: column; gap: 10px; }
+.ct-decision-row { padding: 8px 10px; background: #f4f6f8; border-radius: 6px; }
+.ct-decision-options, .ct-decision-chips, .ct-decision-credits { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ct-decision-rank { font-weight: 700; margin-right: 4px; }
+.ct-decision-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 16px; align-items: end; }
+.ct-decision-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ct-decision-form .actions, .ct-decision-form .error, .ct-decision-form > .link { grid-column: 1 / -1; justify-self: start; }
+.ct-decision-chips input { width: 90px; }
+.pill.ct-credit.open { background: #e6f4ea; color: #1e6b34; }
+.pill.ct-credit.redeemed { background: #eef1f4; color: #55606c; }
+.pill.ct-credit.expired, .pill.ct-credit.voided { background: #fdecea; color: #a12a1f; }

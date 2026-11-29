@@ -147,3 +147,25 @@ raw, so typed text can never run as a formula.
 - Only production writes to the sheet (`PAY_ADJUSTMENTS_SHEET_ID`, `GMAIL_SERVICE_ACCOUNT_JSON`).
   In dev and QA a submission is recorded and marked as a test; Google is never called.
 - No approval workflow: "Approved by" is a typed name, as in Kustomer.
+
+## Logging the decision, and client credits (from Nov 30 2026)
+
+Every complaint record has a **What we did** card under "What's worked before"
+(`server/src/tracker/decisions.js`, migration 0051). It is built to take under 30 seconds:
+
+- **Required:** the option chosen (one click) and the real cost (starts at $0 for an apology,
+  a cleaner change or a manager's call).
+- **Recorded for you:** the options the playbook showed at that moment with their rank, the
+  chosen option's rank, who chose, and the date. What was shown is read on the server, not sent
+  by the browser.
+- **Optional:** who approved and the link to the approval in Slack, why it happened (root cause,
+  pre-filled from the notes), a note.
+- "Final Resolution Category" is filled in when it is still empty, so it is not entered twice.
+- A complaint can have several decisions (a first answer, then a bigger one). The latest stands.
+
+Choosing **Credit** or **Discount on the next clean** offers $5 / $10 (or another amount) and
+writes the credit to `customer_credits`: amount, who gave it, expiry (90 days unless a date is
+set), and when it was used. **Client credits** in the tracker's left column lists them, open
+ones first; "Mark used" records the Launch27 booking it was used on. A credit is used once.
+
+Tables: `complaint_recommendations`, `customer_credits`.
