@@ -41,6 +41,10 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
       res.status(out.existing ? 200 : 201).json(out);
     }));
     r.post('/tracker/complaints/bulk', h(async (req, res) => res.json(await tracker.bulk(req.user, req.body?.ids, await withCleaner(req, req.body?.patch || {})))));
+    r.get('/tracker/complaints/:id/decisions', h(async (req, res) => found(res, await tracker.decisions.forRecord(id(req)))));
+    r.post('/tracker/complaints/:id/decisions', h(async (req, res) => found(res, await tracker.decisions.log(req.user, id(req), req.body || {}))));
+    r.get('/tracker/credits', h(async (req, res) => res.json(await tracker.decisions.credits({ status: req.query.status || null }))));
+    r.post('/tracker/credits/:id', h(async (req, res) => found(res, await tracker.decisions.setCredit(req.user, id(req), req.body || {}))));
     r.get('/tracker/complaints/:id/guidance', h(async (req, res) => found(res, await tracker.guidance(id(req)))));
     r.get('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.get(id(req)))));
     r.patch('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.patch(req.user, id(req), await withCleaner(req, req.body || {})))));

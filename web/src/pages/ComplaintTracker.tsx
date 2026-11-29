@@ -8,7 +8,7 @@ import { fmtDateTime } from '../format';
 import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
-import { tracker, type ComplaintPatch, type ComplaintRecord, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
+import { tracker, type ComplaintPatch, type ComplaintRecord, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
 const day = (v: unknown) => (v ? String(v).slice(0, 10) : '—');
@@ -29,17 +29,20 @@ export function ComplaintTrackerPage() {
       <aside className="ct-views" aria-label="Complaint searches">
         <div className="ct-views-title">Complaint Tracking</div>
         {meta.data.views.map((v) => (
-          <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
+          <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
             <span className="clip">{v.name}</span>
             {counts.data?.[v.slug] ? <span className="count">{counts.data[v.slug]}</span> : null}
           </Link>
         ))}
+        <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>
         <KustomerLoad meta={meta.data} />
         <MatchNames />
       </aside>
       <main className="ct-main">
         {id ? (
           <RecordView key={id} id={Number(id)} meta={meta.data} />
+        ) : slug === 'credits' ? (
+          <CreditsLedger />
         ) : current.kind === 'conversations' ? (
           <PositiveFeedbackList name={current.name} />
         ) : (
@@ -460,6 +463,152 @@ function RankedOptions({ r, d }: { r: Ranked; d: Guidance }) {
   );
 }
 
+// Log what we did, in under 30 seconds: click the option, enter the real cost, save. The
+// options the playbook showed, who chose and the date are recorded for you.
+function LogDecision({ id, users }: { id: number; users: TrackerMeta['users'] }) {
+  const queryClient = useQueryClient();
+  const q = useQuery({ queryKey: ['tracker', 'decisions', id], queryFn: () => tracker.decisions(id) });
+  const [f, setF] = useState<DecisionForm>({ chosen_response: '', real_cost: '' });
+  const [more, setMore] = useState(false);
+  const [open, setOpen] = useState(false);
+  const save = useMutation({
+    mutationFn: () => tracker.logDecision(id, { ...f, root_cause: f.root_cause ?? q.data?.guessed_cause ?? undefined }),
+    onSuccess: (d) => {
+      queryClient.setQueryData(['tracker', 'decisions', id], d);
+      queryClient.invalidateQueries({ queryKey: ['tracker', 'record', id] });
+      setF({ chosen_response: '', real_cost: '' });
+      setOpen(false);
+      setMore(false);
+    },
+  });
+  if (q.isLoading || !q.data) return null;
+  const d = q.data;
+  const chosen = d.options.find((o) => o.key === f.chosen_response);
+  const pick = (o: DecisionOption) => setF({ ...f, chosen_response: o.key, real_cost: o.no_cost ? '0' : f.real_cost, credit_amount: o.credit ? f.credit_amount : undefined });
+  const last = d.log[0];
+  const show = open || !last;
+  const ready = !!chosen && f.real_cost !== '' && Number(f.real_cost) >= 0;
+  return (
+    <section className="card ct-decision">
+      <div className="ct-worked-head">
+        <h2>What we did</h2>
+        <span className="muted small">Two things to enter: what we did and what it really cost. The rest is recorded for you.</span>
+      </div>
+      {d.log.map((l) => (
+        <div key={l.id} className="ct-decision-row small">
+          <b>{l.chosen_label}</b>{l.chosen_rank ? <span className="pill ct-value" title="Its rank among the options the playbook showed">option #{l.chosen_rank}</span> : l.shown.length ? <span className="pill" title="Not one of the options the playbook showed">not a listed option</span> : null}
+          {' · '}cost <b>{money(l.real_cost)}</b>{' · '}{day(l.decided_on)}{l.chosen_by_name ? ` · by ${l.chosen_by_name}` : ''}
+          {l.approved_by ? <> · approved by {l.approved_by}{l.approval_link ? <> (<a href={l.approval_link} target="_blank" rel="noreferrer">Slack</a>)</> : null}</> : null}
+          {l.root_cause ? <> · why: {d.causes.find((c) => c.key === l.root_cause)?.label || l.root_cause}</> : null}
+          {l.note ? <div className="muted">{l.note}</div> : null}
+        </div>
+      ))}
+      {d.credits.length > 0 && (
+        <div className="small ct-decision-credits">
+          {d.credits.map((c) => (
+            <span key={c.id} className={`pill ct-credit ${c.status}`}>{money(c.amount)} credit · {c.status === 'open' ? `open, expires ${c.expires_on ? day(c.expires_on) : 'never'}` : c.status === 'redeemed' ? `used ${day(c.redeemed_on || '')}` : c.status}{c.record_id !== id ? ' (from another complaint)' : ''}</span>
+          ))}
+          <Link className="small" to="/complaint-tracking?view=credits">Open the credits list</Link>
+        </div>
+      )}
+      {!show ? <button type="button" className="secondary" onClick={() => setOpen(true)}>Log another decision</button> : (
+        <>
+          <div className="ct-decision-options" role="group" aria-label="What we did">
+            {d.options.map((o) => (
+              <button key={o.key} type="button" className={`chip-btn ${f.chosen_response === o.key ? 'active' : ''}`} aria-pressed={f.chosen_response === o.key} onClick={() => pick(o)} title={o.rank ? `Option #${o.rank} in "What's worked before"` : undefined}>
+                {o.rank ? <span className="ct-decision-rank">#{o.rank}</span> : null}{o.label}
+              </button>
+            ))}
+          </div>
+          {chosen && (
+            <div className="ct-decision-form">
+              <label>Real cost ($)
+                <input type="number" min="0" step="0.01" inputMode="decimal" value={f.real_cost} placeholder={chosen.avg_cost != null ? `usually about ${Math.round(chosen.avg_cost)}` : '0'} onChange={(e) => setF({ ...f, real_cost: e.target.value })} autoFocus={!chosen.no_cost} />
+              </label>
+              {chosen.credit && (
+                <label>Credit for the client
+                  <span className="ct-decision-chips">
+                    {d.credit_amounts.map((a) => <button key={a} type="button" className={`chip-btn ${f.credit_amount === String(a) ? 'active' : ''}`} aria-pressed={f.credit_amount === String(a)} onClick={() => setF({ ...f, credit_amount: String(a), real_cost: f.real_cost === '' ? String(a) : f.real_cost })}>${a}</button>)}
+                    <input type="number" min="1" step="1" aria-label="Other credit amount" placeholder="other" value={f.credit_amount && !d.credit_amounts.includes(Number(f.credit_amount)) ? f.credit_amount : ''} onChange={(e) => setF({ ...f, credit_amount: e.target.value })} />
+                  </span>
+                  <span className="muted small">Goes on the credits list; expires in {d.credit_expiry_days} days unless you set a date below.</span>
+                </label>
+              )}
+              <button type="button" className="link small" onClick={() => setMore(!more)}>{more ? 'Hide' : 'Add'} approval, root cause or a note (optional)</button>
+              {more && (
+                <>
+                  <label>Approved by
+                    <input list="ct-approvers" value={f.approved_by || ''} onChange={(e) => setF({ ...f, approved_by: e.target.value })} />
+                    <datalist id="ct-approvers">{users.map((u) => <option key={u.id} value={u.name || u.email} />)}</datalist>
+                  </label>
+                  <label>Link to the approval in Slack
+                    <input type="url" placeholder="https://…" value={f.approval_link || ''} onChange={(e) => setF({ ...f, approval_link: e.target.value })} />
+                  </label>
+                  <label>Why it happened (root cause)
+                    <select value={f.root_cause ?? d.guessed_cause ?? ''} onChange={(e) => setF({ ...f, root_cause: e.target.value })}>
+                      <option value="">Not sure</option>
+                      {d.causes.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                    </select>
+                  </label>
+                  {chosen.credit && <label>Credit expires on<input type="date" value={f.credit_expires_on || ''} onChange={(e) => setF({ ...f, credit_expires_on: e.target.value })} /></label>}
+                  <label>Note<input value={f.note || ''} onChange={(e) => setF({ ...f, note: e.target.value })} /></label>
+                </>
+              )}
+              <div className="actions">
+                <button type="button" disabled={!ready || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save'}</button>
+                {last && <button type="button" className="link" onClick={() => setOpen(false)}>Cancel</button>}
+              </div>
+              {save.error && <div className="error small">{(save.error as Error).message}</div>}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// The credits list: every credit promised to a client, so each is honoured once.
+function CreditsLedger() {
+  const queryClient = useQueryClient();
+  const q = useQuery({ queryKey: ['tracker', 'credits'], queryFn: tracker.credits });
+  const [booking, setBooking] = useState<Record<number, string>>({});
+  const act = useMutation({
+    mutationFn: (v: { id: number; action: 'redeem' | 'void' | 'reopen' }) => tracker.setCredit(v.id, { action: v.action, booking_id: booking[v.id] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (x) => x.queryKey[1] === 'credits' || x.queryKey[1] === 'decisions' }),
+  });
+  if (q.isLoading) return <div className="muted">Loading…</div>;
+  if (q.error || !q.data) return <div className="error">{(q.error as Error)?.message || 'Could not load credits'}</div>;
+  const d = q.data;
+  return (
+    <div>
+      <header className="ct-list-head"><h1>Client credits</h1><span className="muted small">{d.open} open, worth {money(d.open_total)}. A credit is added when "Credit" or "Discount on the next clean" is logged on a complaint.</span></header>
+      {act.error && <div className="error small">{(act.error as Error).message}</div>}
+      {d.credits.length === 0 ? <p className="muted">No credits yet.</p> : (
+        <div className="table-scroll">
+          <table className="ct-table">
+            <thead><tr><th>Client</th><th>Amount</th><th>Status</th><th>Given</th><th>Expires</th><th>Given by</th><th>Complaint</th><th>Used on booking</th><th></th></tr></thead>
+            <tbody>
+              {d.credits.map((c) => (
+                <tr key={c.id}>
+                  <td>{c.customer_name || '—'}</td>
+                  <td>{money(c.amount)}</td>
+                  <td><span className={`pill ct-credit ${c.status}`}>{c.status === 'redeemed' ? 'used' : c.status}</span></td>
+                  <td>{day(c.issued_on)}</td>
+                  <td>{c.expires_on ? day(c.expires_on) : '—'}</td>
+                  <td>{c.issued_by_name || '—'}</td>
+                  <td>{c.record_id ? <Link to={`/complaint-tracking/${c.record_id}`}>#{c.record_id}</Link> : '—'}</td>
+                  <td>{c.status === 'open' ? <input aria-label="Launch27 booking number" placeholder="booking #" inputMode="numeric" value={booking[c.id] || ''} onChange={(e) => setBooking({ ...booking, [c.id]: e.target.value })} style={{ width: 110 }} /> : c.redeemed_booking_id ? <Link to={`/bookings/${c.redeemed_booking_id}`}>#{c.redeemed_booking_id}</Link> : '—'}</td>
+                  <td>{c.status === 'open' ? <><button type="button" className="secondary" disabled={act.isPending} onClick={() => act.mutate({ id: c.id, action: 'redeem' })}>Mark used</button> <button type="button" className="link" disabled={act.isPending} onClick={() => act.mutate({ id: c.id, action: 'void' })}>Cancel</button></> : c.status === 'expired' ? <span className="muted small">expired</span> : <button type="button" className="link" disabled={act.isPending} onClick={() => act.mutate({ id: c.id, action: 'reopen' })}>Undo</button>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   const queryClient = useQueryClient();
   const me = useInboxMe();
@@ -529,6 +678,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
       {meta.playbook && <WorkedBefore id={id} record={r} />}
+      <LogDecision id={id} users={meta.users} />
       <div className="ct-panels">
         {byPanel.map((p) => (
           <section key={p.key} className="card ct-panel">
