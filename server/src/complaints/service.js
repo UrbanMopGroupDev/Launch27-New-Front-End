@@ -673,6 +673,13 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     for (const [drop, keep] of updates) await db.query('UPDATE complaint_cases SET merged_into = $2 WHERE id = $1 AND id <> $2 AND merged_into IS NULL', [drop, keep]);
   }
 
+  // Price adjustments were stored as credits for a day (see enrich): take them back out.
+  async function dropAdjustmentCosts() {
+    const r = await db.query("DELETE FROM complaint_costs WHERE source = 'launch27' AND source_ref LIKE 'adjustment:%'");
+    if (r.rowCount) rankCache = null;
+    return r.rowCount || 0;
+  }
+
   async function addCost(caseId, kind, amount, source, ref, estimated = false) {
     await db.query('INSERT INTO complaint_costs (case_id, kind, amount, source, source_ref, estimated) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (case_id, kind, source, source_ref) DO UPDATE SET amount = EXCLUDED.amount, estimated = EXCLUDED.estimated', [caseId, kind, amount, source, ref, estimated]);
   }
@@ -690,6 +697,9 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const convRecleans = new Set((await many(db, "SELECT DISTINCT case_id FROM complaint_resolutions WHERE source = 'conversation' AND action LIKE 'reclean%'")).map((r) => Number(r.case_id)));
     let refundsFound = 0;
     let adjustmentsFound = 0;
+    let adjustmentsTotal = 0;
+    let adjustmentsForComplaint = 0;
+    await dropAdjustmentCosts();
     let recleans = 0;
     for (const c of rows) {
       const at = new Date(c.opened_at).getTime();
@@ -715,12 +725,16 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
             [c.id, rungForRefund(pct), pct, refunded, `booking:${visit.id}`],
           );
         }
-        // A price adjustment in the client's favour on that booking is money given too (Launch27 is
-        // the source of truth for refunds and adjustments; Slack only fills in where it shows none).
+        // A price adjustment in the client's favour on that booking is NOT counted as a cost.
+        // It was, for a day (Nov 29 2026), and it put $21,000 of "credits" on 110 cases: most
+        // adjustments are standing price changes on the plan, not something given for the
+        // complaint. They are only counted here, with how many carry a comment that reads like
+        // compensation, so the rule can be decided on real numbers.
         const adjustment = Number(b?.summary?.adjustment ?? b?.price_adjustment) || 0;
         if (adjustment < 0) {
           adjustmentsFound++;
-          await addCost(c.id, 'credit', Math.round(-adjustment * 100) / 100, 'launch27', `adjustment:${visit.id}`);
+          adjustmentsTotal += -adjustment;
+          if (/complain|compens|credit|refund|re-?clean|apolog|goodwill|unhappy|missed|not happy|dissatisf/i.test(String(b?.price_adjustment_comment || ''))) adjustmentsForComplaint++;
         }
       }
 
@@ -814,7 +828,8 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
         }
       }
     }
-    note('info', `enriched ${rows.length} cases: ${refundsFound} with a Launch27 refund, ${adjustmentsFound} with a Launch27 price adjustment in the client's favour, ${recleans} recleans`);
+    note('info', `enriched ${rows.length} cases: ${refundsFound} with a Launch27 refund, ${recleans} recleans`);
+    log.info('complaints coverage', { section: 'price_adjustments', value: JSON.stringify({ bookings_with_one_in_the_clients_favour: adjustmentsFound, dollars: Math.round(adjustmentsTotal), comment_reads_like_compensation: adjustmentsForComplaint, counted_as_cost: 0 }) });
   }
 
   async function l27Get(bearer, path) {
@@ -1323,6 +1338,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
 
   // One log line per section, so no line is too long for the log viewer.
   async function logCoverage() {
+    await dropAdjustmentCosts().catch(() => {});
     const c = await coverage();
     for (const [section, value] of Object.entries(c)) {
       // Long sections (per response, by month and source) go out a few entries at a time.
