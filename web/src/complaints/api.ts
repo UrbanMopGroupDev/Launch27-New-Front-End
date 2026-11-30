@@ -30,6 +30,8 @@ export interface OutcomeStats {
   avg_cost: number | null;
   // What it cost when we gave something: the average over the cases that have a cost.
   costed_n: number; costed_ids: number[]; avg_cost_given: number | null;
+  // What managers said was at risk on the tracker (an estimate, not a cost).
+  at_risk_n: number; at_risk_ids: number[]; avg_at_risk: number | null; total_at_risk: number;
   avg_cost_decided: number | null;
   median_cost: number | null;
   confidence: Confidence;
@@ -87,10 +89,11 @@ export interface Playbook {
     unmatched_reasons: { key: string; label: string; n: number; ids: number[] }[];
   };
   scope: 'all' | 'recurring' | 'one_time';
+  tracker_check: { records: number; linked: number; by_category: { category: string; tracker_n: number; linked_n: number; not_linked_ids: number[] }[] } | null;
   headline: {
     total: Pick; recurring: Pick; one_time: Pick; unknown: Pick;
     recurring_kept: Pick; recurring_lost: Pick; recurring_waiting: Pick;
-    one_time_back: Pick; one_time_gone: Pick; one_time_waiting: Pick; one_time_back_later: Pick; no_response: Pick; from_tracker: Pick;
+    one_time_back: Pick; one_time_gone: Pick; one_time_waiting: Pick; one_time_back_later: Pick; no_response: Pick; from_tracker: Pick; at_risk: Pick & { total: number };
     cost: { total: number; with_cost: Pick; avg_given: number | null; avg_all: number | null; refunds: number; recleans: number; credits: number; damage: number };
     low_reviews: Pick; reviews_connected: boolean;
     first_reply_hours: number | null; first_reply_n: number;
@@ -158,6 +161,7 @@ export interface Playbook {
 }
 
 export interface CaseRow {
+  tracker_record_id?: number | null;
   id: number;
   source: string;
   opened_at: string;
