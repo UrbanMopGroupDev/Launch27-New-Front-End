@@ -69,7 +69,7 @@ describe('Complaints tracker', () => {
   test("Kustomer's searches: each view shows what its filter says, with live counts", async () => {
     const db = await freshDb();
     try {
-      const t = createTracker({ db, config: { l27Mode: 'mock', ratingLinkDays: 7 }, log: quiet, now: () => NOW });
+      const t = createTracker({ db, config: { trackerExtras: true, l27Mode: 'mock', ratingLinkDays: 7 }, log: quiet, now: () => NOW });
       const mk = (body) => t.create(user, body).then((r) => r.record);
       const review = await mk({ title: 'Missed Areas : Shakar and Mariam', original_service_date: '2026-11-24' });
       await mk({ title: 'Older, rating link nearly gone', status: 'Awaiting client response', original_service_date: '2026-11-20' });
@@ -107,7 +107,7 @@ describe('Complaints tracker', () => {
     const db = await freshDb();
     try {
       let clock = NOW;
-      const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => clock });
+      const t = createTracker({ db, config: { trackerExtras: true, l27Mode: 'mock' }, log: quiet, now: () => clock });
       const { record } = await t.create(user, { title: 'Broken lamp' });
       const id = Number(record.id);
 
@@ -344,7 +344,7 @@ describe('Complaints tracker', () => {
         playbook: async ({ from, to }) => { built++; assert.deepEqual([from, to], ['2026-05-26', '2026-11-25']); return book; },
         rankFor: async (q) => { asked.push(q); return { groups: [], options: [{ rank: 1, response: 'reclean' }], considered: 1 }; },
       };
-      const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, complaints });
+      const t = createTracker({ db, config: { trackerExtras: true, l27Mode: 'mock' }, log: quiet, now: () => NOW, complaints });
       const typed = Number((await t.create(user, { title: 'x', complaint_type: 'Quality of Cleaning', frequency: 'One Time' })).record.id);
       const g = await t.guidance(typed);
       assert.deepEqual([g.category, g.label, g.basis, g.cases, g.typical, g.cheapest.name, g.one_time, g.one_time_stats.rebooked_90], ['quality_missed', 'Quality: missed areas', 'type', 120, 'Reclean', '$10 credit', true, 0.25]);
@@ -402,10 +402,31 @@ describe('Complaints tracker', () => {
     assert.deepEqual(idx.get('cee dee'), { id: 3, name: 'Cee Dee' });
   });
 
+  test("switched off (the default), the tracker is Kustomer's: no closing rules, no extra view, no playbook", async () => {
+    const db = await freshDb();
+    try {
+      const complaints = { getSettings: async () => ({ pilot_months: 6 }), playbook: async () => ({ taxonomy: [] }) };
+      const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, complaints });
+      assert.equal(t.extras, false);
+      const meta = await t.meta();
+      assert.deepEqual([meta.extras, meta.playbook, meta.close_fields], [false, false, []]);
+      assert.deepEqual(meta.views.map((v) => v.slug), VIEWS.filter((v) => !v.extra).map((v) => v.slug));
+      assert.ok(!meta.views.some((v) => v.slug === 'manager-review'));
+      await assert.rejects(t.list({ view: 'manager-review' }), /Unknown view/);
+      assert.equal((await t.counts())['manager-review'], undefined);
+      const id = Number((await t.create(user, { title: 'Closed as in Kustomer' })).record.id);
+      const r = (await t.patch(user, id, { status: 'Closed' })).record;
+      assert.deepEqual([r.status, r.closed_date, r.case_closed_by], ['Closed', '2026-11-26', 'Ana Agent'], 'closes with nothing else filled in, as Kustomer does');
+      assert.equal((await t.guidance(id)).available, false);
+    } finally {
+      await db.close();
+    }
+  });
+
   test('dev and QA start with a few invented complaints, once', async () => {
     const db = await freshDb();
     try {
-      const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW });
+      const t = createTracker({ db, config: { trackerExtras: true, l27Mode: 'mock' }, log: quiet, now: () => NOW });
       assert.ok((await t.ensureSample()) > 5);
       assert.equal(await t.ensureSample(), 0);
       const counts = await t.counts();
@@ -514,7 +535,7 @@ describe('Tracker and adjustments over the API', () => {
       await call(admin, '/api/me'); // first visit makes the users row, so a mention can find her
 
       const meta = (await call(agent, '/api/tracker/meta')).body;
-      assert.equal(meta.views.length, 14);
+      assert.equal(meta.views.length, 13, "Kustomer's 13 searches; the manager review view is an extra");
       assert.deepEqual(meta.panels.map((p) => p.label), ['Complaint Information', 'Resolution Information', 'Approval', 'Complaint Category']);
       assert.ok(meta.fields.every((f) => !('k' in f)));
       assert.equal(meta.columns.length, 12);
@@ -542,6 +563,9 @@ describe('Tracker and adjustments over the API', () => {
       assert.equal((await call(agent, '/api/tracker/link-names', 'POST', {})).status, 403);
       assert.equal((await call(admin, '/api/tracker/link-names', 'POST', {})).status, 200);
 
+      // Switched off by default: the extras' routes don't exist.
+      for (const path of [`/api/tracker/complaints/${id}/guidance`, `/api/tracker/complaints/${id}/decisions`, '/api/tracker/credits']) assert.equal((await fetch(`${base}${path}`, { headers: { cookie: agent } })).status, 404, path);
+      assert.equal(meta.extras, false);
       assert.equal((await call(agent, '/api/tracker/kustomer/load', 'POST', {})).status, 403);
       assert.equal((await call(admin, '/api/tracker/kustomer/load', 'POST', {})).status, 409, 'no Kustomer outside production');
 
@@ -581,7 +605,7 @@ describe('Complaints tracker: logging the decision, and the credits list', () =>
         playbook: async () => ({ taxonomy: [], by_cause: [] }),
         rankFor: async () => ({ groups: [], client_value: null, considered: 2, options: [{ rank: 1, response: 'credit', label: 'Credit on a future clean', kept: 0.7, decided: 20, avg_cost: 10, grade: 'Medium' }, { rank: 2, response: 'reclean', label: 'Reclean', kept: 0.6, decided: 30, avg_cost: 70, grade: 'High' }] }),
       };
-      const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, complaints });
+      const t = createTracker({ db, config: { trackerExtras: true, l27Mode: 'mock' }, log: quiet, now: () => NOW, complaints });
       const id = Number((await t.create(user, { title: 'Missed the kitchen', complaint_type: 'Quality of Cleaning', customer_name: 'Odalys Brennock' })).record.id);
       const before = await t.decisions.forRecord(id);
       assert.deepEqual(before.options.slice(0, 2).map((o) => [o.key, o.rank]), [['credit', 1], ['reclean', 2]], 'ranked options come first');
