@@ -1,0 +1,110 @@
+// The customer card on a complaint (src/tracker/customer.js).
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../src/db/index.js';
+import { createTracker } from '../src/tracker/service.js';
+import { buildCustomerProfile, toneOf } from '../src/tracker/customer.js';
+
+const quiet = Object.assign(() => {}, { info() {}, warn() {}, error() {}, debug() {} });
+const NOW = Date.parse('2026-11-26T15:00:00Z');
+const TODAY = '2026-11-26';
+const at = (d) => Date.parse(`${d}T12:00:00Z`);
+// Weekly cleans from `from` up to today.
+const weekly = (from, cleaner = 'Maria Gonzalez') => {
+  const out = [];
+  for (let t = at(from); t <= at(TODAY); t += 7 * 86_400_000) out.push({ date: new Date(t).toISOString().slice(0, 10), at: t, teams: [{ name: cleaner }], revenue: 120, freq: 'Weekly' });
+  return out;
+};
+
+describe('Customer card: the pure profile', () => {
+  test('high complainer by rate: complaints per 10 cleans over 12 months', () => {
+    const rec = { id: 3, customer_name: 'Lynn Curry', cleaner_name: 'Maria Gonzalez' };
+    const complaints = [
+      { id: 1, complaint_created_on: '2026-03-02', cleaner_name: 'Maria Gonzalez', final_resolution_category: 'Reclean', manager_impact_assessment: '60', tone: 'frustrated' },
+      { id: 2, complaint_created_on: '2026-07-10', cleaner_name: 'Maria Gonzalez', final_resolution_category: 'Partial Refund', manager_impact_assessment: '$45', tone: 'angry' },
+      { id: 3, complaint_created_on: '2026-11-20', cleaner_name: 'Maria Gonzalez', tone: 'threat_leave', tone_source: 'email' },
+    ];
+    // A monthly client: 12 cleans a year, 3 complaints = 2.5 per 10 cleans -> high.
+    const monthly = Array.from({ length: 12 }, (_, i) => ({ date: new Date(at('2025-12-05') + i * 30 * 86_400_000).toISOString().slice(0, 10), at: at('2025-12-05') + i * 30 * 86_400_000, teams: [{ name: 'Maria Gonzalez' }], revenue: 150, freq: 'Monthly' }));
+    const p = buildCustomerProfile({ record: rec, complaints, visits: monthly, today: TODAY });
+    assert.deepEqual([p.complaints.total, p.complaints.before, p.complaints.last_12m], [3, 2, 3]);
+    assert.equal(p.level.level, 'high');
+    assert.match(p.level.basis, /3 complaints in 12 cleans over 12 months/);
+    assert.deepEqual([p.sentiment.this.label, p.sentiment.this.source, p.sentiment.worst.label, p.sentiment.trend], ['Threatening to leave', 'email', 'Threatening to leave', 'worse']);
+    assert.deepEqual([p.given.complaints_with_cost, p.given.total_mia, p.given.by_resolution], [2, 105, { Reclean: 1, 'Partial Refund': 1 }]);
+    assert.deepEqual([p.cleaners.pattern, p.cleaners.this_cleaner_before], ['same_cleaner', 2]);
+    assert.equal(p.complaints.typical_gap_days, 132);
+
+    // The same three complaints from a weekly client (~52 cleans): about 0.6 per 10 -> watch, not high.
+    const w = buildCustomerProfile({ record: rec, complaints, visits: weekly('2025-11-27'), today: TODAY });
+    assert.equal(w.level.level, 'watch');
+    assert.equal(w.value.plan, 'Weekly');
+    assert.equal(w.value.client_12m_plus, true);
+  });
+
+  test('a first complaint is normal; with no Launch27 cleans it falls back to counting', () => {
+    const one = buildCustomerProfile({ record: { id: 1 }, complaints: [{ id: 1, complaint_created_on: '2026-11-20' }], visits: weekly('2026-01-01'), today: TODAY });
+    assert.deepEqual([one.level.level, one.complaints.before, one.sentiment.trend], ['normal', 0, null]);
+    const counted = buildCustomerProfile({ record: { id: 3 }, complaints: [1, 2, 3].map((id) => ({ id, complaint_created_on: `2026-0${id + 5}-01` })), visits: null, today: TODAY });
+    assert.equal(counted.level.level, 'high');
+    assert.match(counted.level.basis, /no Launch27 cleans/);
+    assert.equal(counted.retention, null);
+  });
+
+  test('still with us: cleans after each past complaint, and whether they are booking now', () => {
+    const visits = weekly('2026-01-01').filter((v) => v.at < at('2026-08-01'));
+    const p = buildCustomerProfile({ record: { id: 2 }, complaints: [{ id: 1, complaint_created_on: '2026-03-01' }, { id: 2, complaint_created_on: '2026-11-20' }], visits, today: TODAY });
+    assert.deepEqual([p.retention.past_complaints_checked, p.retention.kept_booking_after, p.retention.status], [1, 1, 'stopped']);
+    assert.ok(p.retention.last_clean_days_ago > 90);
+  });
+
+  test('tone is read from what the customer wrote, else the notes (and says which)', () => {
+    assert.deepEqual(toneOf({ customerText: 'This is unacceptable. I will cancel my service and find another company.', channel: 'email' }), { tone: 'threat_leave', label: 'Threatening to leave', source: 'email' });
+    assert.equal(toneOf({ notes: 'Client upset, second time this happened', channel: 'voice' }).source, 'agent notes (phone call, no transcript)');
+    assert.equal(toneOf({ notes: 'Floors were a bit dusty' }).label, 'Calm');
+    assert.equal(toneOf({}).tone, null);
+  });
+});
+
+describe('Customer card: from the database', () => {
+  test('finds their other complaints by Kustomer customer, contact or full name, and their Launch27 cleans', async () => {
+    const db = await openDb();
+    try {
+      await db.query("INSERT INTO users (email, name, role) VALUES ('ana@example.com', 'Ana Agent', 'admin')");
+      const contact = (await db.query("INSERT INTO contacts (name, roles, l27_customer_id) VALUES ('Lynn Curry', '[\"customer\"]', 4411) RETURNING id")).rows[0];
+      const conv = (await db.query("INSERT INTO conversations (contact_id, channel) VALUES ($1, 'email') RETURNING id", [contact.id])).rows[0];
+      await db.query("INSERT INTO messages (conversation_id, kind, direction, channel, body) VALUES ($1, 'message', 'in', 'email', 'Unacceptable. Third time. I will post a review on Google.')", [conv.id]);
+      const q = async (sql, p) => Number((await db.query(sql, p)).rows[0].id);
+      const byKc = await q("INSERT INTO complaint_records (source, source_id, title, source_meta, customer_name, complaint_created_on, cleaner_name, final_resolution_category, manager_impact_assessment) VALUES ('kustomer', 'k1', 'Missed areas', '{\"customer\":\"kc9\"}', 'L. Curry', '2026-04-01', 'Maria Gonzalez', 'Reclean', '50') RETURNING id");
+      const byName = await q("INSERT INTO complaint_records (source, source_id, title, customer_name, complaint_created_on, cleaner_name) VALUES ('kustomer', 'k2', 'Late', 'lynn curry ', '2026-08-01', 'Maria Gonzalez') RETURNING id");
+      await q("INSERT INTO complaint_records (source, source_id, title, customer_name, complaint_created_on) VALUES ('kustomer', 'k3', 'Someone else', 'Lynn Carter', '2026-08-02') RETURNING id");
+      const current = await q("INSERT INTO complaint_records (source, source_id, title, source_meta, customer_name, contact_id, l27_customer_id, conversation_id, complaint_created_on, cleaner_name) VALUES ('kustomer', 'k4', 'Again', '{\"customer\":\"kc9\"}', 'Lynn Curry', $1, 4411, $2, '2026-11-20', 'Maria Gonzalez') RETURNING id", [contact.id, conv.id]);
+      const visits = weekly('2026-06-01');
+      const reports = { visitsSnapshot: async () => ({ taken_at: 'x', byCustomer: new Map([[4411, visits.map((v) => ({ ...v, customer: 'Lynn Curry' }))]]) }) };
+      const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, reports });
+      const p = await t.customerProfile(current);
+      assert.deepEqual(p.complaints.list.map((c) => c.id).sort(), [byKc, byName, current].sort(), 'Kustomer customer and full name both match; a different name does not');
+      assert.deepEqual(p.matched_by, ['Kustomer customer', 'contact', 'Launch27 customer', 'name']);
+      assert.equal(p.l27_customer_id, 4411);
+      assert.equal(p.value.cleans_12m, visits.length);
+      assert.deepEqual([p.sentiment.this.label, p.sentiment.this.source], ['Threatening a public review', 'email']);
+      assert.equal(p.cleaners.pattern, 'same_cleaner');
+      assert.equal(p.given.total_mia, 50);
+      assert.equal(await t.customerProfile(9999), null);
+
+      // No Launch27 id on any of their complaints: matched to Launch27 by name when it's unique.
+      const lone = await q("INSERT INTO complaint_records (source, title, customer_name, complaint_created_on) VALUES ('ops', 'x', 'Lynn Curry', '2026-11-25') RETURNING id");
+      await db.query('UPDATE complaint_records SET l27_customer_id = NULL, contact_id = NULL');
+      const byNameOnly = await t.customerProfile(lone);
+      assert.equal(byNameOnly.l27_customer_id, 4411);
+      assert.ok(byNameOnly.matched_by.includes('Launch27 by name'));
+
+      // Reports not built yet: the card still shows, without cleans.
+      const noReports = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, reports: { visitsSnapshot: async () => { throw new Error('not built'); } } });
+      const p2 = await noReports.customerProfile(current);
+      assert.deepEqual([p2.value.cleans_12m, p2.retention], [null, null]);
+    } finally {
+      await db.close();
+    }
+  });
+});

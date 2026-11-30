@@ -120,6 +120,25 @@ export interface Decisions {
 }
 export interface DecisionForm { chosen_response: string; real_cost: string; approved_by?: string; approval_link?: string; root_cause?: string; note?: string; credit_amount?: string; credit_expires_on?: string }
 
+// The customer behind a complaint (server/src/tracker/customer.js).
+export type ToneKey = 'mild' | 'frustrated' | 'angry' | 'threat_leave' | 'threat_review';
+export interface CustomerProfile {
+  name: string | null;
+  matched_by: string[];
+  l27_customer_id: number | null;
+  contact_id: number | null;
+  complaints: {
+    total: number; before: number; last_12m: number; first: string | null; typical_gap_days: number | null;
+    list: { id: number; date: string | null; title: string; status: string | null; type: string | null; cleaner: string | null; resolution: string | null; mia: number | null; tone: ToneKey | null; current: boolean }[];
+  };
+  level: { level: 'high' | 'watch' | 'normal'; basis: string; per10: number | null; cleans_12m: number | null };
+  sentiment: { this: { tone: ToneKey; label: string; source: string | null } | null; worst: { tone: ToneKey; label: string } | null; trend: 'worse' | 'better' | 'same' | null };
+  value: { ltv: number | null; revenue_12m: number | null; cleans_12m: number | null; first_clean_in_window: string | null; client_12m_plus: boolean | null; plan: string | null; last_clean: string | null };
+  given: { complaints_with_cost: number; total_mia: number; by_resolution: Record<string, number> };
+  cleaners: { pattern: 'same_cleaner' | 'different_cleaners' | 'one' | null; top: { name: string; n: number }[]; this_cleaner_before: number };
+  retention: null | { past_complaints_checked: number; kept_booking_after: number; last_clean_days_ago: number | null; status: 'booking' | 'slowing' | 'stopped' | 'no_recent_cleans' };
+}
+
 export interface AdjustmentMeta { categories: string[]; net_impacts: string[]; reason_max: number; sheet_url: string | null; mode: 'live' | 'sandbox' | 'not_set_up' }
 export interface AdjustmentForm {
   cleaner_name: string; amount: string; category: string; reason: string; customer_name: string; net_impact: string;
@@ -145,6 +164,7 @@ export const tracker = {
   counts: () => call<Record<string, number>>('GET', '/tracker/counts'),
   list: (p: { view: string; sort?: string; dir?: string; q?: string }) => call<ComplaintList>('GET', `/tracker/complaints${qs(p)}`),
   get: (id: number) => call<ComplaintDetail>('GET', `/tracker/complaints/${id}`),
+  customer: (id: number) => call<CustomerProfile>('GET', `/tracker/complaints/${id}/customer`),
   guidance: (id: number) => call<Guidance>('GET', `/tracker/complaints/${id}/guidance`),
   decisions: (id: number) => call<Decisions>('GET', `/tracker/complaints/${id}/decisions`),
   logDecision: (id: number, body: DecisionForm) => call<Decisions>('POST', `/tracker/complaints/${id}/decisions`, body),
