@@ -161,7 +161,7 @@ const kustomerMigration = createKustomerMigration({
 await kustomerMigration.recover();
 // Complaints tracker and Cleaner Adjustment form (the office's two Kustomer tools). Production
 // loads recent complaints from Kustomer on request; dev and QA get a few invented ones.
-const tracker = createTracker({ db, config, fetchImpl, log, complaints });
+const tracker = createTracker({ db, config, fetchImpl, log, complaints, reports });
 // Kustomer's complaints, kept in step every 15 minutes in production (read-only on Kustomer).
 const trackerBearer = createSyncBearer({ config, fetchImpl });
 const trackerTeams = async () => {
