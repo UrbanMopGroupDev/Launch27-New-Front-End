@@ -34,14 +34,14 @@ export function ComplaintTrackerPage() {
             {counts.data?.[v.slug] ? <span className="count">{counts.data[v.slug]}</span> : null}
           </Link>
         ))}
-        <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>
+        {meta.data.extras && <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>}
         <KustomerLoad meta={meta.data} />
         <MatchNames />
       </aside>
       <main className="ct-main">
         {id ? (
           <RecordView key={id} id={Number(id)} meta={meta.data} />
-        ) : slug === 'credits' ? (
+        ) : slug === 'credits' && meta.data.extras ? (
           <CreditsLedger />
         ) : current.kind === 'conversations' ? (
           <PositiveFeedbackList name={current.name} />
@@ -684,7 +684,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
       {meta.playbook && <WorkedBefore id={id} record={r} />}
-      <LogDecision id={id} users={meta.users} />
+      {meta.extras && <LogDecision id={id} users={meta.users} />}
       <div className="ct-panels">
         {byPanel.map((p) => (
           <section key={p.key} className="card ct-panel">
