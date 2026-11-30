@@ -507,3 +507,17 @@ that is bigger), the final answer read from the conversation, the biggest thing 
 A complimentary clean is its own response and its own ladder step (`comp`); a free add-on or
 "Others" is `extra`, not an apology. A tracker reclean or complimentary clean also gets its
 cost line in `enrich` (estimated when Launch27 has no visit for it).
+
+### Matching the tracker, the at-risk amount, and opening a case elsewhere (Nov 30 2026)
+
+- **Does the playbook match the complaint tracker?** (`tracker_check`, on the page under the
+  funnel): every tracker complaint made in the dates shown with a Final Resolution Category,
+  by category, how many are tied to a playbook case, and the ones that are not (they open on
+  the tracker).
+- **At-risk amount.** The tracker's "At Risk MIA Amount" is the manager's estimate of what a
+  complaint will cost. It rides on the tracker resolution row (`amount`) and is shown beside
+  the real cost ("at risk $X on N"); it is never added to the cost.
+- **Open.** Every row in a case list links to the complaint on the tracker (when there is one)
+  and to the client.
+- The playbook stays at 12 months of history (Derek, Nov 30 2026): older tracker complaints
+  have no Launch27 booking history here to judge kept or lost from.
