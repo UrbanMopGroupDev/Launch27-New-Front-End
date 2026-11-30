@@ -16,6 +16,8 @@ export interface TrackerMeta {
   kustomer: 'connected' | 'not connected';
   close_fields: string[];
   playbook: boolean;
+  // Off: exactly Kustomer's tracker. On (TRACKER_EXTRAS): playbook card, What we did, credits, closing rules.
+  extras: boolean;
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
 // One complaint. The picklist and text fields are keyed by TrackerField.key.
