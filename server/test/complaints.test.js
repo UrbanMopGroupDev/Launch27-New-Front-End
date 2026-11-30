@@ -10,7 +10,7 @@ import { normalizeSettings, canApprove, rungForRefund, budgetStatus, DEFAULT_SET
 import { clientHints, systemNotice, isSystemSender } from '../src/complaints/hints.js';
 import { buildPlaybook, monthRead } from '../src/complaints/playbook.js';
 import { formatThread, offerToResolution, normalizeSolution } from '../src/complaints/solutions.js';
-import { caseRows, rankResponses, threatOf, valueTier } from '../src/complaints/rank.js';
+import { recordedResponse, TRACKER_RESOLUTION, caseRows, rankResponses, threatOf, valueTier } from '../src/complaints/rank.js';
 import { parseTakeout, matchCase, nameKey } from '../src/complaints/reviews.js';
 import { mapStatus, toCase, discover, createKustomerClient, findListing } from '../src/complaints/sources/kustomer.js';
 import { createComplaints, buildReviewStats } from '../src/complaints/service.js';
@@ -1712,5 +1712,58 @@ describe('complaints: refund posts in the finance operations channel (late 2026 
     assert.equal(p('Kindly confirm and validate the e-transfer for client *Odalys Brennock*. He paid via e-transfer for a 1-hour extension.'), null);
     assert.equal(p('Kindly release the hold for Odalys Brennock\'s appointment, rescheduled to November 10.'), null);
     assert.equal(p('Odalys Brennock is requesting an invoice for his one-time booking on October 10.'), null);
+  });
+});
+
+describe('complaints: what the office recorded on the tracker is what we did', () => {
+  test('the bigger of two recorded things; a Launch27 refund bigger than the record wins; nothing recorded = null', () => {
+    assert.equal(recordedResponse([{ source: 'tracker', rung: 'L3', action: 'reclean_full' }]), 'reclean');
+    assert.equal(recordedResponse([{ source: 'tracker', rung: 'L5', action: 'refund' }, { source: 'tracker', rung: null, action: 'complimentary_clean' }]), 'partial_refund');
+    assert.equal(recordedResponse([{ source: 'tracker', rung: 'L0', action: 'apology' }, { source: 'launch27', rung: 'L7', action: 'refund' }]), 'full_refund');
+    assert.equal(recordedResponse([{ source: 'launch27', rung: 'L7', action: 'refund' }]), null, 'no tracker record: the usual rules apply');
+    assert.equal(recordedResponse([]), null);
+    assert.ok(Object.values(TRACKER_RESOLUTION).every((list) => list.length && list.every((w) => w.action && w.response)));
+  });
+
+  test('tracker complaints are tied to the same Kustomer case, or the same client near in time, and replace "no recorded response"', async () => {
+    const db = await openDb();
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' });
+    const fetchImpl = createMockLaunch27({ password: 'demo' });
+    const schedule = createSchedule({ db, config, fetchImpl, log: quiet });
+    const reports = createReports({ db, config, fetchImpl, schedule, log: quiet });
+    const complaints = createComplaints({ db, config, reports, fetchImpl, log: quiet });
+    const addCase = async (source, sourceId, cust, daysAgo) => Number((await db.query(
+      `INSERT INTO complaint_cases (brand, source, source_id, opened_at, status, category, l27_customer_id, classified_by) VALUES ('residential', $1, $2, now() - make_interval(days => $3), 'resolved', 'quality_missed', $4, 'claude') RETURNING id`,
+      [source, sourceId, daysAgo, cust],
+    )).rows[0].id);
+    const addRecord = (source, sourceId, category, cust, daysAgo) => db.query(
+      `INSERT INTO complaint_records (source, source_id, title, final_resolution_category, l27_customer_id, complaint_created_on) VALUES ($1, $2, 'x', $3, $4, (now() - make_interval(days => $5))::date)`,
+      [source, sourceId, category, cust, daysAgo],
+    );
+    const a = await addCase('kustomer', 'k-100', 901, 80);      // the same Kustomer complaint
+    const b = await addCase('gmail', 'info:t1', 902, 70);       // same client, 3 days apart
+    const c = await addCase('gmail', 'info:t2', 903, 70);       // same client, but months apart
+    const d = await addCase('gmail', 'info:t3', 904, 70);       // nothing on the tracker
+    await addRecord('kustomer', 'k-100', 'Complimentary Clean', null, 79);
+    await addRecord('ops', null, 'Partial Refund & Complimentary Clean', 902, 67);
+    await addRecord('ops', null, 'Reclean', 903, 200);
+    await addRecord('ops', null, 'A category nobody mapped', 904, 70);
+    const r = await complaints.linkTrackerResolutions({ byName: new Map() });
+    assert.deepEqual([r.records, r.linked, r.exact, r.by_client, r.no_case, r.unknown_category], [4, 2, 1, 1, 1, 1]);
+    const rows = (await db.query("SELECT case_id, rung, action FROM complaint_resolutions WHERE source = 'tracker' ORDER BY case_id, action")).rows.map((x) => [Number(x.case_id), x.rung, x.action]);
+    assert.deepEqual(rows, [[a, null, 'complimentary_clean'], [b, null, 'complimentary_clean'], [b, 'L5', 'refund']]);
+    // Run again after the office changes its mind: the set is replaced, not added to.
+    await db.query("UPDATE complaint_records SET final_resolution_category = 'Reclean' WHERE source_id = 'k-100'");
+    await complaints.linkTrackerResolutions({ byName: new Map() });
+    assert.deepEqual((await db.query("SELECT action FROM complaint_resolutions WHERE source = 'tracker' AND case_id = $1", [a])).rows.map((x) => x.action), ['reclean_full']);
+
+    const from = new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10);
+    const pb = await complaints.playbook({ from, to: new Date().toISOString().slice(0, 10) });
+    const by = Object.fromEntries(pb.by_response.map((x) => [x.key, x.ids]));
+    assert.deepEqual(by.reclean, [a]);
+    assert.deepEqual(by.partial_refund, [b], 'two things recorded: counted at the bigger one');
+    assert.deepEqual(by.none.sort(), [c, d].sort(), 'no record on the tracker near the complaint: still no recorded response');
+    assert.deepEqual([pb.headline.from_tracker.n, pb.headline.no_response.n], [2, 2]);
+    await db.close();
   });
 });
