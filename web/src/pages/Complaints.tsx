@@ -251,6 +251,7 @@ function CostCell({ s, name, open }: { s: OutcomeStats; name: string; open: Open
     <td>
       {s.costed_n ? <><b>{money(s.avg_cost_given)}</b> <span className="small muted cmp-nd">on the <Num ids={s.costed_ids} title={`${name}: cases where we gave something (total ${money(s.total_cost)})`} open={open}>{s.costed_n}</Num> with a cost</span></> : <span className="muted">$0</span>}
       <span className="small muted cmp-nd"><br />{money(s.avg_cost)} across all {s.n}</span>
+      {s.at_risk_n > 0 && <span className="small muted cmp-nd" title="The manager's at-risk amount on the complaint tracker: what they expected it to cost. An estimate, not part of the cost."><br />at risk {money(s.avg_at_risk)} on <Num ids={s.at_risk_ids} title={`${name}: cases with a manager's at-risk amount`} open={open}>{s.at_risk_n}</Num></span>}
     </td>
   );
 }
@@ -312,7 +313,7 @@ function DrillDialog({ drill, cases, loading, onClose }: { drill: Drill; cases: 
         {loading ? <p className="muted">Loading…</p> : (
           <div className="table-scroll">
             <table className="rep-drill-table cmp-cases">
-              <thead><tr><th>Opened</th><th>Client</th><th>Booking</th><th>Cleaner</th><th>Category</th><th>Root cause</th><th>What we did</th><th>Cost</th><th>Outcome</th><th>Source</th>{drill.why && <th>Why not counted</th>}</tr></thead>
+              <thead><tr><th>Opened</th><th>Client</th><th>Booking</th><th>Cleaner</th><th>Category</th><th>Root cause</th><th>What we did</th><th>Cost</th><th>Outcome</th><th>Source</th><th>Open</th>{drill.why && <th>Why not counted</th>}</tr></thead>
               <tbody>
                 {rows.map((c) => (
                   <tr key={c.id} className={openCase === c.id ? 'selected' : ''} onClick={() => setOpenCase(c.id)}>
@@ -326,6 +327,12 @@ function DrillDialog({ drill, cases, loading, onClose }: { drill: Drill; cases: 
                     <td>{money(Number(c.total_cost))}</td>
                     <td>{outcomeOf(c) ? OUTCOME_LABEL[outcomeOf(c) as string] : '—'}</td>
                     <td className="small">{c.original_url ? <a href={c.original_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>{SOURCE_LABEL[c.source] || c.source}</a> : <span className="muted">{SOURCE_LABEL[c.source] || c.source}</span>}</td>
+                    <td className="small" onClick={(e) => e.stopPropagation()}>
+                      {c.tracker_record_id ? <a href={`/complaint-tracking/${c.tracker_record_id}`} target="_blank" rel="noreferrer">Tracker</a> : null}
+                      {c.tracker_record_id && c.l27_customer_id ? ' · ' : null}
+                      {c.l27_customer_id ? <a href={`/customers/${c.l27_customer_id}`} target="_blank" rel="noreferrer">Client</a> : null}
+                      {!c.tracker_record_id && !c.l27_customer_id ? <span className="muted">—</span> : null}
+                    </td>
                     {drill.why && <td className="small">{drill.why[c.id] || '—'}</td>}
                   </tr>
                 ))}
@@ -357,6 +364,8 @@ function PlaybookTab({ period, isAdmin, onSetCauses }: { period: Period; isAdmin
       <Headline p={p} open={open} />
 
       <Funnel p={p} open={open} />
+
+      <TrackerCheck p={p} />
 
       <div className="cmp-scope" role="group" aria-label="Which clients the tables below show">
         <span className="small muted">The tables below show:</span>
@@ -629,6 +638,41 @@ function GoogleReviews({ p, open, isAdmin }: { p: Playbook; open: Open; isAdmin:
   );
 }
 
+// Does the playbook match the complaint tracker? Every tracker complaint in these dates with a
+// Final Resolution Category, and whether the playbook has it. The ones it doesn't open on the tracker.
+function TrackerCheck({ p }: { p: Playbook }) {
+  const t = p.tracker_check;
+  const [show, setShow] = useState<string | null>(null);
+  if (!t || !t.records) return null;
+  const missing = t.records - t.linked;
+  return (
+    <section className="card">
+      <h2>Does the playbook match the complaint tracker?</h2>
+      <p className="muted small">Every complaint on the tracker made in these dates with a Final Resolution Category, and how many of them the playbook has tied to one of its cases. A complaint is tied when it is the same Kustomer complaint, or the same client's complaint within 21 days.</p>
+      <div className={`cmp-note ${missing === 0 ? 'ok' : ''}`}>
+        <b>{t.linked} of {t.records} tracker resolutions are in the playbook{missing ? `; ${missing} are not.` : '.'}</b>{missing ? ' The ones that are not have no matching playbook case: the client could not be identified, or the playbook never read that complaint. Click a number to open them on the tracker.' : ''}
+      </div>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Final Resolution Category (tracker)</th><th>On the tracker</th><th>In the playbook</th><th>Not in the playbook</th></tr></thead>
+          <tbody>
+            {t.by_category.map((r) => (
+              <tr key={r.category} className="static">
+                <td>{r.category}</td>
+                <td>{r.tracker_n}</td>
+                <td>{r.linked_n}</td>
+                <td>{r.not_linked_ids.length ? <button type="button" className="rep-num" onClick={() => setShow(show === r.category ? null : r.category)}>{r.not_linked_ids.length}</button> : <span className="muted">0</span>}
+                  {show === r.category && <div className="small">{r.not_linked_ids.slice(0, 40).map((id, i) => <span key={id}>{i ? ' · ' : ''}<a href={`/complaint-tracking/${id}`} target="_blank" rel="noreferrer">#{id}</a></span>)}{r.not_linked_ids.length > 40 ? ` and ${r.not_linked_ids.length - 40} more` : ''}</div>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 // The headline: who complained, who we kept, what it cost, how fast we were.
 function Headline({ p, open }: { p: Playbook; open: Open }) {
   const h = p.headline;
@@ -664,6 +708,7 @@ function Headline({ p, open }: { p: Playbook; open: Open }) {
           <span className="small muted">What it cost us</span>
           <span className="cmp-arm-value">{money(h.cost.total)}</span>
           <span className="small">{h.cost.with_cost.n ? <><b>{money(h.cost.avg_given)}</b> on average across the <N x={h.cost.with_cost} title="Cases where we gave a refund, reclean or credit" /> cases where we gave something</> : 'No refund, reclean or credit on file'}</span>
+          {h.at_risk.n > 0 && <span className="small muted" title="The manager's at-risk amount on the complaint tracker: what they expected each complaint to cost. An estimate, kept apart from the real cost.">Managers put {money(h.at_risk.total)} at risk on <N x={h.at_risk} title="Cases with a manager's at-risk amount" /> of these</span>}
           <span className="small muted">Refunds {money(h.cost.refunds)} · recleans and free cleans {money(h.cost.recleans)} · credits {money(h.cost.credits)}{h.cost.damage ? ` · damage ${money(h.cost.damage)}` : ''}</span>
         </div>
         <div className="cmp-arm">

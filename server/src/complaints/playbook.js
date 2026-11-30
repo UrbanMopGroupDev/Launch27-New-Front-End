@@ -99,6 +99,11 @@ function outcomeStats(list) {
     costed_n: list.filter((c) => c.cost > 0).length,
     costed_ids: ids(list.filter((c) => c.cost > 0)),
     avg_cost_given: list.some((c) => c.cost > 0) ? r2(sum(list) / list.filter((c) => c.cost > 0).length) : null,
+    // What managers said was at risk (the tracker's MIA amount), where they gave one. An estimate.
+    at_risk_n: list.filter((c) => c.at_risk).length,
+    at_risk_ids: ids(list.filter((c) => c.at_risk)),
+    avg_at_risk: list.some((c) => c.at_risk) ? r2(list.reduce((t, c) => t + (c.at_risk || 0), 0) / list.filter((c) => c.at_risk).length) : null,
+    total_at_risk: r2(list.reduce((t, c) => t + (c.at_risk || 0), 0)),
     avg_cost: list.length ? r2(sum(list) / list.length) : null,
     avg_cost_decided: decided.length ? r2(sum(decided) / decided.length) : null,
     median_cost: r2(median(costs)),
@@ -132,7 +137,7 @@ function oneTimeStats(list) {
   };
 }
 
-export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions = [], reviews = [], reviewTotals = null, baselineCosts = null, readWindows = null, visits = [], from, to, settings, today, mining = false, scope = 'all' }) {
+export function buildPlaybook({ trackerCheck = null, cases, resolutions, costs, outcomes, solutions = [], reviews = [], reviewTotals = null, baselineCosts = null, readWindows = null, visits = [], from, to, settings, today, mining = false, scope = 'all' }) {
   const byCase = (rows) => {
     const m = new Map();
     for (const r of rows) {
@@ -161,6 +166,8 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       id,
       rung: topRung(R.get(id) || [], minedFinal.has(id)),
       recorded: (R.get(id) || []).length > 0 || minedFinal.has(id),
+      // The manager's at-risk amount from the tracker: an estimate, never part of the cost.
+      at_risk: (R.get(id) || []).filter((r) => r.source === 'tracker' && Number(r.amount) > 0).reduce((m, r) => Math.max(m, Number(r.amount)), 0) || null,
       rs: R.get(id) || [],
       cost: k.reduce((s, x) => s + Number(x.amount), 0),
       costBy: Object.fromEntries(['refund', 'credit', 'reclean', 'damage'].map((t) => [t, k.filter((x) => x.kind.startsWith(t)).reduce((s, x) => s + Number(x.amount), 0)])),
@@ -494,6 +501,7 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     reviews: reviewView,
     value_tiers: valueTiers,
     funnel,
+    tracker_check: trackerCheck,
     headline,
     scope,
     by_response: byResponse,
@@ -552,6 +560,7 @@ export function buildHeadline(rows, reviews = [], reviewTotals = null) {
     no_response: pick((c) => !c.recorded),
     // Where "what we did" comes from, for the cases that have one.
     from_tracker: pick((c) => c.rs.some((r) => r.source === 'tracker')),
+    at_risk: { ...pick((c) => !!c.at_risk), total: r2(rows.reduce((t, c) => t + (c.at_risk || 0), 0)) },
     cost: { total: r2(sum(rows)), with_cost: { n: costed.length, ids: ids(costed) }, avg_given: costed.length ? r2(sum(rows) / costed.length) : null, avg_all: rows.length ? r2(sum(rows) / rows.length) : null, refunds: part('refund'), recleans: part('reclean'), credits: part('credit'), damage: part('damage') },
     low_reviews: pick((c) => low.has(c.id)),
     reviews_connected: (Number(reviewTotals?.imported) || 0) > 0,
