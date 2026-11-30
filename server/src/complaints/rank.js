@@ -74,8 +74,10 @@ export function caseRows({ cases, resolutions = [], costs = [], outcomes = [], s
     const s = S.get(id);
     const mined = s?.read_by === 'claude';
     const rungs = (R.get(id) || []).map((r) => r.rung || r.action).filter((r) => RUNG_TO_RESPONSE[r]);
-    const top = rungs.sort((a, b) => RUNG_ORDER.indexOf(b) - RUNG_ORDER.indexOf(a))[0] || 'L0';
-    const response = mined && s.final_kind ? s.final_kind : RUNG_TO_RESPONSE[top];
+    // A case with nothing on file about what we did has no response: it is left out of the
+    // ranking rather than counted as an apology.
+    const top = rungs.sort((a, b) => RUNG_ORDER.indexOf(b) - RUNG_ORDER.indexOf(a))[0] || null;
+    const response = mined && s.final_kind ? s.final_kind : top ? RUNG_TO_RESPONSE[top] : (R.get(id) || []).length ? 'apology' : null;
     const o = O.get(id) || [];
     const one = !!c.one_time;
     const out = one ? o.find((x) => x.day === 120)?.outcome : o.find((x) => x.day === 60)?.outcome;
