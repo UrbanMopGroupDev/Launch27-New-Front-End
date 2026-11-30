@@ -89,6 +89,9 @@ export const USER_LINKS = FIELDS.filter((f) => f.type === 'user').map((f) => ({ 
 const empty = (col) => `COALESCE(r.${col}, '') = ''`;
 const statusIs = (s) => `lower(r.status) = '${s.toLowerCase()}'`;
 
+// The day closing started to need the cost: complaints closed from then on wait for a manager.
+export const MANAGER_REVIEW_FROM = '2026-11-27';
+
 // Kustomer's saved searches under "Complaint Tracking", in its order, with its filters.
 // `where` is fixed SQL (no user input). `sort` is the view's own order when the user picks none.
 export const VIEWS = [
@@ -99,6 +102,10 @@ export const VIEWS = [
   { slug: 'reclean-scheduled', name: 'Reclean scheduled', where: statusIs('Reclean scheduled') },
   { slug: 'for-refund', name: 'For Refund', where: statusIs('For refund') },
   { slug: 'monetary-impact-assessment', name: 'Monetary Impact Assessment', where: `${statusIs('Closed')} AND ${empty('manager_impact_assessment')}` },
+  // Closing now needs the cost (MIA) from whoever closes, so the managers' check moved here:
+  // closed since that rule started (Nov 27, 2026) and no Manager Approval yet. A manager signs
+  // off by picking themselves as Manager Approval.
+  { slug: 'manager-review', name: 'Closed - Awaiting Manager Review', where: `${statusIs('Closed')} AND r.closed_date >= DATE '${MANAGER_REVIEW_FROM}' AND ${empty('manager_approval')}`, sort: 'closed_date' },
   { slug: 'all-closed', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')})` },
   { slug: 'overview', name: 'All Complaints Overview', where: 'r.original_service_date IS NOT NULL' },
   { slug: 'um-portal-required', name: 'Input to UM Portal Required', where: empty('input_into_um_portal'), sort: 'rating_days_left' },
@@ -122,6 +129,15 @@ export const LIST_COLUMNS = [
   { key: 'input_into_um_portal', label: 'Input into UM Portal?' },
   { key: 'tier_level', label: 'Tier Level' },
 ];
+// Extra columns a view shows after Kustomer's.
+export const VIEW_COLUMNS = {
+  'manager-review': [
+    { key: 'closed_date', label: 'Closed Date' },
+    { key: 'case_closed_by', label: 'Case Closed By' },
+    { key: 'final_resolution_category', label: 'Final Resolution' },
+    { key: 'manager_impact_assessment', label: 'MIA ($)' },
+  ],
+};
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
