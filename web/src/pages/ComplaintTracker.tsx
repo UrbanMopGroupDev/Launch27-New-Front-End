@@ -8,7 +8,7 @@ import { fmtDateTime } from '../format';
 import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
-import { tracker, type ComplaintPatch, type ComplaintRecord, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
+import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
 const day = (v: unknown) => (v ? String(v).slice(0, 10) : '—');
@@ -352,6 +352,91 @@ function MatchNames() {
   );
 }
 
+// ---------- the customer behind the complaint ----------
+const LEVEL_LABEL = { high: 'High complainer', watch: 'Complains often', normal: '' } as const;
+const RETENTION_LABEL = { booking: 'Still booking', slowing: 'Booking less', stopped: 'Stopped booking', no_recent_cleans: 'No recent cleans' } as const;
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+
+function CustomerCard({ id, record }: { id: number; record: ComplaintRecord }) {
+  const q = useQuery({ queryKey: ['tracker', 'customer', id, record.customer_name, record.contact_id, record.cleaner_id, record.cleaner_name], queryFn: () => tracker.customer(id), staleTime: 60_000 });
+  const [all, setAll] = useState(false);
+  if (q.isLoading) return <section className="card ct-cust muted small">Loading the customer…</section>;
+  if (q.error || !q.data) return null;
+  const c: CustomerProfile = q.data;
+  const nth = c.complaints.total;
+  const past = c.complaints.list.filter((x) => !x.current).reverse();
+  const shown = all ? past : past.slice(0, 3);
+  const resolutions = Object.entries(c.given.by_resolution).sort((a, b) => b[1] - a[1]);
+  const top = c.cleaners.top[0];
+  return (
+    <section className="card ct-cust">
+      <div className="ct-cust-head">
+        <h2>Customer</h2>
+        <b className="ct-cust-name">{c.contact_id ? <Link to={`/contacts/${c.contact_id}`}>{c.name || 'Contact'}</Link> : c.name || 'Not named'}</b>
+        {c.l27_customer_id ? <Link className="small" to={`/customers/${c.l27_customer_id}`}>Launch27 customer</Link> : null}
+        {c.level.level !== 'normal' && <span className={`ct-flag ${c.level.level}`} title={c.level.basis}>{LEVEL_LABEL[c.level.level]}</span>}
+        {nth <= 1 && <span className="ct-flag first">First complaint</span>}
+      </div>
+      <div className="ct-cust-grid">
+        <div>
+          <span className="muted small">Complaints</span>
+          <b>{nth > 1 ? `${ordinal(nth)} complaint` : 'First on record'}</b>
+          <span className="small">{c.complaints.last_12m} in the last 12 months{c.complaints.typical_gap_days ? ` · about every ${c.complaints.typical_gap_days} days` : ''}</span>
+        </div>
+        <div title={c.level.basis}>
+          <span className="muted small">How often, for how much they book</span>
+          <b>{c.level.per10 != null ? `${c.level.per10} per 10 cleans` : `${c.complaints.last_12m} in 12 months`}</b>
+          <span className="small muted">{c.level.basis}</span>
+        </div>
+        <div>
+          <span className="muted small">Tone now</span>
+          <b className={c.sentiment.this ? `ct-tone ${c.sentiment.this.tone}` : undefined}>{c.sentiment.this?.label || '—'}</b>
+          <span className="small muted">{c.sentiment.this?.source ? `read from ${c.sentiment.this.source}` : 'nothing written to read'}{c.sentiment.trend ? ` · ${c.sentiment.trend === 'same' ? 'same as last time' : `${c.sentiment.trend} than last time`}` : ''}{c.sentiment.worst && c.sentiment.worst.tone !== c.sentiment.this?.tone ? ` · worst so far: ${c.sentiment.worst.label}` : ''}</span>
+        </div>
+        <div>
+          <span className="muted small">Value</span>
+          <b>{c.value.revenue_12m != null ? `${money(c.value.revenue_12m)} in 12 months` : c.value.ltv != null ? `${money(c.value.ltv)} LTV (Kustomer)` : '—'}</b>
+          <span className="small">{[c.value.revenue_12m != null && c.value.ltv != null ? `LTV ${money(c.value.ltv)} (Kustomer)` : null, c.value.cleans_12m != null ? `${c.value.cleans_12m} cleans` : null, c.value.plan, c.value.client_12m_plus ? 'client 12+ months' : c.value.first_clean_in_window ? `cleans since ${c.value.first_clean_in_window}` : null].filter(Boolean).join(' · ') || 'No Launch27 cleans matched'}</span>
+        </div>
+        <div>
+          <span className="muted small">Given before</span>
+          <b>{c.given.total_mia ? `${money(c.given.total_mia)} on ${c.given.complaints_with_cost} ${c.given.complaints_with_cost === 1 ? 'complaint' : 'complaints'}` : c.complaints.before ? 'Nothing costed' : '—'}</b>
+          <span className="small">{resolutions.length ? resolutions.map(([k, n]) => `${k}${n > 1 ? ` ×${n}` : ''}`).join(' · ') : c.complaints.before ? 'No resolutions recorded' : 'No past complaints'}</span>
+        </div>
+        <div>
+          <span className="muted small">Cleaner pattern</span>
+          <b>{c.cleaners.pattern === 'same_cleaner' && top ? `${top.name} in ${top.n} of ${nth}` : c.cleaners.pattern === 'different_cleaners' ? 'Different cleaners' : top ? top.name : '—'}</b>
+          <span className="small">{c.cleaners.this_cleaner_before ? `This cleaner was on ${c.cleaners.this_cleaner_before} of their earlier ${c.cleaners.this_cleaner_before === 1 ? 'complaint' : 'complaints'}` : c.complaints.before ? 'This cleaner is new to their complaints' : '—'}</span>
+        </div>
+        <div>
+          <span className="muted small">Still with us?</span>
+          <b className={c.retention ? `ct-ret ${c.retention.status}` : undefined}>{c.retention ? RETENTION_LABEL[c.retention.status] : '—'}</b>
+          <span className="small">{c.retention ? [c.retention.past_complaints_checked ? `kept booking after ${c.retention.kept_booking_after} of ${c.retention.past_complaints_checked} past complaints` : null, c.retention.last_clean_days_ago != null ? `last clean ${c.retention.last_clean_days_ago} days ago` : null].filter(Boolean).join(' · ') : 'No Launch27 cleans matched'}</span>
+        </div>
+      </div>
+      {past.length > 0 && (
+        <>
+          <div className="table-wrap"><table className="ct-table ct-cust-past">
+            <thead><tr><th>Earlier complaint</th><th>Type</th><th>Cleaner</th><th>Resolution</th><th>Cost</th><th>Tone</th></tr></thead>
+            <tbody>
+              {shown.map((x) => (
+                <tr key={x.id}>
+                  <td><Link to={`/complaint-tracking/${x.id}`}>{day(x.date)}</Link> <span className="muted small">{x.title}</span></td>
+                  <td>{x.type || '—'}</td><td>{x.cleaner || '—'}</td><td>{x.resolution || '—'}</td><td>{x.mia != null ? money(x.mia) : '—'}</td>
+                  <td>{x.tone ? <span className={`ct-tone ${x.tone}`}>{TONE_WORD[x.tone]}</span> : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+          {past.length > 3 && <button type="button" className="link small" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${past.length}`}</button>}
+        </>
+      )}
+      <div className="muted small ct-cust-foot">Matched on {c.matched_by.length ? c.matched_by.join(', ') : 'this complaint only'}. Tone is read from what the customer wrote (calls: the agent's notes, as calls aren't transcribed yet).</div>
+    </section>
+  );
+}
+const TONE_WORD = { mild: 'Calm', frustrated: 'Frustrated', angry: 'Angry', threat_leave: 'Threatening to leave', threat_review: 'Threatening a review' } as const;
+
 // The same rule the server applies when a complaint is closed (src/tracker/fields.js).
 function missingCloseKeys(r: ComplaintRecord): string[] {
   const out: string[] = [];
@@ -683,6 +768,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {r.l27_booking_id ? <> · <Link to={`/bookings/${r.l27_booking_id}`}>Booking #{r.l27_booking_id}</Link></> : null}
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
+      <CustomerCard id={id} record={r} />
       {meta.playbook && <WorkedBefore id={id} record={r} />}
       {meta.extras && <LogDecision id={id} users={meta.users} />}
       <div className="ct-panels">

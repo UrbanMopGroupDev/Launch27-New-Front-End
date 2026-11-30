@@ -2514,3 +2514,22 @@ a.rep-factor:hover b { text-decoration: underline; }
 .pill.ct-credit.open { background: #e6f4ea; color: #1e6b34; }
 .pill.ct-credit.redeemed { background: #eef1f4; color: #55606c; }
 .pill.ct-credit.expired, .pill.ct-credit.voided { background: #fdecea; color: #a12a1f; }
+/* Complaint tracking: the customer behind the complaint */
+.ct-cust { margin-bottom: 14px; }
+.ct-cust-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.ct-cust-head h2 { margin: 0; font-size: 15px; }
+.ct-cust-name { font-size: 15px; }
+.ct-flag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.ct-flag.high { background: var(--danger-soft); color: var(--danger-ink); }
+.ct-flag.watch { background: var(--warn-soft); color: var(--warn-ink); }
+.ct-flag.first { background: var(--ok-soft); color: var(--ok); }
+.ct-cust-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px 20px; }
+.ct-cust-grid > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ct-cust-grid b { font-size: 15px; }
+.ct-tone.angry, .ct-tone.threat_leave, .ct-tone.threat_review { color: var(--danger-ink); }
+.ct-tone.frustrated { color: var(--warn-ink); }
+.ct-ret.stopped { color: var(--danger-ink); }
+.ct-ret.slowing { color: var(--warn-ink); }
+.ct-ret.booking { color: var(--ok); }
+.ct-cust-past { margin-top: 12px; }
+.ct-cust-foot { margin-top: 8px; }
