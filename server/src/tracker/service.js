@@ -116,6 +116,11 @@ export function cleanerIndex(teams) {
 
 export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null }) {
   const ratingDays = Number(config.ratingLinkDays) > 0 ? Number(config.ratingLinkDays) : 5;
+  // Kustomer first: the tracker is Kustomer's complaint tracker, as it is. What Kustomer doesn't
+  // have (the playbook card and ranked options, "What we did", client credits, the closing rules
+  // and the manager review view) is kept but switched off until TRACKER_EXTRAS is turned on.
+  const extras = !!config.trackerExtras;
+  const ACTIVE_VIEWS = VIEWS.filter((v) => extras || !v.extra);
   // Production keeps a read-only copy of Kustomer's complaints, refreshed this often (0 = off).
   const syncMinutes = Number.isFinite(Number(config.trackerSyncMinutes)) ? Number(config.trackerSyncMinutes) : 15;
   const today = () => torontoDay(now());
@@ -124,7 +129,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   let load = { running: false, started_at: null, finished_at: null, result: null, error: null };
 
   const wake = () => db.query("UPDATE complaint_records SET state = 'open', snooze_until = NULL WHERE state = 'snoozed' AND snooze_until <= now()");
-  const view = (slug) => VIEWS.find((v) => v.slug === slug) || null;
+  const view = (slug) => ACTIVE_VIEWS.find((v) => v.slug === slug) || null;
 
   async function meta() {
     const users = await many(db, 'SELECT id, name, email FROM users WHERE active ORDER BY lower(COALESCE(name, email))');
@@ -132,20 +137,21 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       fields: FIELDS.map(({ k: _k, ...f }) => f),
       panels: PANELS,
       statuses: STATUSES,
-      views: VIEWS.map((v) => ({ slug: v.slug, name: v.name, kind: v.kind || 'complaints', columns: VIEW_COLUMNS[v.slug] || [] })),
+      views: ACTIVE_VIEWS.map((v) => ({ slug: v.slug, name: v.name, kind: v.kind || 'complaints', columns: VIEW_COLUMNS[v.slug] || [] })),
       sync_minutes: syncMinutes,
       columns: LIST_COLUMNS,
       rating_days: ratingDays,
       users,
       kustomer: config.kustomerApiKey ? 'connected' : 'not connected',
-      close_fields: CLOSE_FIELDS,
-      playbook: !!complaints,
+      close_fields: extras ? CLOSE_FIELDS : [],
+      playbook: extras && !!complaints,
+      extras,
     };
   }
 
   async function counts() {
     await wake();
-    const parts = VIEWS.filter((v) => v.where).map((v) => `count(*) FILTER (WHERE ${v.where})::int AS "${v.slug}"`);
+    const parts = ACTIVE_VIEWS.filter((v) => v.where).map((v) => `count(*) FILTER (WHERE ${v.where})::int AS "${v.slug}"`);
     const row = await one(db, `SELECT ${parts.join(', ')}, count(*)::int AS "all" FROM complaint_records r`);
     const positive = await one(db, 'SELECT count(*)::int AS n FROM um_portal_feedback WHERE done_at IS NULL');
     return { ...row, 'um-portal-positive': positive.n };
@@ -307,7 +313,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     // already Closed (older ones may have gaps), a change may fill gaps one field at a time but
     // never open a new one.
     const after = { ...before, ...values };
-    if (after.status === 'Closed') {
+    if (extras && after.status === 'Closed') {
       const missing = missingToClose(after);
       const already = before.status === 'Closed' ? new Set(missingToClose(before)) : new Set();
       const added = missing.filter((m) => !already.has(m));
@@ -432,6 +438,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   /** For one complaint: its playbook category, and what has kept clients for that kind before. */
   const CAUSE_MIN = 10;
   async function guidance(id) {
+    if (!extras) return { available: false, reason: 'Switched off (TRACKER_EXTRAS).' };
     if (!complaints) return { available: false, reason: 'The Complaint playbook is not running here.' };
     const r = await one(db, 'SELECT complaint_type, complaint_notes, frequency, title, ltv_of_client FROM complaint_records WHERE id = $1', [id]);
     if (!r) return null;
@@ -660,5 +667,5 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   // Decision logging and the credits ledger (decisions.js).
   const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
 
-  return { decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  return { extras, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }

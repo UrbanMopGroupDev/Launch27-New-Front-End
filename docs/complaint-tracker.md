@@ -7,6 +7,15 @@ Separate from the Complaint Resolution Engine (`docs/complaints-engine.md`, `/co
 `complaint_cases`): the engine mines history and builds the playbook; this is where the office
 works today's complaints. Neither reads or changes the other's tables.
 
+
+> **Kustomer first (Nov 30, 2026, Derek's call).** The tracker is Kustomer's complaint tracker, as
+> it is, so the office can move over without relearning anything. Everything Kustomer doesn't have
+> is kept in the code but **switched off** unless `TRACKER_EXTRAS=1`: the "What's worked before"
+> card (playbook, ranked options, A/B/C/D ladder), "What we did" and the Client credits list,
+> the closing rules, and the "Closed - Awaiting Manager Review" view. Those come back one at a
+> time, deliberately, after the move. Still on: the 15-minute copy of Kustomer, and cleaner,
+> customer and staff names linked to real records (the fields look the same, as dropdowns).
+
 ## Complaint tracking (`/complaint-tracking`)
 
 | Part | Where |
