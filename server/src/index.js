@@ -162,6 +162,12 @@ await kustomerMigration.recover();
 // Complaints tracker and Cleaner Adjustment form (the office's two Kustomer tools). Production
 // loads recent complaints from Kustomer on request; dev and QA get a few invented ones.
 const tracker = createTracker({ db, config, fetchImpl, log, complaints });
+// Kustomer's complaints, kept in step every 15 minutes in production (read-only on Kustomer).
+const trackerBearer = createSyncBearer({ config, fetchImpl });
+const trackerTeams = async () => {
+  const bearer = await trackerBearer();
+  return bearer ? migrationL27.teams(bearer) : null;
+};
 const adjustments = createAdjustments({ db, config, fetchImpl, log });
 const app = createApp(config, { db, sessions, fetchImpl, log, jobs, connectors, qa: { store: qaStore, sender: qaSender }, segments, schedule, reports, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker, adjustments });
 if (config.sampleData && config.l27Mode === 'mock') {
@@ -190,6 +196,7 @@ const worker = setInterval(async () => {
     await reports.maybeRun();
     await kpi.maybeRun();
     complaints.maybeRun().catch((err) => log.error('complaints automatic update failed', { error: err.message }));
+    tracker.maybeSync({ teams: trackerTeams });
     await reports.raiseDigest().catch((err) => log.error('monthly raise check failed', { error: err.message }));
     await placement.purge();
     if (jobs.consecutiveFailures) log.info('worker recovered', { after: jobs.consecutiveFailures });
