@@ -46,6 +46,37 @@ export const valueTier = (planValue, oneTime = false) => {
   return VALUE_TIERS.find((t) => t.max != null && Number(planValue) < t.max).key;
 };
 
+// The office's own record: the complaint tracker's "Final Resolution Category" (the Kustomer
+// Complaint object), as what we did. It is the most reliable source we have, so it comes
+// before what was read from a conversation and before anything inferred from money moved.
+// Each category is one or two things given; `response` is the playbook's word for it.
+export const TRACKER_RESOLUTION = {
+  'Reclean': [{ rung: 'L3', action: 'reclean_full', response: 'reclean' }],
+  'No Action Required': [{ rung: 'L0', action: 'apology', response: 'apology' }],
+  'Complimentary Clean': [{ rung: null, action: 'complimentary_clean', response: 'complimentary_clean' }],
+  'Partial Refund': [{ rung: 'L5', action: 'refund', response: 'partial_refund' }],
+  'Full Refund': [{ rung: 'L7', action: 'refund', response: 'full_refund' }],
+  'Partial Refund & Complimentary Clean': [{ rung: 'L5', action: 'refund', response: 'partial_refund' }, { rung: null, action: 'complimentary_clean', response: 'complimentary_clean' }],
+  'Discount on next appointment': [{ rung: 'L2', action: 'discount_next', response: 'discount_next' }],
+  'Complimentary Add-ons': [{ rung: null, action: 'free_add_on', response: 'free_add_on' }],
+  'Complimentary Add-ons plus Discount': [{ rung: null, action: 'free_add_on', response: 'free_add_on' }, { rung: 'L2', action: 'discount_next', response: 'discount_next' }],
+  'Reimbursement/Repair Reimbursement': [{ rung: null, action: 'damage_reimbursement', response: 'damage_reimbursement' }],
+  'Gift Card': [{ rung: 'L2', action: 'credit', response: 'credit' }],
+  'Others': [{ rung: null, action: 'other', response: 'other' }],
+};
+// When the office recorded two things, the case is counted at the bigger one.
+const RESPONSE_SIZE = ['apology', 'other', 'free_add_on', 'discount_next', 'credit', 'damage_reimbursement', 'reclean', 'complimentary_clean', 'partial_refund', 'full_refund'];
+const rowResponse = (r) => (r.action === 'refund' ? (r.rung === 'L7' ? 'full_refund' : 'partial_refund') : /^reclean/.test(r.action || '') ? 'reclean' : RESPONSE_SIZE.includes(r.action) ? r.action : null);
+/** What the tracker says we did on a case, from its resolution rows (source 'tracker'); null when it says nothing. */
+export function recordedResponse(rs) {
+  if (!(rs || []).some((r) => r.source === 'tracker')) return null;
+  // A refund Launch27 shows on the booking is money that moved: when it is bigger than what
+  // the tracker says, the case is counted at the refund.
+  const got = rs.filter((r) => r.source === 'tracker' || (r.source === 'launch27' && r.action === 'refund')).map(rowResponse).filter(Boolean);
+  return got.sort((a, b) => RESPONSE_SIZE.indexOf(b) - RESPONSE_SIZE.indexOf(a))[0] || null;
+}
+export const RESPONSE_LABEL_EXTRA = { complimentary_clean: 'Complimentary clean (free visit)' };
+
 // A rung of the ladder in the same terms as a mined offer.
 export const RUNG_TO_RESPONSE = { L0: 'apology', L1: 'credit', L2: 'credit', L3: 'reclean', L4: 'partial_refund', L5: 'partial_refund', L6: 'partial_refund', L7: 'full_refund', damage_reimbursement: 'damage_reimbursement' };
 const RUNG_ORDER = ['L0', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'damage_reimbursement'];
@@ -77,7 +108,8 @@ export function caseRows({ cases, resolutions = [], costs = [], outcomes = [], s
     // A case with nothing on file about what we did has no response: it is left out of the
     // ranking rather than counted as an apology.
     const top = rungs.sort((a, b) => RUNG_ORDER.indexOf(b) - RUNG_ORDER.indexOf(a))[0] || null;
-    const response = mined && s.final_kind ? s.final_kind : top ? RUNG_TO_RESPONSE[top] : (R.get(id) || []).length ? 'apology' : null;
+    const recorded = recordedResponse(R.get(id));
+    const response = recorded || (mined && s.final_kind ? s.final_kind : top ? RUNG_TO_RESPONSE[top] : (R.get(id) || []).length ? 'apology' : null);
     const o = O.get(id) || [];
     const one = !!c.one_time;
     const out = one ? o.find((x) => x.day === 120)?.outcome : o.find((x) => x.day === 60)?.outcome;
@@ -89,7 +121,8 @@ export function caseRows({ cases, resolutions = [], costs = [], outcomes = [], s
       threat: threatOf(c.tone, mined && s.said_will_leave),
       one_time: one,
       response,
-      from_conversation: !!(mined && s.final_kind),
+      from_conversation: !recorded && !!(mined && s.final_kind),
+      from_tracker: !!recorded,
       kept,
       happy: mined && s.client_end && s.client_end !== 'unknown' ? s.client_end === 'satisfied' : null,
       cost: (K.get(id) || []).reduce((t, x) => t + Number(x.amount || 0), 0),
@@ -146,7 +179,7 @@ export function rankResponses(rows, { category = null, cause = null, one_time = 
     const recent = now ? mine.filter((r) => r.opened_at && r.opened_at >= now - 180 * DAY).length : null;
     options.push({
       response: resp,
-      label: offerLabel(resp),
+      label: RESPONSE_LABEL_EXTRA[resp] || offerLabel(resp),
       group: g.key,
       group_label: g.label,
       group_cases: g.rows.length,

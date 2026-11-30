@@ -489,3 +489,21 @@ What changed (`hints.js`, `relinkSystemSenders` in `service.js`, migration 0050)
 Stripe (read on Nov 30 2026, totals only): 676 refunds, $136,648, Nov 2025 to Nov 2026. 598
 were full refunds of the charge (mostly cancellations). The 78 partial refunds total $7,530,
 against $7,562 of refunds the engine holds on complaint cases.
+
+### The tracker's Final Resolution Category is what we did (Derek, Nov 30 2026)
+
+`linkTrackerResolutions` (every run, before clients are matched and costs worked out) reads
+`complaint_records.final_resolution_category` and writes it as resolution rows with source
+`tracker` on the playbook's case:
+
+- A tracker complaint loaded from Kustomer is the same Kustomer object as the playbook's
+  Kustomer case: matched exactly on the Kustomer id (following merged cases).
+- Any other is matched to the same Launch27 client's case nearest in time, within 21 days.
+- The set is rebuilt each run, so a category changed or cleared on the tracker follows here.
+
+`TRACKER_RESOLUTION` in `rank.js` maps each category to one or two things given. What we did
+on a case is then, in order: the tracker's record (or a Launch27 refund on the booking when
+that is bigger), the final answer read from the conversation, the biggest thing money shows.
+A complimentary clean is its own response and its own ladder step (`comp`); a free add-on or
+"Others" is `extra`, not an apology. A tracker reclean or complimentary clean also gets its
+cost line in `enrich` (estimated when Launch27 has no visit for it).

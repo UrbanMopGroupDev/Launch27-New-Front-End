@@ -15,7 +15,7 @@ import { normalizeEmail, normalizePhone } from '../inbox/normalize.js';
 import { parseGmailMessage } from '../inbox/email/mime.js';
 import { classifyRules, mergeClassification, amountsIn, causeFacts, causeFits, categoryLabel, CAUSE_KEYS } from './taxonomy.js';
 import { formatThread, normalizeSolution, offerToResolution } from './solutions.js';
-import { caseRows, rankResponses } from './rank.js';
+import { caseRows, rankResponses, TRACKER_RESOLUTION } from './rank.js';
 import { parseTakeout, matchCase, nameKey as reviewerKey } from './reviews.js';
 import { redact } from './redact.js';
 import { SYSTEM_DOMAINS, isSystemSender, clientHints, systemNotice } from './hints.js';
@@ -190,6 +190,8 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
       const dropped = await dropImpossibleCauses();
       if (dropped) note('info', `Root causes: ${dropped} that could not explain their category were cleared`);
 
+      // What the office recorded on the complaint tracker becomes what we did on the case.
+      await linkTrackerResolutions(ctx, note).catch((err) => note('warn', `Tracker resolutions not linked: ${err.message}`));
       // Mail a system sent: leave out its notices, and find the client named inside the rest.
       const viaMessage = await relinkSystemSenders(ctx, note).catch((err) => {
         note('warn', `System senders not matched: ${err.message}`);
@@ -328,6 +330,67 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     if (linked.length) rankCache = null;
     note('info', `Clients: ${linked.length} of ${open.length} unmatched cases tied to a Launch27 client (${how.contact} through a contact, ${how.contact_name} through a contact's name, ${how.name} by the sender's name). Still unmatched: ${why.nobody_by_that_name} have no Residential client by that name in the last 12 months, ${why.no_full_name} have no full name, ${why.several_clients_share_the_name} share a name with another client, ${why.our_own_address} are from our own addresses`);
     return linked;
+  }
+
+  // The complaint tracker's "Final Resolution Category" as what we did on the playbook's case.
+  // A tracker complaint loaded from Kustomer is the same Kustomer object as the playbook's
+  // Kustomer case, so those match exactly; any other is matched to the same client's case
+  // nearest in time (complaint within 21 days). Rewritten on every run from the tracker as it
+  // stands, so a category changed or cleared there follows here. Read-only on the tracker.
+  const TRACKER_MATCH_DAYS = 21;
+  async function linkTrackerResolutions(ctx, note = () => {}) {
+    const records = await many(db, `SELECT r.id, r.source, r.source_id, r.final_resolution_category AS category, r.customer_name, r.case_closed_by, r.manager_approval,
+        coalesce(r.l27_customer_id, k.l27_customer_id) AS l27_customer_id, coalesce(r.complaint_created_on::timestamptz, r.created_at) AS complained_at, r.closed_date
+      FROM complaint_records r LEFT JOIN contacts k ON k.id = r.contact_id
+      WHERE r.final_resolution_category IS NOT NULL AND btrim(r.final_resolution_category) <> ''`).catch(() => null);
+    if (!records) return { records: 0, linked: 0 }; // no tracker in this database
+    const cases = await many(db, `SELECT id, source, source_id, merged_into, l27_customer_id, opened_at FROM complaint_cases WHERE excluded_at IS NULL`);
+    const live = (c) => {
+      let x = c;
+      for (let i = 0; x && x.merged_into && i < 5; i++) x = byId.get(Number(x.merged_into));
+      return x || null;
+    };
+    const byId = new Map(cases.map((c) => [Number(c.id), c]));
+    const byKustomer = new Map(cases.filter((c) => c.source === 'kustomer').map((c) => [String(c.source_id), c]));
+    const byClient = new Map();
+    for (const c of cases.filter((x) => x.l27_customer_id && !x.merged_into)) byClient.set(Number(c.l27_customer_id), [...(byClient.get(Number(c.l27_customer_id)) || []), c]);
+    const out = { records: records.length, linked: 0, exact: 0, by_client: 0, no_case: 0, unknown_category: 0 };
+    const rows = [];
+    for (const r of records) {
+      const what = TRACKER_RESOLUTION[String(r.category).trim()];
+      if (!what) {
+        out.unknown_category++;
+        continue;
+      }
+      let c = r.source === 'kustomer' && r.source_id ? live(byKustomer.get(String(r.source_id))) : null;
+      if (c) out.exact++;
+      else {
+        const cust = Number(r.l27_customer_id) || (r.customer_name ? customerByName(ctx, r.customer_name) : null);
+        const at = r.complained_at ? new Date(r.complained_at).getTime() : null;
+        const near = cust && at ? (byClient.get(Number(cust)) || []).map((x) => ({ x, d: Math.abs(new Date(x.opened_at).getTime() - at) })).filter((p) => p.d <= TRACKER_MATCH_DAYS * DAY).sort((p, q) => p.d - q.d)[0] : null;
+        c = near?.x || null;
+        if (c) out.by_client++;
+      }
+      if (!c) {
+        out.no_case++;
+        continue;
+      }
+      out.linked++;
+      what.forEach((w, i) => rows.push([c.id, w.rung, w.action, r.closed_date || null, r.case_closed_by || null, r.manager_approval || null, `record:${r.id}:${i}`]));
+    }
+    // Replace the set: what the tracker says now is what stands.
+    await db.query("DELETE FROM complaint_resolutions WHERE source = 'tracker'");
+    for (const [caseId, rung, action, closed, by, approved, ref] of rows) {
+      await db.query(
+        `INSERT INTO complaint_resolutions (case_id, step, rung, action, accepted, offered_at, decided_by, approved_by, source, source_id) VALUES ($1, 9, $2, $3, 'yes', $4, $5, $6, 'tracker', $7)
+         ON CONFLICT (source, source_id) DO NOTHING`,
+        [caseId, rung, action, closed, by, approved, ref],
+      );
+    }
+    rankCache = null;
+    note('info', `Tracker: ${out.records} complaints there have a Final Resolution Category. ${out.linked} tied to a playbook case (${out.exact} the same Kustomer complaint, ${out.by_client} by client and date); ${out.no_case} have no playbook case; ${out.unknown_category} have a category the playbook does not know`);
+    log.info('complaints coverage', { section: 'tracker_link', value: JSON.stringify(out) });
+    return out;
   }
 
   // A Launch27 booking number named in a message: the Residential client that booking belongs to.
@@ -704,7 +767,8 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     for (const r of await many(db, 'SELECT case_id, stars FROM google_reviews WHERE case_id IS NOT NULL ORDER BY stars DESC')) reviewOf.set(Number(r.case_id), { stars: Number(r.stars), platform: 'google' });
     const todayMs = now();
     // Cases whose conversation shows a reclean the client took, or that ended in one.
-    const convRecleans = new Set((await many(db, "SELECT DISTINCT case_id FROM complaint_resolutions WHERE source = 'conversation' AND action LIKE 'reclean%'")).map((r) => Number(r.case_id)));
+    const convRecleans = new Set((await many(db, "SELECT DISTINCT case_id FROM complaint_resolutions WHERE source IN ('conversation', 'tracker') AND action LIKE 'reclean%'")).map((r) => Number(r.case_id)));
+    const trackerFree = new Set((await many(db, "SELECT DISTINCT case_id FROM complaint_resolutions WHERE source = 'tracker' AND action = 'complimentary_clean'")).map((r) => Number(r.case_id)));
     let refundsFound = 0;
     let adjustmentsFound = 0;
     let refundsOnLaterBookings = 0;
@@ -796,7 +860,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
       // Complimentary clean: we said the next clean was free. It costs what the cleaner is paid
       // for it: the $0 visit when Launch27 has one in the 60 days after (not the reclean above,
       // not a prepaid visit), otherwise a visit like the one complained about, estimated.
-      const saidFree = COMPLIMENTARY_RE.test(c.raw?.resolution_text || '') || COMPLIMENTARY_RE.test(c.raw?.our_replies_excerpt || '') || COMPLIMENTARY_RE.test(c.source_status || '');
+      const saidFree = trackerFree.has(Number(c.id)) || COMPLIMENTARY_RE.test(c.raw?.resolution_text || '') || COMPLIMENTARY_RE.test(c.raw?.our_replies_excerpt || '') || COMPLIMENTARY_RE.test(c.source_status || '');
       if (saidFree) {
         const comp = list.find((v) => v.at > at && v.at < at + 60 * DAY && v !== free && !v.reclean && (v.revenue || 0) === 0 && !isPrepaid(v.freq));
         const like = comp || visit;
@@ -805,8 +869,8 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
           const cc = recleanVisitCost(like, ctx.cleanerRate, settings.costs);
           const ref = comp ? `booking:${comp.id}` : `case:${c.id}`;
           await db.query(
-            `INSERT INTO complaint_resolutions (case_id, step, rung, action, accepted, offered_at, source, source_id) VALUES ($1, 6, 'L3', 'complimentary_clean', $2, $3, $4, $5)
-             ON CONFLICT (source, source_id) DO NOTHING`,
+            `INSERT INTO complaint_resolutions (case_id, step, rung, action, accepted, offered_at, source, source_id) VALUES ($1, 6, NULL, 'complimentary_clean', $2, $3, $4, $5)
+             ON CONFLICT (source, source_id) DO UPDATE SET rung = NULL`,
             [c.id, comp ? 'yes' : 'unknown', comp ? new Date(comp.at).toISOString() : null, comp ? 'launch27' : c.source, `complimentary:${ref}`],
           );
           await addCost(c.id, 'reclean_complimentary', cc.labour, comp ? 'launch27' : 'model', ref, comp ? cc.estimated : true);
@@ -1110,7 +1174,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const byId = await visitIndex();
     for (const c of cases) c.one_time = visitInfo(byId.get(Number(c.l27_booking_id)), c.frequency).client_type === 'one_time';
     const [resolutions, costs, outcomes, solutions] = await Promise.all([
-      many(db, 'SELECT r.case_id, r.rung, r.action FROM complaint_resolutions r JOIN complaint_cases c ON c.id = r.case_id WHERE c.merged_into IS NULL AND c.excluded_at IS NULL'),
+      many(db, 'SELECT r.case_id, r.rung, r.action, r.source FROM complaint_resolutions r JOIN complaint_cases c ON c.id = r.case_id WHERE c.merged_into IS NULL AND c.excluded_at IS NULL'),
       many(db, 'SELECT k.case_id, k.amount FROM complaint_costs k JOIN complaint_cases c ON c.id = k.case_id WHERE c.merged_into IS NULL AND c.excluded_at IS NULL'),
       many(db, 'SELECT case_id, day, outcome FROM complaint_outcomes'),
       many(db, 'SELECT case_id, read_by, offers, final_kind, client_end, said_will_leave FROM complaint_solutions'),
@@ -1528,7 +1592,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const ids = cases.map((c) => c.id);
     const [resolutions, costs, outcomes, solutions] = ids.length
       ? await Promise.all([
-          many(db, 'SELECT case_id, rung, action, pct, amount, decided_by, approved_by FROM complaint_resolutions WHERE case_id = ANY($1::bigint[])', [ids]),
+          many(db, 'SELECT case_id, rung, action, pct, amount, decided_by, approved_by, source FROM complaint_resolutions WHERE case_id = ANY($1::bigint[])', [ids]),
           many(db, 'SELECT case_id, kind, amount, estimated FROM complaint_costs WHERE case_id = ANY($1::bigint[])', [ids]),
           many(db, 'SELECT case_id, day, outcome, public_review_stars FROM complaint_outcomes WHERE case_id = ANY($1::bigint[])', [ids]),
           many(db, 'SELECT case_id, read_by, asked_for, offers, final_kind, client_end, said_will_leave, said_will_stay FROM complaint_solutions WHERE case_id = ANY($1::bigint[])', [ids]),
@@ -1637,7 +1701,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     return buildReviewStats(rows, waiting);
   }
 
-  return { backfillCauses, subjectPatterns, relinkSystemSenders, linkClients, coverage, logCoverage, importReviews, linkReviews, reviewsSummary, rankFor, mineSolutions, getSettings, saveSettings, kustomerDiscover, start, run, status, markInterrupted, maybeRun, listCases, getCase, setCategory, playbook, clients, sources, reviewQueue, reviewCase, reviewStats };
+  return { linkTrackerResolutions, backfillCauses, subjectPatterns, relinkSystemSenders, linkClients, coverage, logCoverage, importReviews, linkReviews, reviewsSummary, rankFor, mineSolutions, getSettings, saveSettings, kustomerDiscover, start, run, status, markInterrupted, maybeRun, listCases, getCase, setCategory, playbook, clients, sources, reviewQueue, reviewCase, reviewStats };
 }
 
 // Measured accuracy from hand checks: of the cases the engine put in a category, how many a

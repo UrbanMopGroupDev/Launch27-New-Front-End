@@ -10,7 +10,7 @@
 import { categoryLabel, causeLabel, CAUSES, CAUSE_GROUPS, HARD_ROUTES } from './taxonomy.js';
 import { RUNGS, rungIndex, rungName } from './settings.js';
 import { OFFER_KINDS, offerLabel } from './solutions.js';
-import { RUNG_TO_RESPONSE, THREATS, threatOf, VALUE_TIERS, valueTier } from './rank.js';
+import { RUNG_TO_RESPONSE, THREATS, threatOf, VALUE_TIERS, valueTier, recordedResponse, RESPONSE_LABEL_EXTRA } from './rank.js';
 
 export const THIN = 10;
 const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
@@ -27,13 +27,22 @@ const confidence = (n) => (n >= 30 ? 'good' : n >= THIN ? 'fair' : n > 0 ? 'thin
 // not know what was done, and counting it as one made apologies look like 280 cases.
 export const NO_RESPONSE = 'none';
 export const NO_RESPONSE_LABEL = 'No recorded response';
+// A complimentary clean (a free visit) sits between a reclean and a refund: its own step.
+export const COMP_RUNG = 'comp';
 function topRung(rs, recorded = true) {
   let best = null;
-  for (const r of rs) if (r.rung && (best == null || rungIndex(r.rung) > rungIndex(best))) best = r.rung;
-  return best || (rs.some((r) => r.action === 'damage_reimbursement') ? 'damage' : recorded ? 'L0' : NO_RESPONSE);
+  for (const r of rs) if (r.rung && r.action !== 'complimentary_clean' && (best == null || rungIndex(r.rung) > rungIndex(best))) best = r.rung;
+  if (rs.some((r) => r.action === 'complimentary_clean') && (best == null || rungIndex(best) <= rungIndex('L3'))) return COMP_RUNG;
+  if (best) return best;
+  if (rs.some((r) => r.action === 'damage_reimbursement')) return 'damage';
+  // A free add-on or "something else" is not on the money ladder, and is not an apology either.
+  if (rs.some((r) => r.action === 'free_add_on' || r.action === 'other')) return EXTRA_RUNG;
+  return recorded ? 'L0' : NO_RESPONSE;
 }
-const nameOfRung = (rung) => (rung === NO_RESPONSE ? NO_RESPONSE_LABEL : rungName(rung));
-const labelOfResponse = (k) => (k === NO_RESPONSE ? NO_RESPONSE_LABEL : offerLabel(k));
+export const EXTRA_RUNG = 'extra';
+const EXTRA_LABEL = 'Free add-on or something else';
+const nameOfRung = (rung) => (rung === NO_RESPONSE ? NO_RESPONSE_LABEL : rung === COMP_RUNG ? RESPONSE_LABEL_EXTRA.complimentary_clean : rung === EXTRA_RUNG ? EXTRA_LABEL : rungName(rung));
+const labelOfResponse = (k) => (k === NO_RESPONSE ? NO_RESPONSE_LABEL : RESPONSE_LABEL_EXTRA[k] || offerLabel(k));
 
 const ids = (list) => list.map((c) => c.id);
 const sum = (list) => list.reduce((s, c) => s + c.cost, 0);
@@ -297,7 +306,9 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   // next to clients who threatened nothing. Answers "does giving more keep them when they
   // threaten?" A case's response is the final answer from its conversation, else its ladder step.
   const levelOf = (c) => threatOf(c.tone, S.get(c.id)?.read_by === 'claude' && S.get(c.id).said_will_leave);
-  const responseOf = (c) => (S.get(c.id)?.read_by === 'claude' && S.get(c.id).final_kind ? S.get(c.id).final_kind : c.rung === NO_RESPONSE ? NO_RESPONSE : RUNG_TO_RESPONSE[c.rung] || 'apology');
+  // What we did: the office's own record first (the tracker's Final Resolution Category), then
+  // the final answer read from the conversation, then the biggest thing money shows we gave.
+  const responseOf = (c) => recordedResponse(c.rs) || (S.get(c.id)?.read_by === 'claude' && S.get(c.id).final_kind ? S.get(c.id).final_kind : c.rung === NO_RESPONSE ? NO_RESPONSE : c.rung === COMP_RUNG ? 'complimentary_clean' : c.rung === EXTRA_RUNG ? 'other' : RUNG_TO_RESPONSE[c.rung] || 'apology');
   const threats = THREATS.map((t) => {
     const list = rows.filter((c) => levelOf(c) === t.key);
     const byResp = new Map();
@@ -369,7 +380,10 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   const funnel = buildFunnel(everyRow);
 
   // Ladder: cost and retention per rung (hard-routed cases excluded: they're not on the ladder)
-  const ladder = [{ rung: NO_RESPONSE, name: NO_RESPONSE_LABEL, tier: 'Not known', action: 'none', label: 'Nothing on file: no refund, reclean, credit or reply we could read' }, ...RUNGS].map((r) => ({ ...r, ...outcomeStats(ladderRows.filter((c) => c.rung === r.rung)) }));
+  const ladderSteps = [{ rung: NO_RESPONSE, name: NO_RESPONSE_LABEL, tier: 'Not known', action: 'none', label: 'Nothing on file: no refund, reclean, credit or reply we could read' }, ...RUNGS];
+  ladderSteps.splice(ladderSteps.findIndex((r) => r.rung === 'L3') + 1, 0, { rung: COMP_RUNG, name: RESPONSE_LABEL_EXTRA.complimentary_clean, tier: 'Easy–Med', action: 'complimentary_clean', label: 'A free visit to make up for it' });
+  ladderSteps.splice(2, 0, { rung: EXTRA_RUNG, name: EXTRA_LABEL, tier: 'Easy', action: 'other', label: 'A free add-on, or something not on the ladder' });
+  const ladder = ladderSteps.map((r) => ({ ...r, ...outcomeStats(ladderRows.filter((c) => c.rung === r.rung)) }));
 
   // Reclean vs refund within each category: where the default helped and where it was overkill.
   const recleanVsRefund = taxonomy
@@ -536,6 +550,8 @@ export function buildHeadline(rows, reviews = [], reviewTotals = null) {
     one_time_back_later: pick((c) => one(c) && lost(c) && c.outcome120 === 'rebooked'),
     // Nothing on file about what we did: no refund, reclean, credit, or reply read from a conversation.
     no_response: pick((c) => !c.recorded),
+    // Where "what we did" comes from, for the cases that have one.
+    from_tracker: pick((c) => c.rs.some((r) => r.source === 'tracker')),
     cost: { total: r2(sum(rows)), with_cost: { n: costed.length, ids: ids(costed) }, avg_given: costed.length ? r2(sum(rows) / costed.length) : null, avg_all: rows.length ? r2(sum(rows) / rows.length) : null, refunds: part('refund'), recleans: part('reclean'), credits: part('credit'), damage: part('damage') },
     low_reviews: pick((c) => low.has(c.id)),
     reviews_connected: (Number(reviewTotals?.imported) || 0) > 0,
