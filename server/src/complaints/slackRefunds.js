@@ -5,6 +5,12 @@
 //   "Refunded Omar S… for 50% - $182.01 due to unsatisfactory with the service"
 //   "Refunded G… M… for $197.75 for the repair of the sculpture. Deducted the half amount ($98.88) to Amy."
 //   "full refund of $401.04 for V… T… for her cancelled booking"  (not a complaint)
+// and the #finance-operations-collaboration style (late 2026):
+//   "Kindly process the 50% refund for client: N… A… for the 11/19 booking. Approved by @Derek"
+//   "Kindly process a $120 refund for the client, H… K…, regarding his previous complaint"
+//   "process the refund for N… D… amounting to $77.69 for the basement cleaning"
+//   "process the refund for <launch27 customer link|K… L…>'s canceled appointment"
+// A name written as a link to the client's Launch27 page carries their Launch27 id.
 // Pure: no I/O. Unparseable posts come back with kind 'unparsed' so a person can check them.
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -33,7 +39,7 @@ function clientName(text) {
   const t = text.replace(/(\p{L})['’]s\b/gu, '$1');
   const pats = [
     /\b[Rr]efunded\s+(?:client\s+)?([A-Z][\p{L}'-]+(?:\s+[A-Z][\p{L}'-]+){0,2})/u,
-    /\b(?:for|to)\s+(?:[Cc]lient\s+|the client\s+)?([A-Z][\p{L}'-]+(?:\s+[A-Z][\p{L}'-]+){0,2})(?=\s*(?:,|\.|-|–|\(|for\b|due\b|regarding\b|on\b|service\b|date\b|\||$)|\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d|\s+(?:appointment|booking|clean)\b)/u,
+    /\b(?:for|to)\s+(?:(?:the\s+)?[Cc]lient[:,]?\s+|new client:?\s+)?([A-Z][\p{L}'-]+(?:\s+[A-Z][\p{L}'-]+){0,2})(?=\s*(?:,|\.|-|–|\(|for\b|due\b|regarding\b|on\b|service\b|date\b|amounting\b|\||$)|\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d|\s+\d{1,2}\/\d{1,2}\b|\s+(?:cancel+ed\s+)?(?:appointment|booking|clean)\b)/u,
     /\b[Cc]lient(?:'?s? name is|:)?\s+([A-Z][\p{L}'-]+(?:\s+[A-Z][\p{L}'-]+){0,2})/u,
   ];
   for (const re of pats) {
@@ -46,10 +52,19 @@ function clientName(text) {
 }
 
 function serviceDate(t, postedAt) {
-  const m = t.match(new RegExp(`${MONTH_RE}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(20\\d\\d))?`, 'i'));
-  if (!m) return null;
-  const month = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
-  const day = Number(m[2]);
+  let m = t.match(new RegExp(`${MONTH_RE}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(20\\d\\d))?`, 'i'));
+  let month;
+  let day;
+  if (m) {
+    month = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
+    day = Number(m[2]);
+  } else {
+    // "the 11/19 booking": month/day, as the office writes it.
+    m = t.match(/\b(1[0-2]|0?[1-9])\/(3[01]|[12]\d|0?[1-9])(?:\/(20\d\d))?\b(?=\s*(?:booking|appointment|visit|clean|service|cancel))/i);
+    if (!m) return null;
+    month = Number(m[1]) - 1;
+    day = Number(m[2]);
+  }
   const posted = new Date(postedAt);
   let year = m[3] ? Number(m[3]) : posted.getUTCFullYear();
   // No year written: the nearest such date. Refunds are sometimes applied to an upcoming
@@ -73,7 +88,11 @@ export function reasonKind(t) {
  */
 export function parseRefundPost(msg) {
   const t = cleanSlackText(msg.text);
-  if (!/\b(refund|reimburse|e-?transfer)/i.test(t)) return null;
+  // Only refunds and reimbursements: an e-transfer to confirm, an invoice or a hold to release
+  // is the finance channel's other business.
+  if (!/\b(refund|reimburse)/i.test(t)) return null;
+  // The client's Launch27 id, when their name is a link to their Launch27 page.
+  const l27 = String(msg.text || '').match(/launch27\.com\/admin\/customers\/(\d+)/);
   if (/has (joined|left) the channel/i.test(t)) return null;
   const postedAt = new Date(Number(msg.ts) * 1000).toISOString();
   // A question about an earlier refund ("could you confirm if the refund … was due to …")
@@ -110,6 +129,7 @@ export function parseRefundPost(msg) {
   const parsed = {
     kind,
     client_name: clientName(t),
+    l27_customer_id: l27 ? Number(l27[1]) : null,
     pct,
     amount,
     service_date: serviceDate(t, postedAt),
@@ -122,6 +142,11 @@ export function parseRefundPost(msg) {
     other_profile: /\b(partner|spouse|husband|wife|roommate|under [\p{L}' ]{2,40}(?:'|’)s profile)\b/iu.test(t),
     posted_at: postedAt,
   };
-  if (!parsed.client_name || (parsed.amount == null && parsed.pct == null)) parsed.kind = isQuestion ? 'question' : 'unparsed';
+  // A refund for a cancelled booking is a cancellation even when no amount is written; anything
+  // else needs a client (a name or a Launch27 link) and an amount or a percentage.
+  const who = parsed.client_name || parsed.l27_customer_id;
+  if (isQuestion) parsed.kind = 'question';
+  else if (kind === 'cancellation') parsed.kind = 'cancellation';
+  else if (!who || (parsed.amount == null && parsed.pct == null)) parsed.kind = 'unparsed';
   return parsed;
 }

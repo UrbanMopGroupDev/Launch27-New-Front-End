@@ -1065,7 +1065,7 @@ describe('complaints: ranked responses for a new complaint', () => {
       outcomes: [{ case_id: 1, day: 60, outcome: 'saved' }, { case_id: 2, day: 60, outcome: 'partial_save' }, { case_id: 3, day: 120, outcome: 'not_rebooked' }],
       solutions: [{ case_id: 1, read_by: 'claude', final_kind: 'same_cleaner', client_end: 'satisfied', offers: [{ kind: 'credit', client_response: 'declined' }] }],
     });
-    assert.deepEqual(rows.map((r) => r.response), ['same_cleaner', 'partial_refund', 'apology', 'apology']);
+    assert.deepEqual(rows.map((r) => r.response), ['same_cleaner', 'partial_refund', null, null], 'nothing on file is no response, not an apology');
     assert.deepEqual(rows.map((r) => r.kept), [1, 0, 0, null], 'an old partial save counts as lost: no half credit');
     assert.equal(rows[1].cost, 50);
     assert.equal(rows[0].happy, true);
@@ -1273,7 +1273,7 @@ describe('complaints: Google reviews', () => {
     const r = pb.reviews;
     assert.deepEqual([r.imported, r.imported_negative], [40, 3]);
     assert.deepEqual([r.low_ids, r.high_ids, r.threatened_posted_ids, r.threatened_not_posted_ids, r.low_without_threat_ids], [[1, 3], [4], [1], [2], [3]]);
-    assert.deepEqual(r.low_by_response.map((x) => [x.response, x.n]).sort(), [['apology', 1], ['reclean', 1]]);
+    assert.deepEqual(r.low_by_response.map((x) => [x.response, x.n]).sort(), [['none', 1], ['reclean', 1]]);
     assert.ok(pb.gaps.some((g) => /40 Google reviews imported/.test(g)));
   });
 
@@ -1566,9 +1566,14 @@ describe('complaints: data-quality funnel and cost per response', () => {
     assert.equal(reclean.n, 2);
     assert.equal(reclean.avg_cost, 50); // $100 over its own 2 cases, not over all 8
     assert.deepEqual(reclean.ids, [1, 2]);
-    const apology = pb.by_response.find((r) => r.key === 'apology');
-    assert.equal(apology.n, 6);
-    assert.equal(apology.total_cost, 10);
+    // Nothing on file about what we did is its own row, never an apology.
+    assert.equal(pb.by_response.find((r) => r.key === 'apology'), undefined);
+    const none = pb.by_response.find((r) => r.key === 'none');
+    assert.deepEqual([none.n, none.label, none.total_cost], [6, 'No recorded response', 10]);
+    assert.equal(pb.headline.no_response.n, 6);
+    assert.equal(pb.ladder[0].name, 'No recorded response');
+    assert.equal(pb.ladder[0].n, 6);
+    assert.equal(pb.ladder.find((r) => r.rung === 'L0').n, 0);
   });
 
   test('each response is split by threat and by severity', () => {
@@ -1643,5 +1648,69 @@ describe('complaints: the client behind a message a system sent', () => {
     assert.equal(rows.b1.client_match, 'message');
     assert.equal(rows.x1.l27_customer_id, null); // nothing inside names a client: stays unmatched
     await db.close();
+  });
+});
+
+describe('complaints: root causes for older cases, from conversations we already hold', () => {
+  test('set from the client\'s words, redacted; no conversation = marked, not retried', async () => {
+    const db = await openDb();
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' });
+    const fetchImpl = createMockLaunch27({ password: 'demo' });
+    const schedule = createSchedule({ db, config, fetchImpl, log: quiet });
+    const reports = createReports({ db, config, fetchImpl, schedule, log: quiet });
+    const sent = [];
+    const classifier = async (text) => {
+      sent.push(text);
+      return /usual cleaner/.test(text)
+        ? { is_complaint: true, category: 'quality_missed', tone: 'mild', severity: 2, areas: [], hard_route: null, cause: 'regular_left', contributing: [], cause_evidence: 'our usual cleaner is gone', summary: 'x', confidence: 0.8 }
+        : { is_complaint: true, category: 'quality_missed', tone: 'mild', severity: 2, areas: [], hard_route: null, cause: 'other', contributing: [], cause_evidence: '', summary: 'x', confidence: 0.5 };
+    };
+    const complaints = createComplaints({ db, config, reports, fetchImpl, classifier, log: quiet });
+    const add = async (n, email) => Number((await db.query(
+      `INSERT INTO complaint_cases (brand, source, source_id, opened_at, status, category, customer_name, customer_email, classified_by) VALUES ('residential', 'kustomer', $1, now() - interval '200 days', 'resolved', 'quality_missed', 'Odalys Brennock', $2, 'claude') RETURNING id`,
+      [`old-${n}`, email],
+    )).rows[0].id);
+    const says = async (email, body) => {
+      const contact = (await db.query("INSERT INTO contacts (name) VALUES ('Odalys Brennock') RETURNING id")).rows[0].id;
+      await db.query("INSERT INTO contact_identities (contact_id, kind, value) VALUES ($1, 'email', $2)", [contact, email]);
+      const conv = (await db.query("INSERT INTO conversations (contact_id, channel, source, source_id) VALUES ($1, 'email', 'kustomer', $2) RETURNING id", [contact, `k-${email}`])).rows[0].id;
+      await db.query("INSERT INTO messages (conversation_id, kind, direction, body, created_at) VALUES ($1, 'message', 'in', $2, now() - interval '199 days')", [conv, body]);
+    };
+    const a = await add(1, 'a@example.net');
+    const b = await add(2, 'b@example.net');
+    const c = await add(3, 'c@example.net');
+    await says('a@example.net', 'Odalys Brennock here. Since our usual cleaner is gone the bathrooms get missed.');
+    await says('b@example.net', 'The bathrooms were missed again.');
+    const r = await complaints.backfillCauses();
+    assert.deepEqual(r, { read: 2, set: 1, no_text: 1 });
+    const rows = Object.fromEntries((await db.query('SELECT id, cause, cause_by FROM complaint_cases')).rows.map((x) => [Number(x.id), [x.cause, x.cause_by]]));
+    assert.deepEqual(rows[a], ['regular_left', 'claude']);
+    assert.deepEqual(rows[b], ['other', 'claude'], 'read, but the client never says why');
+    assert.deepEqual(rows[c], [null, 'no_text'], 'nothing to read: left for a person');
+    assert.ok(sent.every((t) => !/Odalys|Brennock/.test(t)), 'names never reach Claude');
+    assert.deepEqual(await complaints.backfillCauses(), { read: 0, set: 0, no_text: 0 }, 'nothing is tried twice');
+    await db.close();
+  });
+});
+
+describe('complaints: refund posts in the finance operations channel (late 2026 style)', () => {
+  const ts = String(Date.parse('2026-11-27T21:00:00Z') / 1000);
+  const p = (text) => parseRefundPost({ text, ts, user_name: 'Agent A' });
+  test('the newer wording: client after a colon or a comma, month/day dates, "amounting to"', () => {
+    const a = p('Hi <@U1|V>, Kindly process the 50% refund for client: Odalys Brennock for the 11/19 booking. This is approved by <@U2|Derek Chiu>, thank you!');
+    assert.deepEqual([a.kind, a.client_name, a.pct, a.service_date, a.approved_by], ['unknown', 'Odalys Brennock', 50, '2026-11-19', 'Derek Chiu']);
+    const b = p('Kindly process a *$120 refund* for the client, *Ferris Abendroth*, regarding his previous complaint. This refund has been approved by GM <@U3|Jose>.');
+    assert.deepEqual([b.kind, b.client_name, b.amount, b.approved_by], ['complaint', 'Ferris Abendroth', 120, 'Jose (GM)']);
+    const c = p('Please process the refund for *Ottoline Varga* amounting to $77.69 for the basement cleaning that was added this morning.');
+    assert.deepEqual([c.client_name, c.amount], ['Ottoline Varga', 77.69]);
+  });
+  test('a name linked to the Launch27 client page carries their id; a cancelled booking is a cancellation without an amount', () => {
+    const a = p('Please process the refund for <https://urbanmop.launch27.com/admin/customers/54431/edit|Odalys Brennock>’s canceled appointment. Her location is outside our service area.');
+    assert.deepEqual([a.kind, a.client_name, a.l27_customer_id, a.amount], ['cancellation', 'Odalys Brennock', 54431, null]);
+  });
+  test('the channel\'s other business is not a refund post', () => {
+    assert.equal(p('Kindly confirm and validate the e-transfer for client *Odalys Brennock*. He paid via e-transfer for a 1-hour extension.'), null);
+    assert.equal(p('Kindly release the hold for Odalys Brennock\'s appointment, rescheduled to November 10.'), null);
+    assert.equal(p('Odalys Brennock is requesting an invoice for his one-time booking on October 10.'), null);
   });
 });

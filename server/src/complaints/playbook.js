@@ -22,11 +22,18 @@ const median = (xs) => {
 };
 const confidence = (n) => (n >= 30 ? 'good' : n >= THIN ? 'fair' : n > 0 ? 'thin' : 'none');
 
-function topRung(rs) {
+// The biggest thing we gave. A case with nothing on file (no refund, reclean, credit or reply
+// read from a conversation) is 'none': "No recorded response". It is not an apology: we do
+// not know what was done, and counting it as one made apologies look like 280 cases.
+export const NO_RESPONSE = 'none';
+export const NO_RESPONSE_LABEL = 'No recorded response';
+function topRung(rs, recorded = true) {
   let best = null;
   for (const r of rs) if (r.rung && (best == null || rungIndex(r.rung) > rungIndex(best))) best = r.rung;
-  return best || (rs.some((r) => r.action === 'damage_reimbursement') ? 'damage' : 'L0');
+  return best || (rs.some((r) => r.action === 'damage_reimbursement') ? 'damage' : recorded ? 'L0' : NO_RESPONSE);
 }
+const nameOfRung = (rung) => (rung === NO_RESPONSE ? NO_RESPONSE_LABEL : rungName(rung));
+const labelOfResponse = (k) => (k === NO_RESPONSE ? NO_RESPONSE_LABEL : offerLabel(k));
 
 const ids = (list) => list.map((c) => c.id);
 const sum = (list) => list.reduce((s, c) => s + c.cost, 0);
@@ -129,6 +136,7 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   const R = byCase(resolutions);
   const K = byCase(costs);
   const O = byCase(outcomes);
+  const minedFinal = new Set(solutions.filter((x) => x.read_by === 'claude' && x.final_kind).map((x) => Number(x.case_id)));
   const everyRow = cases.map((c) => {
     const id = Number(c.id ?? c.case_id);
     const k = K.get(id) || [];
@@ -142,7 +150,8 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     return {
       ...c,
       id,
-      rung: topRung(R.get(id) || []),
+      rung: topRung(R.get(id) || [], minedFinal.has(id)),
+      recorded: (R.get(id) || []).length > 0 || minedFinal.has(id),
       rs: R.get(id) || [],
       cost: k.reduce((s, x) => s + Number(x.amount), 0),
       costBy: Object.fromEntries(['refund', 'credit', 'reclean', 'damage'].map((t) => [t, k.filter((x) => x.kind.startsWith(t)).reduce((s, x) => s + Number(x.amount), 0)])),
@@ -175,8 +184,9 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   const segment = (list) => {
     const rungCounts = {};
     for (const c of list) rungCounts[c.rung] = (rungCounts[c.rung] || 0) + 1;
-    const typical = Object.entries(rungCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
-    const byRung = Object.entries(rungCounts).map(([rung, n]) => ({ rung, name: rungName(rung), ...outcomeStats(list.filter((c) => c.rung === rung)), n }));
+    // "We usually" is the most common thing we are known to have done, never "no recorded response".
+    const typical = Object.entries(rungCounts).filter(([r]) => r !== NO_RESPONSE).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+    const byRung = Object.entries(rungCounts).map(([rung, n]) => ({ rung, name: nameOfRung(rung), ...outcomeStats(list.filter((c) => c.rung === rung)), n }));
     return {
       n: list.length,
       share: share(list.length, rows.length),
@@ -184,7 +194,8 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       hard_routed: list.filter((c) => c.hard_route).length,
       hard_routed_ids: ids(list.filter((c) => c.hard_route)),
       typical_rung: typical,
-      typical_name: typical ? rungName(typical) : null,
+      typical_name: typical ? nameOfRung(typical) : null,
+      no_response_n: rungCounts[NO_RESPONSE] || 0,
       ...outcomeStats(list),
       by_rung: byRung.sort((a, b) => rungIndex(a.rung) - rungIndex(b.rung)),
       cheapest_that_works: cheapestThatWorks(byRung, typical),
@@ -286,7 +297,7 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   // next to clients who threatened nothing. Answers "does giving more keep them when they
   // threaten?" A case's response is the final answer from its conversation, else its ladder step.
   const levelOf = (c) => threatOf(c.tone, S.get(c.id)?.read_by === 'claude' && S.get(c.id).said_will_leave);
-  const responseOf = (c) => (S.get(c.id)?.read_by === 'claude' && S.get(c.id).final_kind ? S.get(c.id).final_kind : RUNG_TO_RESPONSE[c.rung] || 'apology');
+  const responseOf = (c) => (S.get(c.id)?.read_by === 'claude' && S.get(c.id).final_kind ? S.get(c.id).final_kind : c.rung === NO_RESPONSE ? NO_RESPONSE : RUNG_TO_RESPONSE[c.rung] || 'apology');
   const threats = THREATS.map((t) => {
     const list = rows.filter((c) => levelOf(c) === t.key);
     const byResp = new Map();
@@ -296,7 +307,7 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       label: t.label,
       share: share(list.length, rows.length),
       ...outcomeStats(list),
-      by_response: [...byResp].map(([k, l]) => ({ response: k, label: offerLabel(k), ...outcomeStats(l) })).sort((a, b) => b.n - a.n),
+      by_response: [...byResp].map(([k, l]) => ({ response: k, label: labelOfResponse(k), ...outcomeStats(l) })).sort((a, b) => b.n - a.n),
     };
   });
 
@@ -321,7 +332,7 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
     threatened_posted_ids: ids(threatenedReview.filter((c) => starsOf.get(c.id) <= 2)),
     threatened_not_posted_ids: ids(threatenedReview.filter((c) => !(starsOf.get(c.id) <= 2))),
     low_without_threat_ids: ids(low.filter((c) => levelOf(c) !== 'review')),
-    low_by_response: [...lowByResp].map(([k, l]) => ({ response: k, label: offerLabel(k), n: l.length, ids: l })).sort((a, b) => b.n - a.n),
+    low_by_response: [...lowByResp].map(([k, l]) => ({ response: k, label: labelOfResponse(k), n: l.length, ids: l })).sort((a, b) => b.n - a.n),
   };
 
   // Client value: the same split by what the client's plan is worth in a year (one-time clients
@@ -338,7 +349,7 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
       share: share(list.length, rows.length),
       avg_spend: spend.length ? r2(spend.reduce((a, b) => a + b, 0) / spend.length) : null,
       ...outcomeStats(list),
-      by_response: [...byResp].map(([k, l]) => ({ response: k, label: offerLabel(k), ...outcomeStats(l) })).sort((a, b) => b.n - a.n),
+      by_response: [...byResp].map(([k, l]) => ({ response: k, label: labelOfResponse(k), ...outcomeStats(l) })).sort((a, b) => b.n - a.n),
     };
   });
   const noValue = rows.filter((c) => tierOf(c) == null);
@@ -352,13 +363,13 @@ export function buildPlaybook({ cases, resolutions, costs, outcomes, solutions =
   for (const c of rows) respGroups.set(responseOf(c), [...(respGroups.get(responseOf(c)) || []), c]);
   const sevOf = (c) => Math.min(4, Math.max(1, Number(c.severity) || 1));
   const byResponse = [...respGroups]
-    .map(([k, l]) => ({ key: k, label: offerLabel(k), share: share(l.length, rows.length), ...outcomeStats(l), by_threat: splitBy(l, levelOf, THREATS), by_severity: splitBy(l, sevOf, SEVERITIES) }))
+    .map(([k, l]) => ({ key: k, label: labelOfResponse(k), share: share(l.length, rows.length), ...outcomeStats(l), by_threat: splitBy(l, levelOf, THREATS), by_severity: splitBy(l, sevOf, SEVERITIES) }))
     .sort((a, b) => b.n - a.n);
 
   const funnel = buildFunnel(everyRow);
 
   // Ladder: cost and retention per rung (hard-routed cases excluded: they're not on the ladder)
-  const ladder = RUNGS.map((r) => ({ ...r, ...outcomeStats(ladderRows.filter((c) => c.rung === r.rung)) }));
+  const ladder = [{ rung: NO_RESPONSE, name: NO_RESPONSE_LABEL, tier: 'Not known', action: 'none', label: 'Nothing on file: no refund, reclean, credit or reply we could read' }, ...RUNGS].map((r) => ({ ...r, ...outcomeStats(ladderRows.filter((c) => c.rung === r.rung)) }));
 
   // Reclean vs refund within each category: where the default helped and where it was overkill.
   const recleanVsRefund = taxonomy
@@ -523,6 +534,8 @@ export function buildHeadline(rows, reviews = [], reviewTotals = null) {
     one_time_waiting: pick((c) => one(c) && !kept(c) && !lost(c)),
     // Did not book again within 90 days, but did by day 120.
     one_time_back_later: pick((c) => one(c) && lost(c) && c.outcome120 === 'rebooked'),
+    // Nothing on file about what we did: no refund, reclean, credit, or reply read from a conversation.
+    no_response: pick((c) => !c.recorded),
     cost: { total: r2(sum(rows)), with_cost: { n: costed.length, ids: ids(costed) }, avg_given: costed.length ? r2(sum(rows) / costed.length) : null, avg_all: rows.length ? r2(sum(rows) / rows.length) : null, refunds: part('refund'), recleans: part('reclean'), credits: part('credit'), damage: part('damage') },
     low_reviews: pick((c) => low.has(c.id)),
     reviews_connected: (Number(reviewTotals?.imported) || 0) > 0,
@@ -599,11 +612,11 @@ export const CHEAPEST_MIN_CASES = 5;
 function cheapestThatWorks(byRung, typical) {
   // Never name a response on fewer than CHEAPEST_MIN_CASES cases with a known outcome of its own
   // (Derek, Nov 28 2026): say there isn't enough data and point to the standard ladder instead.
-  const pool = byRung.filter((b) => b.decided >= CHEAPEST_MIN_CASES && b.saved != null);
+  const pool = byRung.filter((b) => b.rung !== NO_RESPONSE && b.decided >= CHEAPEST_MIN_CASES && b.saved != null);
   const solid = pool;
   if (!pool.length) {
     const b = byRung.find((x) => x.rung === typical);
-    const most = byRung.reduce((m, x) => Math.max(m, x.decided || 0), 0);
+    const most = byRung.filter((x) => x.rung !== NO_RESPONSE).reduce((m, x) => Math.max(m, x.decided || 0), 0);
     return { rung: null, name: null, saved: null, saved_n: 0, avg_cost: null, n: 0, cases: b?.n || 0, ids: [], basis: 'not_enough', grade: 'Low', reason: `Not enough data: use the standard ladder (no response has ${CHEAPEST_MIN_CASES} cases with a known outcome here; the most is ${most})`, usual: b?.name || null };
   }
   const best = pool.reduce((m, b) => Math.max(m, b.saved), 0);

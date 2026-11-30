@@ -646,6 +646,11 @@ function Headline({ p, open }: { p: Playbook; open: Open }) {
           <span className="small"><N x={h.recurring} title="Complaints from recurring clients" /> recurring · <N x={h.one_time} title="Complaints from one-time clients" /> one-time{h.unknown.n ? <> · <N x={h.unknown} title="Client not identified in Launch27" /> client not identified</> : null}</span>
         </div>
         <div className="cmp-arm">
+          <span className="small muted">No recorded response</span>
+          <span className="cmp-arm-value"><N x={h.no_response} title="No recorded response: nothing on file about what we did" /></span>
+          <span className="small muted">{share(h.no_response.n, h.total.n)} of complaints have nothing on file about what we did: no refund, reclean, credit, or reply we could read. Open the list to check them.</span>
+        </div>
+        <div className="cmp-arm">
           <span className="small muted">Recurring clients kept</span>
           <span className="cmp-arm-value">{share(h.recurring_kept.n, recKnown)}</span>
           <span className="small"><N x={h.recurring_kept} title="Recurring clients we kept" /> kept · <N x={h.recurring_lost} title="Recurring clients we lost" /> lost{h.recurring_waiting.n ? <> · <N x={h.recurring_waiting} title="Recurring clients: too early to tell" /> too early to tell</> : null}</span>
@@ -659,7 +664,7 @@ function Headline({ p, open }: { p: Playbook; open: Open }) {
           <span className="small muted">What it cost us</span>
           <span className="cmp-arm-value">{money(h.cost.total)}</span>
           <span className="small">{h.cost.with_cost.n ? <><b>{money(h.cost.avg_given)}</b> on average across the <N x={h.cost.with_cost} title="Cases where we gave a refund, reclean or credit" /> cases where we gave something</> : 'No refund, reclean or credit on file'}</span>
-          <span className="small muted">Refunds {money(h.cost.refunds)} · recleans {money(h.cost.recleans)} · credits {money(h.cost.credits)}{h.cost.damage ? ` · damage ${money(h.cost.damage)}` : ''}</span>
+          <span className="small muted">Refunds {money(h.cost.refunds)} · recleans and free cleans {money(h.cost.recleans)} · credits {money(h.cost.credits)}{h.cost.damage ? ` · damage ${money(h.cost.damage)}` : ''}</span>
         </div>
         <div className="cmp-arm">
           <span className="small muted">Became a 1–2★ Google review</span>
