@@ -1764,6 +1764,17 @@ describe('complaints: what the office recorded on the tracker is what we did', (
     assert.deepEqual(by.partial_refund, [b], 'two things recorded: counted at the bigger one');
     assert.deepEqual(by.none.sort(), [c, d].sort(), 'no record on the tracker near the complaint: still no recorded response');
     assert.deepEqual([pb.headline.from_tracker.n, pb.headline.no_response.n], [2, 2]);
+    // The page's own check that the two agree: what the tracker has in these dates, and what is tied.
+    assert.deepEqual([pb.tracker_check.records, pb.tracker_check.linked], [3, 2], 'the record from 200 days ago is outside these dates');
+    const unknown = pb.tracker_check.by_category.find((x) => x.category === 'A category nobody mapped');
+    assert.deepEqual([unknown.tracker_n, unknown.linked_n, unknown.not_linked_ids.length], [1, 0, 1]);
+    // The manager's at-risk amount is shown beside the cost, never inside it.
+    await db.query("UPDATE complaint_records SET at_risk_mia_amount = 180 WHERE source_id = 'k-100'");
+    await complaints.linkTrackerResolutions({ byName: new Map() });
+    const pb2 = await complaints.playbook({ from, to: new Date().toISOString().slice(0, 10) });
+    const rc = pb2.by_response.find((x) => x.key === 'reclean');
+    assert.deepEqual([rc.at_risk_n, rc.avg_at_risk, rc.total_cost], [1, 180, 0]);
+    assert.deepEqual([pb2.headline.at_risk.n, pb2.headline.at_risk.total, pb2.headline.cost.total], [1, 180, 0]);
     await db.close();
   });
 });
