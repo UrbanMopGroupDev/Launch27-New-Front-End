@@ -5,7 +5,7 @@
 // (src/complaints, complaint_cases) is separate and is not read or changed here.
 import { createKustomerClient, discover } from '../complaints/sources/kustomer.js';
 import { audit } from '../inbox/service.js';
-import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, missingToClose } from './fields.js';
+import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, MANAGER_REVIEW_FROM, VIEW_COLUMNS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, missingToClose } from './fields.js';
 import { categoryLabel, causeLabel, causeRules, classifyRules, HARD_ROUTES } from '../complaints/taxonomy.js';
 import { createDecisions } from './decisions.js';
 
@@ -43,6 +43,10 @@ const SORTS = {
   complaint_notes: 'lower(r.complaint_notes)',
   input_into_um_portal: 'r.input_into_um_portal',
   tier_level: 'r.tier_level',
+  closed_date: 'r.closed_date',
+  case_closed_by: 'lower(r.case_closed_by)',
+  final_resolution_category: 'r.final_resolution_category',
+  manager_impact_assessment: 'r.manager_impact_assessment',
   rating_days_left: 'rating_days_left',
 };
 
@@ -112,6 +116,8 @@ export function cleanerIndex(teams) {
 
 export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null }) {
   const ratingDays = Number(config.ratingLinkDays) > 0 ? Number(config.ratingLinkDays) : 5;
+  // Production keeps a read-only copy of Kustomer's complaints, refreshed this often (0 = off).
+  const syncMinutes = Number.isFinite(Number(config.trackerSyncMinutes)) ? Number(config.trackerSyncMinutes) : 15;
   const today = () => torontoDay(now());
   // Days until the booking's Launch27 rating link stops working (service date + the window).
   const daysLeftSql = (pToday) => `(r.original_service_date + ${ratingDays} - $${pToday}::date)`;
@@ -126,7 +132,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       fields: FIELDS.map(({ k: _k, ...f }) => f),
       panels: PANELS,
       statuses: STATUSES,
-      views: VIEWS.map((v) => ({ slug: v.slug, name: v.name, kind: v.kind || 'complaints' })),
+      views: VIEWS.map((v) => ({ slug: v.slug, name: v.name, kind: v.kind || 'complaints', columns: VIEW_COLUMNS[v.slug] || [] })),
+      sync_minutes: syncMinutes,
       columns: LIST_COLUMNS,
       rating_days: ratingDays,
       users,
@@ -521,23 +528,29 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   }
 
   // ---------- Kustomer load (read-only) ----------
-  // Complaints created in the last `days` days, plus every complaint whose status isn't Closed
-  // yet, so nothing still being worked is left behind. A complaint someone has since changed
-  // here is never overwritten by a later load.
-  async function runLoad({ days, teams = null }) {
+  // Every complaint (or, with `days`, those created in the last `days` days plus every one not
+  // Closed yet). A complaint Kustomer hasn't changed since the last load is skipped (same
+  // updatedAt and comment count), so the 15-minute sync only writes what changed. A complaint
+  // someone has since changed here is never overwritten by a later load.
+  async function runLoad({ days = null, teams = null }) {
     const client = createKustomerClient({ apiKey: config.kustomerApiKey, fetchImpl });
     const found = await discover(client, { klass: config.kustomerComplaintKlass });
     if (!found.complaint_klass || !found.listing) throw new Error(`Kustomer: couldn't list the complaint records. ${(found.attempts || []).map((a) => `${a.label}: ${a.error || 'ok'}`).join(' | ')}`);
-    const since = new Date(now() - days * 86_400_000).toISOString();
-    const stats = { seen: 0, loaded: 0, kept_as_edited: 0, comments: 0, linked_conversation: 0, linked_contact: 0 };
+    const since = days ? new Date(now() - days * 86_400_000).toISOString() : null;
+    const stats = { seen: 0, loaded: 0, unchanged: 0, kept_as_edited: 0, comments: 0, linked_conversation: 0, linked_contact: 0 };
     for await (const { data } of client.pages(found.listing.path, { ...found.listing.query, pageSize: 100 }, 300)) {
       for (const ko of data) {
         stats.seen++;
         const a = ko.attributes || {};
         // Older than the window: only what is still being worked (a status, and not Closed).
         const status = String(a.custom?.statusStr || '').toLowerCase();
-        if ((!status || status === 'closed') && !(a.createdAt && a.createdAt >= since)) continue;
+        if (since && (!status || status === 'closed') && !(a.createdAt && a.createdAt >= since)) continue;
         const rec = fromKustomer(ko);
+        const prev = await one(db, "SELECT edited_at, source_meta->>'updated_at' AS k_updated, (source_meta->>'comment_count')::int AS k_comments FROM complaint_records WHERE source = 'kustomer' AND source_id = $1", [rec.source_id]);
+        if (prev && rec.source_meta.updated_at && prev.k_updated === rec.source_meta.updated_at && Number(prev.k_comments || 0) === Number(rec.source_meta.comment_count || 0)) {
+          stats[prev.edited_at ? 'kept_as_edited' : 'unchanged']++;
+          continue;
+        }
         const conv = rec.source_meta.conversation ? await one(db, "SELECT id, contact_id FROM conversations WHERE source = 'kustomer' AND source_id = $1", [rec.source_meta.conversation]) : null;
         const mapped = rec.source_meta.customer ? await one(db, 'SELECT contact_id FROM kustomer_contacts WHERE kustomer_customer_id = $1 ORDER BY contact_id LIMIT 1', [rec.source_meta.customer]) : null;
         const contactId = mapped?.contact_id || conv?.contact_id || null;
@@ -583,15 +596,15 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return stats;
   }
 
-  function startLoad(user, { days = 30, teams = null } = {}) {
+  function startLoad(user, { days = null, teams = null, auto = false } = {}) {
     if (!config.kustomerApiKey) throw fail(409, 'Kustomer is only connected in production (KUSTOMER_API_KEY)');
     if (load.running) throw fail(409, 'A load from Kustomer is already running');
-    const d = Math.min(365, Math.max(1, Number(days) || 30));
-    load = { running: true, started_at: new Date(now()).toISOString(), finished_at: null, result: null, error: null, days: d };
+    const d = days ? Math.min(3650, Math.max(1, Number(days) || 30)) : null;
+    load = { running: true, started_at: new Date(now()).toISOString(), finished_at: null, result: null, error: null, days: d, auto };
     load.promise = runLoad({ days: d, teams })
       .then(async (result) => {
         load = { ...load, running: false, finished_at: new Date(now()).toISOString(), result };
-        log.info('complaint tracker: loaded from Kustomer', result);
+        if (!auto || result.loaded || result.comments) log.info('complaint tracker: loaded from Kustomer', { auto, ...result });
         await audit(db, user?.id || null, 'complaint.kustomer_load', 'complaint_record', 'kustomer', { days: d, ...result }).catch(() => {});
       })
       .catch((err) => {
@@ -602,7 +615,16 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   }
   function loadStatus() {
     const { promise: _p, ...rest } = load;
-    return { ...rest, connected: !!config.kustomerApiKey };
+    return { ...rest, connected: !!config.kustomerApiKey, sync_minutes: config.kustomerApiKey ? syncMinutes : 0 };
+  }
+  // The background worker calls this every minute; a sync starts when the last one (or the last
+  // failure) is `syncMinutes` old. `teams` reads Launch27's cleaners with the sync login.
+  function maybeSync({ teams = null } = {}) {
+    if (!config.kustomerApiKey || !(syncMinutes > 0) || load.running) return false;
+    const last = Date.parse(load.finished_at || load.started_at || '') || 0;
+    if (last && now() - last < syncMinutes * 60_000) return false;
+    startLoad(null, { teams, auto: true });
+    return true;
   }
   const loadDone = () => load.promise || Promise.resolve();
 
@@ -620,6 +642,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       { title: 'Late arrival : Sample Cleaner Three', status: 'Reclean scheduled', original_service_date: day(-6), cleaner_name: 'Sample Cleaner Three', complaint_type: 'Punctuality', tier_level: 'Tier 1', complaint_notes: 'Cleaner arrived 50 minutes late and left early.', proposed_solution: 'Reclean booked.', reclean_scheduling_required: 'Done', input_into_um_portal: 'Yes', ltv_of_client: 940 },
       { title: 'Refund request : sample client', status: 'For refund', original_service_date: day(-12), cleaner_name: 'Sample Cleaner Two', complaint_type: 'Quality of Cleaning', tier_level: 'Tier 2', complaint_notes: 'Client asks for money back.', proposed_solution: 'Partial refund of $60.', final_resolution_category: 'Partial Refund', input_into_um_portal: 'Yes', ltv_of_client: 148 },
       { title: 'Closed sample, waiting on the impact assessment', status: 'Closed', state: 'done', original_service_date: day(-15), cleaner_name: 'Sample Cleaner Three', complaint_type: 'Quality of Cleaning', tier_level: 'Tier 1', final_resolution_category: 'Reclean', final_resolution_details: 'Reclean done, client happy.', input_into_um_portal: 'Yes', closed_date: day(-11), ltv_of_client: 2300 },
+      { title: 'Closed this week, waiting for a manager', status: 'Closed', state: 'done', original_service_date: day(-3), cleaner_name: 'Sample Cleaner Two', complaint_type: 'Quality of Cleaning', tier_level: 'Tier 1', final_resolution_category: 'Partial Refund', manager_impact_assessment: '35', mia_categories: 'Expenses related to recleans or poor-quality cleanings', input_into_um_portal: 'Yes', case_closed_by: 'Sample Agent', closed_date: day(-1) > MANAGER_REVIEW_FROM ? day(-1) : MANAGER_REVIEW_FROM, ltv_of_client: 1210 },
       { title: 'Closed sample, fully assessed', status: 'Closed', state: 'done', original_service_date: day(-20), cleaner_name: 'Sample Cleaner One', complaint_type: 'Quality of Cleaning', complaint_category: 'Cleaner', complaint_sub_category: 'Quality', tier_level: 'Tier 1', final_resolution_category: 'Reclean', manager_approval: 'Sample Manager', manager_impact_assessment: '44', mia_categories: 'Expenses related to recleans or poor-quality cleanings', input_into_um_portal: 'Yes', closed_date: day(-17), ltv_of_client: 584 },
       { title: 'Resolved, checking what went wrong', status: 'Complaint Resolved | For Internal Investigation', original_service_date: day(-5), cleaner_name: 'Sample Cleaner Two', complaint_type: "Not following Client's Instruction", tier_level: 'Tier 3', complaint_notes: 'Client asked for no bleach; bleach was used.', final_resolution_category: 'Complimentary Clean', input_into_um_portal: 'Yes', ltv_of_client: 3310 },
     ];
@@ -637,5 +660,5 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   // Decision logging and the credits ledger (decisions.js).
   const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
 
-  return { decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, startLoad, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  return { decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }

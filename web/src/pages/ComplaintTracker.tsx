@@ -53,25 +53,29 @@ export function ComplaintTrackerPage() {
   );
 }
 
-// Admins bring recent complaints over from Kustomer (production only). Safe to run again:
-// a complaint already changed here is left alone.
+// Production keeps a copy of Kustomer's complaints, synced on a timer; admins can sync now.
+// A complaint already changed here is left alone.
 function KustomerLoad({ meta }: { meta: TrackerMeta }) {
   const me = useInboxMe();
   const queryClient = useQueryClient();
-  const status = useQuery({ queryKey: ['tracker', 'load'], queryFn: tracker.loadStatus, refetchInterval: (q) => (q.state.data?.running ? 3000 : false), enabled: meta.kustomer === 'connected' && me.data?.role === 'admin' });
+  const status = useQuery({ queryKey: ['tracker', 'load'], queryFn: tracker.loadStatus, refetchInterval: (q) => (q.state.data?.running ? 3000 : 60_000), enabled: meta.kustomer === 'connected' });
+  const admin = me.data?.role === 'admin';
   const start = useMutation({ mutationFn: tracker.startLoad, onSettled: () => queryClient.invalidateQueries({ queryKey: ['tracker', 'load'] }) });
   const s = status.data;
   useEffect(() => {
     if (s?.finished_at) queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (q) => q.queryKey[1] !== 'load' && q.queryKey[1] !== 'meta' });
   }, [s?.finished_at, queryClient]);
-  if (meta.kustomer !== 'connected' || me.data?.role !== 'admin') return null;
+  if (meta.kustomer !== 'connected') return null;
   return (
     <div className="ct-load small">
-      <button className="secondary small-btn" disabled={s?.running || start.isPending} onClick={() => start.mutate()}>{s?.running ? 'Loading from Kustomer…' : 'Load from Kustomer'}</button>
-      <div className="muted">Last 30 days, plus every complaint still open. Read-only on Kustomer.</div>
+      <div className="muted">
+        <b>Copy of Kustomer</b>: {s?.running ? 'syncing now…' : s?.finished_at ? `synced ${ago(s.finished_at)} ago` : 'not synced yet'}
+        {meta.sync_minutes > 0 ? `, every ${meta.sync_minutes} minutes` : ''}. Changes made in Kustomer show here; nothing is written to Kustomer.
+      </div>
+      {admin && <button className="secondary small-btn" disabled={s?.running || start.isPending} onClick={() => start.mutate()}>{s?.running ? 'Syncing…' : 'Sync now'}</button>}
       {start.error && <div className="error">{(start.error as Error).message}</div>}
-      {s?.error && <div className="error">{s.error}</div>}
-      {s?.result && !s.running && <div className="muted">Loaded {s.result.loaded} of {s.result.seen} ({s.result.kept_as_edited} left as edited here, {s.result.comments} comments{s.result.linked ? `; matched ${s.result.linked.cleaners} cleaner and ${s.result.linked.users} staff names` : ''}) {ago(s.finished_at)} ago.</div>}
+      {s?.error && <div className="error">Last sync failed: {s.error}</div>}
+      {admin && s?.result && !s.running && <div className="muted">Updated {s.result.loaded} of {s.result.seen}{s.result.unchanged != null ? `, ${s.result.unchanged} unchanged` : ''} ({s.result.kept_as_edited} left as edited here, {s.result.comments} comments{s.result.linked ? `; matched ${s.result.linked.cleaners} cleaner and ${s.result.linked.users} staff names` : ''}) {ago(s.finished_at)} ago.</div>}
     </div>
   );
 }
@@ -80,7 +84,8 @@ function cell(r: ComplaintRecord, key: string) {
   const v = r[key];
   if (key === 'created_at') return fmtDateTime(r.created_at);
   if (key === 'ltv_of_client') return money(v);
-  if (key === 'due_date' || key === 'original_service_date') return day(v);
+  if (key === 'due_date' || key === 'original_service_date' || key === 'closed_date') return day(v);
+  if (key === 'manager_impact_assessment') return v === null || v === undefined || v === '' ? '—' : money(String(v).replace(/[$,\s]/g, ''));
   if (key === 'input_into_um_portal') return v ? String(v) : <span className="chip warn">To do</span>;
   if (key === 'proposed_solution' || key === 'complaint_notes') return <span className="ct-clip" title={v ? String(v) : undefined}>{v ? String(v) : '—'}</span>;
   return v === null || v === undefined || v === '' ? '—' : String(v);
@@ -104,6 +109,7 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
   useEffect(() => setPicked(new Set()), [view.slug]);
   const rows = list.data?.rows || [];
   const portal = view.slug === 'um-portal-required';
+  const columns = useMemo(() => [...meta.columns, ...(view.columns || [])], [meta.columns, view.columns]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (qq) => qq.queryKey[1] !== 'meta' });
   const bulk = useMutation({
     mutationFn: (patch: ComplaintPatch) => tracker.bulk([...picked], patch),
@@ -162,7 +168,7 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
               <th className="ct-check"><input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((r) => r.id)))} /></th>
               {header('title', 'Complaint')}
               {portal && header('rating_days_left', 'Rating link')}
-              {meta.columns.map((c) => header(c.key, c.label))}
+              {columns.map((c) => header(c.key, c.label))}
             </tr>
           </thead>
           <tbody>
@@ -174,10 +180,10 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
                   {r.state !== 'open' && <span className={`status-pill ${r.state}`}>{STATE_LABEL[r.state]}</span>}
                 </td>
                 {portal && <td>{daysLeft(r.rating_days_left)}</td>}
-                {meta.columns.map((c) => <td key={c.key}>{cell(r, c.key)}</td>)}
+                {columns.map((c) => <td key={c.key}>{cell(r, c.key)}</td>)}
               </tr>
             ))}
-            {!rows.length && !list.isLoading && <tr><td colSpan={meta.columns.length + (portal ? 3 : 2)} className="muted">Nothing in this view.</td></tr>}
+            {!rows.length && !list.isLoading && <tr><td colSpan={columns.length + (portal ? 3 : 2)} className="muted">Nothing in this view.</td></tr>}
           </tbody>
         </table>
       </div>
