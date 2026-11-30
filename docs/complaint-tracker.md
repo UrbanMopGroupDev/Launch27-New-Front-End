@@ -93,6 +93,14 @@ columns. A manager signs off by picking themselves as Manager Approval (and can 
 | Cleaner pattern | Same cleaner in most of their complaints, or different ones; whether this cleaner was on earlier ones |
 | Still with us? | Cleans after each past complaint, and the last clean (booking within 45 days, slowing to 90, stopped after) |
 
+**High complainers** (sidebar, under Kustomer's searches; always on). One row per customer the
+Customer card would flag, worst first: complaints in 12 months and in all, per 10 cleans, the latest
+complaint and its status, tone now and worst, dollars given before, cleaner pattern, and whether
+they're still booking. "High only" by default; "Include complains often" adds the amber ones.
+Complaints are grouped into customers by any shared key (Kustomer customer, contact, Launch27
+customer, same full name). Clicking a row opens their latest complaint.
+`GET /api/tracker/high-complainers?include=all`.
+
 **Views** (Kustomer's searches under "Complaint Tracking", with live counts):
 
 | View | Shows |
