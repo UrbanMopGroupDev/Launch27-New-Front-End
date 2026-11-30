@@ -46,6 +46,7 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
     if (tracker.extras) r.get('/tracker/credits', h(async (req, res) => res.json(await tracker.decisions.credits({ status: req.query.status || null }))));
     if (tracker.extras) r.post('/tracker/credits/:id', h(async (req, res) => found(res, await tracker.decisions.setCredit(req.user, id(req), req.body || {}))));
     if (tracker.extras) r.get('/tracker/complaints/:id/guidance', h(async (req, res) => found(res, await tracker.guidance(id(req)))));
+    r.get('/tracker/high-complainers', h(async (req, res) => res.json(await tracker.highComplainers({ include: req.query.include === 'all' ? 'all' : 'high' }))));
     r.get('/tracker/complaints/:id/customer', h(async (req, res) => found(res, await tracker.customerProfile(id(req)))));
     r.get('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.get(id(req)))));
     r.patch('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.patch(req.user, id(req), await withCleaner(req, req.body || {})))));
