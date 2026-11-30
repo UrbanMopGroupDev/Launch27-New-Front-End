@@ -10,7 +10,7 @@
 // Sources that aren't configured are skipped and reported, never faked.
 import { many, one, json } from '../db/index.js';
 import { indexVisits } from '../reports/compute.js';
-import { frequencyKind } from '../schedule/rules.js';
+import { frequencyKind, isPrepaid } from '../schedule/rules.js';
 import { normalizeEmail, normalizePhone } from '../inbox/normalize.js';
 import { parseGmailMessage } from '../inbox/email/mime.js';
 import { classifyRules, mergeClassification, amountsIn, causeFacts, causeFits, categoryLabel, CAUSE_KEYS } from './taxonomy.js';
@@ -30,6 +30,12 @@ const DAY = 86_400_000;
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 const nameKey = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();
 const SOURCE_RANK = { kustomer: 0, ops_inbox: 1, gmail: 2, launch27_rating: 3, slack: 4, manual: 5 };
+// A free clean given to make up for a complaint, as the office writes it.
+const COMPLIMENTARY_RE = /\b(complimentary|free of charge|no charge|on the house|on us|free (clean|cleaning|visit|service|session))\b/i;
+// Refunds are looked for on the complained-about booking and on the client's next bookings,
+// this long after the complaint: a refund is often applied to the following visit.
+const REFUND_LOOKAHEAD_DAYS = 60;
+const REFUND_LOOKAHEAD_BOOKINGS = 3;
 const RECLEAN_RE = /\b(re-?clean|return (clean|visit)|come back|send (someone|a cleaner|the team) back|redo)\b/i;
 const CREDIT_RE = /\$\s?(\d{1,3})(?:\.\d{2})?\s*(?:off|credit|discount)\b|\bcredit(?:ed)?\s*(?:of\s*)?\$\s?(\d{1,3})/i;
 
@@ -205,6 +211,8 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
           }
         });
       }
+      // Root causes for older cases, from the conversations we already hold (a batch a run).
+      if (classifier) await guarded('Root causes', () => backfillCauses({ note }));
       // 'partial': it finished, but a source failed (shown on the page with the reason).
       logCoverage().catch(() => {});
       const status = runLog.some((l) => l.level === 'error') ? 'partial' : 'done';
@@ -583,7 +591,9 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
   // A refund post → the matching case (same client, complaint 45 days before to 7 after the
   // post), or a new Slack-only case when no other source saw the complaint.
   async function linkRefund(p, sourceId, ctx) {
-    const custId = p.other_profile ? null : customerByName(ctx, p.client_name);
+    // The Launch27 link on the client's name, when the post has one, beats matching by name.
+    const linked = !p.other_profile && p.l27_customer_id && ctx.byCustomer.has(Number(p.l27_customer_id)) ? Number(p.l27_customer_id) : null;
+    const custId = p.other_profile ? null : linked || customerByName(ctx, p.client_name);
     const postedMs = Date.parse(p.posted_at);
     let caseRow = null;
     if (custId) {
@@ -697,6 +707,8 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const convRecleans = new Set((await many(db, "SELECT DISTINCT case_id FROM complaint_resolutions WHERE source = 'conversation' AND action LIKE 'reclean%'")).map((r) => Number(r.case_id)));
     let refundsFound = 0;
     let adjustmentsFound = 0;
+    let refundsOnLaterBookings = 0;
+    let complimentary = 0;
     let adjustmentsTotal = 0;
     let adjustmentsForComplaint = 0;
     await dropAdjustmentCosts();
@@ -709,20 +721,33 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
       if (!visit) visit = list.filter((v) => v.at < at && v.at > at - 21 * DAY).slice(-1)[0] || null;
       if (visit && !c.l27_booking_id) await db.query('UPDATE complaint_cases SET l27_booking_id = $2, service_date = COALESCE(service_date, $3), l27_team_ids = $4::jsonb WHERE id = $1', [c.id, visit.id, visit.date, json(visit.teams.map((t) => t.id))]);
 
-      // Refunds recorded on the booking in Launch27 (the source of truth for money moved).
+      // Refunds recorded in Launch27 (the source of truth for money moved): on the booking
+      // complained about, and on the client's next few bookings in the 60 days after the
+      // complaint, up to their next complaint (that one's refunds belong to it).
       if (visit && l27 && ctx.bearer && config.l27Mode !== 'mock') {
-        const b = await l27Get(ctx.bearer, `/v1/staff/bookings/${visit.id}`).catch(() => null);
-        const refunded = (b?.charges?.refunded || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
-        if (refunded > 0) {
+        const nextCase = allCases.filter((x) => Number(x.l27_customer_id) === Number(c.l27_customer_id) && x.id !== c.id && new Date(x.opened_at).getTime() > at).map((x) => new Date(x.opened_at).getTime()).sort((p, q) => p - q)[0] || Infinity;
+        const later = list.filter((v) => v.id !== visit.id && v.at > visit.at && v.at <= Math.min(at + REFUND_LOOKAHEAD_DAYS * DAY, nextCase, todayMs)).slice(0, REFUND_LOOKAHEAD_BOOKINGS);
+        let b = null;
+        let slackDropped = false;
+        for (const v of [visit, ...later]) {
+          const booking = await l27Get(ctx.bearer, `/v1/staff/bookings/${v.id}`).catch(() => null);
+          if (v === visit) b = booking;
+          const refunded = (booking?.charges?.refunded || []).reduce((t, r) => t + (Number(r.amount) || 0), 0);
+          if (!(refunded > 0)) continue;
+          // On a later booking, money back for a clean that was cancelled is a cancellation, not
+          // something given for the complaint.
+          if (v !== visit && (booking?.cancellation || booking?.completed === false)) continue;
           refundsFound++;
+          if (v !== visit) refundsOnLaterBookings++;
           // Slack and Launch27 describe the same refund: keep the Launch27 amount.
-          await db.query("DELETE FROM complaint_costs WHERE case_id = $1 AND kind = 'refund' AND source = 'slack'", [c.id]);
-          await addCost(c.id, 'refund', Math.round(refunded * 100) / 100, 'launch27', `booking:${visit.id}`);
-          const pct = visit.revenue ? Math.round((refunded / (visit.revenue + refunded)) * 100) : null;
+          if (!slackDropped) await db.query("DELETE FROM complaint_costs WHERE case_id = $1 AND kind = 'refund' AND source = 'slack'", [c.id]);
+          slackDropped = true;
+          await addCost(c.id, 'refund', Math.round(refunded * 100) / 100, 'launch27', `booking:${v.id}`);
+          const pct = v.revenue != null && v.revenue + refunded > 0 ? Math.round((refunded / (v.revenue + refunded)) * 100) : null;
           await db.query(
             `INSERT INTO complaint_resolutions (case_id, step, rung, action, pct, amount, accepted, source, source_id) VALUES ($1, 8, $2, 'refund', $3, $4, 'yes', 'launch27', $5)
              ON CONFLICT (source, source_id) DO UPDATE SET rung = EXCLUDED.rung, pct = EXCLUDED.pct, amount = EXCLUDED.amount`,
-            [c.id, rungForRefund(pct), pct, refunded, `booking:${visit.id}`],
+            [c.id, rungForRefund(pct), pct, refunded, `booking:${v.id}`],
           );
         }
         // A price adjustment in the client's favour on that booking is NOT counted as a cost.
@@ -744,7 +769,8 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
       // are always paid, so a visit with no pay on it is costed at the cleaner's own rate and
       // marked estimated; a reclean with no visit on file is 2 hours at the original cleaner's
       // rate ($22 if unknown), estimated. Every reclean gets a cost line.
-      const free = list.find((v) => v.at > at && v.at < at + 14 * DAY && (v.reclean || (v.revenue || 0) === 0));
+      // A visit on a prepaid package shows $0 too, and is not a reclean.
+      const free = list.find((v) => v.at > at && v.at < at + 14 * DAY && (v.reclean || ((v.revenue || 0) === 0 && !isPrepaid(v.freq))));
       const mentioned = c.source_status && /reclean/i.test(c.source_status) || RECLEAN_RE.test(c.raw?.resolution_text || '') || RECLEAN_RE.test(c.raw?.our_replies_excerpt || '') || convRecleans.has(Number(c.id));
       await db.query("DELETE FROM complaint_costs WHERE case_id = $1 AND kind LIKE 'reclean%'", [c.id]);
       if (free || mentioned) {
@@ -764,6 +790,26 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
           const extra = recleanCost({ hours: rc.hours, marginPerHour: ctx.econ.marginPerHour }, settings.costs);
           if (settings.costs.include_travel) await addCost(c.id, 'reclean_travel', extra.travel, 'model', ref, true);
           if (settings.costs.include_lost_slot) await addCost(c.id, 'reclean_lost_slot', extra.lost_slot, 'model', ref, true);
+        }
+      }
+
+      // Complimentary clean: we said the next clean was free. It costs what the cleaner is paid
+      // for it: the $0 visit when Launch27 has one in the 60 days after (not the reclean above,
+      // not a prepaid visit), otherwise a visit like the one complained about, estimated.
+      const saidFree = COMPLIMENTARY_RE.test(c.raw?.resolution_text || '') || COMPLIMENTARY_RE.test(c.raw?.our_replies_excerpt || '') || COMPLIMENTARY_RE.test(c.source_status || '');
+      if (saidFree) {
+        const comp = list.find((v) => v.at > at && v.at < at + 60 * DAY && v !== free && !v.reclean && (v.revenue || 0) === 0 && !isPrepaid(v.freq));
+        const like = comp || visit;
+        if (like) {
+          complimentary++;
+          const cc = recleanVisitCost(like, ctx.cleanerRate, settings.costs);
+          const ref = comp ? `booking:${comp.id}` : `case:${c.id}`;
+          await db.query(
+            `INSERT INTO complaint_resolutions (case_id, step, rung, action, accepted, offered_at, source, source_id) VALUES ($1, 6, 'L3', 'complimentary_clean', $2, $3, $4, $5)
+             ON CONFLICT (source, source_id) DO NOTHING`,
+            [c.id, comp ? 'yes' : 'unknown', comp ? new Date(comp.at).toISOString() : null, comp ? 'launch27' : c.source, `complimentary:${ref}`],
+          );
+          await addCost(c.id, 'reclean_complimentary', cc.labour, comp ? 'launch27' : 'model', ref, comp ? cc.estimated : true);
         }
       }
 
@@ -828,7 +874,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
         }
       }
     }
-    note('info', `enriched ${rows.length} cases: ${refundsFound} with a Launch27 refund, ${recleans} recleans`);
+    note('info', `enriched ${rows.length} cases: ${refundsFound} Launch27 refunds (${refundsOnLaterBookings} on a later booking), ${recleans} recleans, ${complimentary} complimentary cleans`);
     log.info('complaints coverage', { section: 'price_adjustments', value: JSON.stringify({ bookings_with_one_in_the_clients_favour: adjustmentsFound, dollars: Math.round(adjustmentsTotal), comment_reads_like_compensation: adjustmentsForComplaint, counted_as_cost: 0 }) });
   }
 
@@ -996,6 +1042,41 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
 
   // The client's messages, our replies and internal notes from 3 days before the complaint to
   // 45 days after, across every conversation of the contacts that match them.
+  // Root causes for cases that never got one (anything older than the 90-day pass), read from
+  // the conversation we already hold for the client around the complaint. Read-only on the
+  // inbox; only redacted text goes to Claude. A case with no conversation to read is marked
+  // 'no_text' so it is not tried again; those go to a person through the check queue.
+  const CAUSES_PER_RUN = 150;
+  async function backfillCauses({ limit = CAUSES_PER_RUN, note = () => {} } = {}) {
+    if (!classifier) return { read: 0, set: 0, no_text: 0 };
+    const cases = await many(db, `SELECT id, opened_at, customer_name, customer_email, customer_phone, l27_customer_id, category, summary
+      FROM complaint_cases WHERE merged_into IS NULL AND excluded_at IS NULL AND cause_by IS NULL ORDER BY opened_at DESC LIMIT $1`, [limit]);
+    if (!cases.length) return { read: 0, set: 0, no_text: 0 };
+    const staffNames = (await many(db, 'SELECT name FROM users WHERE name IS NOT NULL')).map((r) => r.name);
+    const out = { read: 0, set: 0, no_text: 0 };
+    for (const c of cases) {
+      const { msgs, names: contactNames } = await threadFor(c);
+      const theirs = msgs.filter((m) => m.kind === 'message' && m.direction === 'in');
+      if (!theirs.length) {
+        await db.query("UPDATE complaint_cases SET cause_by = 'no_text' WHERE id = $1 AND cause_by IS NULL", [c.id]);
+        out.no_text++;
+        continue;
+      }
+      const names = [c.customer_name, ...contactNames, ...staffNames];
+      const text = formatThread(msgs.map((m) => ({ ...m, body: redact(m.body, { names }) })));
+      const r = await classifier(text);
+      if (!r) continue; // Claude unavailable: left for the next run
+      out.read++;
+      const cause = r.cause && r.cause !== 'other' && causeFits(r.cause, c.category) ? r.cause : 'other';
+      if (cause !== 'other') out.set++;
+      await db.query("UPDATE complaint_cases SET cause = $2, contributing_causes = $3::jsonb, cause_evidence = $4, cause_by = 'claude', updated_at = now() WHERE id = $1 AND cause_by IS NULL", [
+        c.id, cause, json(cause === 'other' ? [] : (r.contributing || []).filter((k) => CAUSE_KEYS.includes(k) && k !== cause && causeFits(k, c.category))), cause === 'other' ? null : String(r.cause_evidence || '').slice(0, 300) || null,
+      ]);
+    }
+    note('info', `Root causes: ${cases.length} older cases without one. ${out.set} set from the conversation, ${out.read - out.set} read but the client never says why, ${out.no_text} have no conversation to read`);
+    return out;
+  }
+
   async function threadFor(c) {
     const contacts = await many(
       db,
@@ -1229,7 +1310,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const out = {};
     for (const oneTime of [false, true]) {
       const by = new Map();
-      for (const r of rows.filter((x) => x.one_time === oneTime && x.response)) by.set(r.response, [...(by.get(r.response) || []), r]);
+      for (const r of rows.filter((x) => x.one_time === oneTime)) by.set(r.response || 'no_recorded_response', [...(by.get(r.response || 'no_recorded_response') || []), r]);
       for (const [k, l] of by) {
         const d = l.filter((x) => x.kept != null);
         out[`${oneTime ? 'one_time' : 'recurring'} ${k}`] = {
@@ -1556,7 +1637,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     return buildReviewStats(rows, waiting);
   }
 
-  return { subjectPatterns, relinkSystemSenders, linkClients, coverage, logCoverage, importReviews, linkReviews, reviewsSummary, rankFor, mineSolutions, getSettings, saveSettings, kustomerDiscover, start, run, status, markInterrupted, maybeRun, listCases, getCase, setCategory, playbook, clients, sources, reviewQueue, reviewCase, reviewStats };
+  return { backfillCauses, subjectPatterns, relinkSystemSenders, linkClients, coverage, logCoverage, importReviews, linkReviews, reviewsSummary, rankFor, mineSolutions, getSettings, saveSettings, kustomerDiscover, start, run, status, markInterrupted, maybeRun, listCases, getCase, setCategory, playbook, clients, sources, reviewQueue, reviewCase, reviewStats };
 }
 
 // Measured accuracy from hand checks: of the cases the engine put in a category, how many a
