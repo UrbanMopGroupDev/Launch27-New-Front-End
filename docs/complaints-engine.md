@@ -462,3 +462,30 @@ What changed (`hints.js`, `relinkSystemSenders` in `service.js`, migration 0050)
 - **Root causes**: cases with none are sent to the Check accuracy tab ("No root cause yet") for
   the Office Manager to set.
 - Tables keep their column titles and first column in place while scrolling.
+
+### The three biggest data problems, first fixes (Derek, Nov 30 2026)
+
+1. **No recorded response is not an apology.** A case with nothing on file about what we did
+   (no refund, reclean, credit, or reply read from a conversation) is "No recorded response"
+   everywhere: its own row on the page, its own tile in the short version, left out of the
+   tracker's ranked options, and never "what we usually do". Half the cases were being counted
+   as "Apology only". (`NO_RESPONSE` in `playbook.js`; `caseRows` in `rank.js`.)
+2. **Costs.**
+   - Launch27 refunds are looked for on the complained-about booking and on the client's next 3
+     bookings in the 60 days after, up to their next complaint. A refund on a later booking
+     that was cancelled is a cancellation, not counted.
+   - A complimentary clean ("complimentary", "free clean", "no charge" in our reply or the
+     resolution) costs what the cleaner is paid for it: the $0 visit Launch27 has in the 60
+     days after, else a visit like the one complained about (estimated). Cost kind
+     `reclean_complimentary`, shown with recleans. A $0 visit on a prepaid package is never a
+     reclean or a free clean.
+   - Slack refund posts in the late-2026 wording parse (client after a colon or comma, 11/19
+     dates, "amounting to"); a name linked to the client's Launch27 page gives their id; a post
+     about an e-transfer, an invoice or a hold is no longer read as a refund.
+3. **Root causes for older cases** (`backfillCauses`): 150 a run, read from the conversation
+   we already hold around the complaint, redacted. No conversation to read = `cause_by
+   'no_text'`, left for a person in the check queue.
+
+Stripe (read on Nov 30 2026, totals only): 676 refunds, $136,648, Nov 2025 to Nov 2026. 598
+were full refunds of the charge (mostly cancellations). The 78 partial refunds total $7,530,
+against $7,562 of refunds the engine holds on complaint cases.
