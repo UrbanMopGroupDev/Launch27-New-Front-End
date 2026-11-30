@@ -99,6 +99,19 @@ describe('Customer card: from the database', () => {
       assert.equal(byNameOnly.l27_customer_id, 4411);
       assert.ok(byNameOnly.matched_by.includes('Launch27 by name'));
 
+      // High complainers: Lynn (4 complaints across keys, ~26 cleans: 1.5 per 10) is high; a
+      // one-complaint customer and Lynn Carter (one) aren't listed.
+      const hc = await t.highComplainers();
+      assert.deepEqual(hc.customers.map((c) => [c.name, c.level.level, c.complaints.last_12m]), [['Lynn Curry', 'high', 4]]);
+      assert.equal(hc.customers[0].latest.id, lone, 'opens their latest complaint');
+      assert.equal(hc.customers[0].given.total_mia, 50);
+      // A weekly client with 2 complaints in a year (~0.4 per 10) is neither.
+      const w = weekly('2025-12-01');
+      const steady = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, reports: { visitsSnapshot: async () => ({ taken_at: 'y', byCustomer: new Map([[4411, visits.map((x) => ({ ...x, customer: 'Lynn Curry' }))], [5500, w.map((x) => ({ ...x, customer: 'Sam Weekly' }))]]) }) } });
+      await q("INSERT INTO complaint_records (source, title, customer_name, l27_customer_id, complaint_created_on) VALUES ('ops', 'a', 'Sam Weekly', 5500, '2026-03-01') RETURNING id");
+      await q("INSERT INTO complaint_records (source, title, customer_name, l27_customer_id, complaint_created_on) VALUES ('ops', 'b', 'Sam Weekly', 5500, '2026-09-01') RETURNING id");
+      assert.ok(!(await steady.highComplainers({ include: 'all' })).customers.some((c) => c.name === 'Sam Weekly'));
+
       // Reports not built yet: the card still shows, without cleans.
       const noReports = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW, reports: { visitsSnapshot: async () => { throw new Error('not built'); } } });
       const p2 = await noReports.customerProfile(current);

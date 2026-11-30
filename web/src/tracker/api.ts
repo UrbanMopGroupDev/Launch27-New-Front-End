@@ -139,6 +139,21 @@ export interface CustomerProfile {
   retention: null | { past_complaints_checked: number; kept_booking_after: number; last_clean_days_ago: number | null; status: 'booking' | 'slowing' | 'stopped' | 'no_recent_cleans' };
 }
 
+export interface HighComplainer {
+  name: string;
+  latest: { id: number; date: string; title: string; status: string | null; open: boolean };
+  contact_id: number | null;
+  l27_customer_id: number | null;
+  level: CustomerProfile['level'];
+  complaints: { total: number; last_12m: number; typical_gap_days: number | null };
+  tone: CustomerProfile['sentiment']['this'];
+  worst_tone: CustomerProfile['sentiment']['worst'];
+  given: { total_mia: number };
+  cleaners: CustomerProfile['cleaners'];
+  value: { revenue_12m: number | null; cleans_12m: number | null; plan: string | null };
+  retention: CustomerProfile['retention'];
+}
+
 export interface AdjustmentMeta { categories: string[]; net_impacts: string[]; reason_max: number; sheet_url: string | null; mode: 'live' | 'sandbox' | 'not_set_up' }
 export interface AdjustmentForm {
   cleaner_name: string; amount: string; category: string; reason: string; customer_name: string; net_impact: string;
@@ -165,6 +180,7 @@ export const tracker = {
   list: (p: { view: string; sort?: string; dir?: string; q?: string }) => call<ComplaintList>('GET', `/tracker/complaints${qs(p)}`),
   get: (id: number) => call<ComplaintDetail>('GET', `/tracker/complaints/${id}`),
   customer: (id: number) => call<CustomerProfile>('GET', `/tracker/complaints/${id}/customer`),
+  highComplainers: (include: 'high' | 'all') => call<{ include: string; customers: HighComplainer[] }>('GET', `/tracker/high-complainers${qs({ include })}`),
   guidance: (id: number) => call<Guidance>('GET', `/tracker/complaints/${id}/guidance`),
   decisions: (id: number) => call<Decisions>('GET', `/tracker/complaints/${id}/decisions`),
   logDecision: (id: number, body: DecisionForm) => call<Decisions>('POST', `/tracker/complaints/${id}/decisions`, body),

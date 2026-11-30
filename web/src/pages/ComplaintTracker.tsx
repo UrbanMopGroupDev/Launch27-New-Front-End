@@ -8,7 +8,7 @@ import { fmtDateTime } from '../format';
 import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
-import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
+import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
 const day = (v: unknown) => (v ? String(v).slice(0, 10) : '—');
@@ -29,11 +29,12 @@ export function ComplaintTrackerPage() {
       <aside className="ct-views" aria-label="Complaint searches">
         <div className="ct-views-title">Complaint Tracking</div>
         {meta.data.views.map((v) => (
-          <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
+          <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && slug !== 'high-complainers' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
             <span className="clip">{v.name}</span>
             {counts.data?.[v.slug] ? <span className="count">{counts.data[v.slug]}</span> : null}
           </Link>
         ))}
+        <Link to="/complaint-tracking?view=high-complainers" className={!id && slug === 'high-complainers' ? 'ct-view active' : 'ct-view'} title="Customers who complain often for how much they book"><span className="clip">High complainers</span></Link>
         {meta.data.extras && <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>}
         <KustomerLoad meta={meta.data} />
         <MatchNames />
@@ -41,6 +42,8 @@ export function ComplaintTrackerPage() {
       <main className="ct-main">
         {id ? (
           <RecordView key={id} id={Number(id)} meta={meta.data} />
+        ) : slug === 'high-complainers' ? (
+          <HighComplainers />
         ) : slug === 'credits' && meta.data.extras ? (
           <CreditsLedger />
         ) : current.kind === 'conversations' ? (
@@ -435,6 +438,50 @@ function CustomerCard({ id, record }: { id: number; record: ComplaintRecord }) {
     </section>
   );
 }
+// Every customer the Customer card would flag, worst first. Click a row for their latest complaint.
+function HighComplainers() {
+  const navigate = useNavigate();
+  const [include, setInclude] = useState<'high' | 'all'>('high');
+  const q = useQuery({ queryKey: ['tracker', 'high-complainers', include], queryFn: () => tracker.highComplainers(include), staleTime: 60_000 });
+  const rows: HighComplainer[] = q.data?.customers || [];
+  return (
+    <>
+      <header className="ct-list-head">
+        <h1>High complainers</h1>
+        <span className="muted small">Customers with 2+ complaints in 12 months, by complaints per 10 cleans: High at 1+ per 10, Complains often at 0.5+ per 10 (by count, 3+ and 2, when no Launch27 cleans are matched).</span>
+        <div className="ut-areas small" role="group" aria-label="Which customers">
+          <button className={include === 'high' ? 'active' : ''} aria-pressed={include === 'high'} onClick={() => setInclude('high')}>High only</button>
+          <button className={include === 'all' ? 'active' : ''} aria-pressed={include === 'all'} onClick={() => setInclude('all')}>Include complains often</button>
+        </div>
+      </header>
+      {q.error && <div className="error">{(q.error as Error).message}</div>}
+      <div className="table-wrap">
+        <table className="ct-table ct-hc">
+          <thead>
+            <tr><th>Customer</th><th>Complaints (12 mo / all)</th><th>Per 10 cleans</th><th>Latest</th><th>Tone now</th><th>Given before</th><th>Cleaner pattern</th><th>Still with us?</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((c) => (
+              <tr key={`${c.latest.id}`} className="clickable" onClick={() => navigate(`/complaint-tracking/${c.latest.id}`)}>
+                <td><b>{c.name}</b> <span className={`ct-flag ${c.level.level}`}>{LEVEL_LABEL[c.level.level]}</span>{c.value.plan ? <div className="muted small">{c.value.plan}{c.value.revenue_12m != null ? ` · ${money(c.value.revenue_12m)} in 12 mo` : ''}</div> : null}</td>
+                <td>{c.complaints.last_12m} / {c.complaints.total}{c.complaints.typical_gap_days ? <div className="muted small">about every {c.complaints.typical_gap_days} days</div> : null}</td>
+                <td title={c.level.basis}>{c.level.per10 != null ? c.level.per10 : <span className="muted">by count</span>}</td>
+                <td>{day(c.latest.date)}<div className="muted small">{c.latest.status || '—'}{c.latest.open ? ' · open' : ''}</div></td>
+                <td>{c.tone ? <span className={`ct-tone ${c.tone.tone}`}>{c.tone.label}</span> : '—'}{c.worst_tone && c.worst_tone.tone !== c.tone?.tone ? <div className="muted small">worst: {c.worst_tone.label}</div> : null}</td>
+                <td>{c.given.total_mia ? money(c.given.total_mia) : '—'}</td>
+                <td>{c.cleaners.pattern === 'same_cleaner' && c.cleaners.top[0] ? `${c.cleaners.top[0].name} (${c.cleaners.top[0].n})` : c.cleaners.pattern === 'different_cleaners' ? 'Different cleaners' : c.cleaners.top[0]?.name || '—'}</td>
+                <td>{c.retention ? <span className={`ct-ret ${c.retention.status}`}>{RETENTION_LABEL[c.retention.status]}</span> : <span className="muted">—</span>}</td>
+              </tr>
+            ))}
+            {!rows.length && !q.isLoading && <tr><td colSpan={8} className="muted">Nobody is flagged.</td></tr>}
+            {q.isLoading && <tr><td colSpan={8} className="muted">Working out who complains most…</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
 const TONE_WORD = { mild: 'Calm', frustrated: 'Frustrated', angry: 'Angry', threat_leave: 'Threatening to leave', threat_review: 'Threatening a review' } as const;
 
 // The same rule the server applies when a complaint is closed (src/tracker/fields.js).

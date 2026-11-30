@@ -8,7 +8,7 @@ import { audit } from '../inbox/service.js';
 import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, MANAGER_REVIEW_FROM, VIEW_COLUMNS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, missingToClose } from './fields.js';
 import { categoryLabel, causeLabel, causeRules, classifyRules, HARD_ROUTES } from '../complaints/taxonomy.js';
 import { createDecisions } from './decisions.js';
-import { buildCustomerProfile, toneOf } from './customer.js';
+import { LEVEL_RULES, buildCustomerProfile, toneOf } from './customer.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
@@ -554,7 +554,22 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       [id, r.kc || null, r.contact_id || null, r.l27_customer_id || null, fullName],
     );
     const matchedBy = [r.kc && 'Kustomer customer', r.contact_id && 'contact', r.l27_customer_id && 'Launch27 customer', fullName && 'name'].filter(Boolean);
-    // What the customer wrote: the first few incoming messages of each complaint's conversation.
+    const complaintsList = await tonesFor(rows);
+    const l27 = r.l27_customer_id || rows.find((x) => x.l27_customer_id)?.l27_customer_id || null;
+    const v = await visitsFor(l27 ? Number(l27) : null, r.customer_name);
+    const profile = buildCustomerProfile({ record: r, complaints: complaintsList, visits: v.visits, today: today(), matchedBy: v.byName ? [...matchedBy, 'Launch27 by name'] : matchedBy });
+    return { ...profile, l27_customer_id: v.l27, contact_id: r.contact_id ? Number(r.contact_id) : null };
+  }
+
+  // ---------- High complainers: every customer the card would flag ----------
+  // Complaints are grouped into customers by any key they share (Kustomer customer, contact,
+  // Launch27 customer, same full name), the same way the Customer card finds them. Customers
+  // with 2+ complaints in 12 months are scored like the card; High and Complains often are kept.
+  const CUSTOMER_SQL = `SELECT r.id, r.title, r.status, r.state, r.customer_name, r.contact_id, r.l27_customer_id, r.source_meta->>'customer' AS kc,
+      r.complaint_type, r.complaint_notes, r.complaint_created_on::text AS complaint_created_on, r.created_at, r.cleaner_id, r.cleaner_name,
+      r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client, r.frequency, r.conversation_id, cv.channel AS channel
+    FROM complaint_records r LEFT JOIN conversations cv ON cv.id = r.conversation_id`;
+  async function tonesFor(rows) {
     const convIds = [...new Set(rows.map((x) => x.conversation_id).filter(Boolean).map(Number))];
     const written = new Map();
     if (convIds.length) {
@@ -566,14 +581,62 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
         written.set(k, list);
       }
     }
-    const complaintsList = rows.map((x) => {
+    return rows.map((x) => {
       const t = toneOf({ customerText: (written.get(Number(x.conversation_id)) || []).join('\n'), notes: x.complaint_notes, title: x.title, channel: x.channel });
       return { ...x, tone: t.tone, tone_source: t.source };
     });
-    const l27 = r.l27_customer_id || rows.find((x) => x.l27_customer_id)?.l27_customer_id || null;
-    const v = await visitsFor(l27 ? Number(l27) : null, r.customer_name);
-    const profile = buildCustomerProfile({ record: r, complaints: complaintsList, visits: v.visits, today: today(), matchedBy: v.byName ? [...matchedBy, 'Launch27 by name'] : matchedBy });
-    return { ...profile, l27_customer_id: v.l27, contact_id: r.contact_id ? Number(r.contact_id) : null };
+  }
+
+  async function highComplainers({ include = 'high' } = {}) {
+    const rows = await many(db, CUSTOMER_SQL);
+    // Union-find over shared keys.
+    const parent = rows.map((_, i) => i);
+    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    const owner = new Map();
+    rows.forEach((x, i) => {
+      const keys = [x.kc && `k:${x.kc}`, x.contact_id && `c:${x.contact_id}`, x.l27_customer_id && `l:${x.l27_customer_id}`, x.customer_name && nameKey(x.customer_name).includes(' ') && `n:${nameKey(x.customer_name)}`].filter(Boolean);
+      for (const k of keys) {
+        if (owner.has(k)) parent[find(i)] = find(owner.get(k));
+        else owner.set(k, i);
+      }
+    });
+    const groups = new Map();
+    rows.forEach((x, i) => {
+      const g = find(i);
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(x);
+    });
+    const yearAgo = new Date(Date.parse(`${today()}T12:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10);
+    const dateOf = (c) => c.complaint_created_on || new Date(c.created_at).toISOString().slice(0, 10);
+    const candidates = [...groups.values()].filter((g) => g.filter((c) => dateOf(c) >= yearAgo).length >= LEVEL_RULES.min_complaints);
+    const toned = new Map((await tonesFor(candidates.flat())).map((x) => [Number(x.id), x]));
+    const out = [];
+    for (const g of candidates) {
+      const list = g.map((x) => toned.get(Number(x.id)));
+      const latest = [...list].sort((a, b) => dateOf(a).localeCompare(dateOf(b)) || Number(a.id) - Number(b.id)).at(-1);
+      const l27 = list.find((x) => x.l27_customer_id)?.l27_customer_id || null;
+      const name = list.map((x) => x.customer_name).filter((n) => n && nameKey(n).includes(' ')).at(-1) || latest.customer_name;
+      const v = await visitsFor(l27 ? Number(l27) : null, name);
+      const p = buildCustomerProfile({ record: latest, complaints: list, visits: v.visits, today: today() });
+      if (p.level.level === 'normal' || (include === 'high' && p.level.level !== 'high')) continue;
+      out.push({
+        name: name || 'Not named',
+        latest: { id: Number(latest.id), date: dateOf(latest), title: latest.title, status: latest.status, open: latest.state !== 'done' && latest.status !== 'Closed' },
+        contact_id: list.find((x) => x.contact_id)?.contact_id ? Number(list.find((x) => x.contact_id).contact_id) : null,
+        l27_customer_id: v.l27,
+        level: p.level,
+        complaints: { total: p.complaints.total, last_12m: p.complaints.last_12m, typical_gap_days: p.complaints.typical_gap_days },
+        tone: p.sentiment.this,
+        worst_tone: p.sentiment.worst,
+        given: { total_mia: Math.round(list.reduce((s, c) => s + (Number(String(c.manager_impact_assessment ?? '').replace(/[$,\s]/g, '')) || 0), 0)) },
+        cleaners: p.cleaners,
+        value: { revenue_12m: p.value.revenue_12m, cleans_12m: p.value.cleans_12m, plan: p.value.plan },
+        retention: p.retention,
+      });
+    }
+    const rank = { high: 0, watch: 1 };
+    out.sort((a, b) => rank[a.level.level] - rank[b.level.level] || (b.level.per10 ?? -1) - (a.level.per10 ?? -1) || b.complaints.last_12m - a.complaints.last_12m);
+    return { include, rules: LEVEL_RULES, customers: out };
   }
 
   // ---------- names -> records ----------
@@ -741,5 +804,5 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   // Decision logging and the credits ledger (decisions.js).
   const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
 
-  return { extras, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  return { extras, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, highComplainers, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }
