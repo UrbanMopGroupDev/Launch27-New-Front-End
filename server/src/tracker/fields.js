@@ -105,7 +105,7 @@ export const VIEWS = [
   // Closing now needs the cost (MIA) from whoever closes, so the managers' check moved here:
   // closed since that rule started (Nov 27, 2026) and no Manager Approval yet. A manager signs
   // off by picking themselves as Manager Approval.
-  { slug: 'manager-review', name: 'Closed - Awaiting Manager Review', where: `${statusIs('Closed')} AND r.closed_date >= DATE '${MANAGER_REVIEW_FROM}' AND ${empty('manager_approval')}`, sort: 'closed_date' },
+  { slug: 'manager-review', extra: true, name: 'Closed - Awaiting Manager Review', where: `${statusIs('Closed')} AND r.closed_date >= DATE '${MANAGER_REVIEW_FROM}' AND ${empty('manager_approval')}`, sort: 'closed_date' },
   { slug: 'all-closed', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')})` },
   { slug: 'overview', name: 'All Complaints Overview', where: 'r.original_service_date IS NOT NULL' },
   { slug: 'um-portal-required', name: 'Input to UM Portal Required', where: empty('input_into_um_portal'), sort: 'rating_days_left' },
