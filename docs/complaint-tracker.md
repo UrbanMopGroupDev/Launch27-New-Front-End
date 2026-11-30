@@ -66,6 +66,11 @@ with gaps) can be filled in one field at a time, but no change may open a new ga
 Kustomer is not checked, so older gaps still show in "Monetary Impact Assessment" and "No MIA
 Categories yet".
 
+**Manager review.** Closing now needs the cost from whoever closes, so the managers' check is the
+view "Closed - Awaiting Manager Review": Closed since Nov 27, 2026 (`MANAGER_REVIEW_FROM`) with no
+Manager Approval, newest closed first, with Closed Date, Closed By, Final Resolution and MIA
+columns. A manager signs off by picking themselves as Manager Approval (and can correct the MIA).
+
 **Views** (Kustomer's searches under "Complaint Tracking", with live counts):
 
 | View | Shows |
@@ -96,11 +101,13 @@ Launch27 API (`docs/API.md`) has the ratings report only, no call that submits o
 staff can submit a rating, and after the link expires, still has to be captured from Launch27's
 admin screens.
 
-**Loading from Kustomer** (production, admins: "Load from Kustomer" under the views). Reads
-complaints created in the last 30 days plus every older one still being worked (a status that
-isn't Closed), with their comments. GET only, through `complaints/sources/kustomer.js`. Safe to
-run again, for example on cut-over day: a complaint already changed here is never overwritten,
-and nothing is duplicated. Limits:
+**Copy of Kustomer** (production). Every `TRACKER_SYNC_MINUTES` (default 15; 0 = only by hand)
+the server reads every Kustomer complaint, ever, with its comments: GET only, through
+`complaints/sources/kustomer.js`. A complaint Kustomer hasn't changed since the last sync (same
+updatedAt and comment count) is skipped, so a sync only writes what changed. A complaint someone
+has changed here is never overwritten. Cleaner and staff names are matched after each sync (the
+Launch27 sync login reads the cleaners). Everyone sees "synced N minutes ago" under the views;
+admins have "Sync now". Limits:
 
 - Kustomer users can't be read with the key, so the Kustomer assignee isn't carried over, and
   loaded comments show as "Kustomer comment" without the author's name.
