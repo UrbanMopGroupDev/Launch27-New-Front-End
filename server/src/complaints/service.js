@@ -339,7 +339,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
   // stands, so a category changed or cleared there follows here. Read-only on the tracker.
   const TRACKER_MATCH_DAYS = 21;
   async function linkTrackerResolutions(ctx, note = () => {}) {
-    const records = await many(db, `SELECT r.id, r.source, r.source_id, r.final_resolution_category AS category, r.customer_name, r.case_closed_by, r.manager_approval,
+    const records = await many(db, `SELECT r.id, r.source, r.source_id, r.final_resolution_category AS category, r.customer_name, r.case_closed_by, r.manager_approval, r.at_risk_mia_amount AS at_risk,
         coalesce(r.l27_customer_id, k.l27_customer_id) AS l27_customer_id, coalesce(r.complaint_created_on::timestamptz, r.created_at) AS complained_at, r.closed_date
       FROM complaint_records r LEFT JOIN contacts k ON k.id = r.contact_id
       WHERE r.final_resolution_category IS NOT NULL AND btrim(r.final_resolution_category) <> ''`).catch(() => null);
@@ -376,15 +376,18 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
         continue;
       }
       out.linked++;
-      what.forEach((w, i) => rows.push([c.id, w.rung, w.action, r.closed_date || null, r.case_closed_by || null, r.manager_approval || null, `record:${r.id}:${i}`]));
+      // The manager's at-risk amount (what they expect the complaint to cost) rides on the
+      // first row. It is an estimate, kept apart from real costs.
+      const atRisk = Number(r.at_risk) > 0 ? Math.round(Number(r.at_risk) * 100) / 100 : null;
+      what.forEach((w, i) => rows.push([c.id, w.rung, w.action, r.closed_date || null, r.case_closed_by || null, r.manager_approval || null, `record:${r.id}:${i}`, i === 0 ? atRisk : null]));
     }
     // Replace the set: what the tracker says now is what stands.
     await db.query("DELETE FROM complaint_resolutions WHERE source = 'tracker'");
-    for (const [caseId, rung, action, closed, by, approved, ref] of rows) {
+    for (const [caseId, rung, action, closed, by, approved, ref, atRisk] of rows) {
       await db.query(
-        `INSERT INTO complaint_resolutions (case_id, step, rung, action, accepted, offered_at, decided_by, approved_by, source, source_id) VALUES ($1, 9, $2, $3, 'yes', $4, $5, $6, 'tracker', $7)
+        `INSERT INTO complaint_resolutions (case_id, step, rung, action, accepted, offered_at, decided_by, approved_by, source, source_id, amount) VALUES ($1, 9, $2, $3, 'yes', $4, $5, $6, 'tracker', $7, $8)
          ON CONFLICT (source, source_id) DO NOTHING`,
-        [caseId, rung, action, closed, by, approved, ref],
+        [caseId, rung, action, closed, by, approved, ref, atRisk],
       );
     }
     rankCache = null;
@@ -1532,6 +1535,9 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
               (SELECT string_agg(DISTINCT coalesce(r.rung, r.action), ', ') FROM complaint_resolutions r WHERE r.case_id = c.id) AS rungs,
               (SELECT outcome FROM complaint_outcomes o WHERE o.case_id = c.id AND o.day = 60) AS outcome_60,
               (SELECT outcome FROM complaint_outcomes o WHERE o.case_id = c.id AND o.day = 120) AS outcome_120,
+              -- The complaint on the tracker, to open it from here: the one its resolution came from, or the same Kustomer complaint.
+              coalesce((SELECT nullif(split_part(x.source_id, ':', 2), '')::bigint FROM complaint_resolutions x WHERE x.case_id = c.id AND x.source = 'tracker' LIMIT 1),
+                       (SELECT t.id FROM complaint_records t WHERE c.source = 'kustomer' AND t.source = 'kustomer' AND t.source_id = c.source_id LIMIT 1)) AS tracker_record_id,
               j.tenure_days, j.cleaner_name, j.frequency
          FROM complaint_cases c LEFT JOIN complaint_journeys j ON j.case_id = c.id
         WHERE ${where} ORDER BY c.opened_at DESC LIMIT $${params.length}`,
@@ -1614,7 +1620,26 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const baselineCosts = await many(db, `SELECT c.id, c.opened_at, k.kind, k.amount FROM complaint_cases c LEFT JOIN complaint_costs k ON k.case_id = c.id
       WHERE c.merged_into IS NULL AND c.excluded_at IS NULL AND c.opened_at > now() - interval '400 days'`);
     const readWindows = (await many(db, `SELECT window_from::text AS f, window_to::text AS t FROM complaint_runs WHERE ${RUN_READ} AND label IS DISTINCT FROM 'rules'`)).map((r) => ({ from: r.f.slice(0, 10), to: r.t.slice(0, 10) }));
-    return buildPlaybook({ baselineCosts, readWindows, cases, resolutions, costs, outcomes, solutions, reviews, reviewTotals, visits, from, to, settings, today: isoDay(now()), mining: !!solutionReader, scope });
+    // Does the playbook match the tracker? Every tracker complaint made in these dates with a
+    // Final Resolution Category, and whether it is tied to a playbook case.
+    const trackerRows = await many(db, `SELECT r.id, btrim(r.final_resolution_category) AS category,
+        EXISTS (SELECT 1 FROM complaint_resolutions x WHERE x.source = 'tracker' AND x.source_id LIKE 'record:' || r.id || ':%') AS linked
+      FROM complaint_records r
+      WHERE r.final_resolution_category IS NOT NULL AND btrim(r.final_resolution_category) <> ''
+        AND coalesce(r.complaint_created_on, r.created_at::date) >= $1::date AND coalesce(r.complaint_created_on, r.created_at::date) <= $2::date`, [from, to]).catch(() => []);
+    const trackerCheck = (() => {
+      const by = new Map();
+      for (const r of trackerRows) {
+        if (!by.has(r.category)) by.set(r.category, { category: r.category, tracker_n: 0, linked_n: 0, not_linked_ids: [] });
+        const x = by.get(r.category);
+        x.tracker_n++;
+        if (r.linked) x.linked_n++;
+        else x.not_linked_ids.push(Number(r.id));
+      }
+      const rowsOut = [...by.values()].sort((a, b) => b.tracker_n - a.tracker_n);
+      return { records: trackerRows.length, linked: trackerRows.filter((r) => r.linked).length, by_category: rowsOut };
+    })();
+    return buildPlaybook({ trackerCheck, baselineCosts, readWindows, cases, resolutions, costs, outcomes, solutions, reviews, reviewTotals, visits, from, to, settings, today: isoDay(now()), mining: !!solutionReader, scope });
   }
 
   // Clients view: who complains repeatedly, and who looks at risk of leaving right now.
