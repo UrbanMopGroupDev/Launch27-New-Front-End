@@ -8,6 +8,7 @@ import { audit } from '../inbox/service.js';
 import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, MANAGER_REVIEW_FROM, VIEW_COLUMNS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, missingToClose } from './fields.js';
 import { categoryLabel, causeLabel, causeRules, classifyRules, HARD_ROUTES } from '../complaints/taxonomy.js';
 import { createDecisions } from './decisions.js';
+import { buildCustomerProfile, toneOf } from './customer.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
@@ -114,7 +115,7 @@ export function cleanerIndex(teams) {
   return seen;
 }
 
-export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null }) {
+export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null, reports = null }) {
   const ratingDays = Number(config.ratingLinkDays) > 0 ? Number(config.ratingLinkDays) : 5;
   // Kustomer first: the tracker is Kustomer's complaint tracker, as it is. What Kustomer doesn't
   // have (the playbook card and ranked options, "What we did", client credits, the closing rules
@@ -502,6 +503,79 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     };
   }
 
+  // ---------- the customer behind a complaint ----------
+  // Their other complaints are found by any key they share: Kustomer customer, contact,
+  // Launch27 customer, or (full names only) the same customer name.
+  let nameIndex = null;
+  async function visitsFor(l27Id, name) {
+    if (!reports?.visitsSnapshot) return { visits: null, l27: l27Id, byName: false };
+    let snap;
+    try {
+      snap = await reports.visitsSnapshot();
+    } catch {
+      return { visits: null, l27: l27Id, byName: false }; // reports not built yet
+    }
+    let id = l27Id;
+    let byName = false;
+    if (!id && name && nameKey(name).includes(' ')) {
+      if (!nameIndex || nameIndex.at !== snap.taken_at) {
+        const m = new Map();
+        for (const [cid, list] of snap.byCustomer) {
+          const k = nameKey(list.at(-1)?.customer);
+          if (!k) continue;
+          m.set(k, m.has(k) && m.get(k) !== cid ? null : cid);
+        }
+        nameIndex = { at: snap.taken_at, m };
+      }
+      id = nameIndex.m.get(nameKey(name)) || null;
+      byName = !!id;
+    }
+    if (!id) return { visits: null, l27: null, byName: false };
+    const list = snap.byCustomer.get(Number(id)) || snap.byCustomer.get(String(id)) || [];
+    return { visits: list.map((v) => ({ date: v.date, at: v.at, teams: v.teams || [], revenue: v.revenue, freq: v.freq })), l27: Number(id), byName };
+  }
+
+  async function customerProfile(id) {
+    const r = await one(db, "SELECT id, customer_name, contact_id, l27_customer_id, cleaner_id, cleaner_name, source_meta->>'customer' AS kc FROM complaint_records WHERE id = $1", [id]);
+    if (!r) return null;
+    const fullName = r.customer_name && nameKey(r.customer_name).includes(' ') ? r.customer_name : null;
+    const rows = await many(
+      db,
+      `SELECT r.id, r.title, r.status, r.complaint_type, r.complaint_notes, r.complaint_created_on::text AS complaint_created_on, r.created_at,
+              r.cleaner_id, r.cleaner_name, r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client,
+              r.frequency, r.conversation_id, r.l27_customer_id, cv.channel AS channel
+         FROM complaint_records r LEFT JOIN conversations cv ON cv.id = r.conversation_id
+        WHERE r.id = $1
+           OR ($2::text IS NOT NULL AND r.source_meta->>'customer' = $2)
+           OR ($3::bigint IS NOT NULL AND r.contact_id = $3)
+           OR ($4::bigint IS NOT NULL AND r.l27_customer_id = $4)
+           OR ($5::text IS NOT NULL AND lower(btrim(r.customer_name)) = lower(btrim($5)))
+        ORDER BY r.id LIMIT 200`,
+      [id, r.kc || null, r.contact_id || null, r.l27_customer_id || null, fullName],
+    );
+    const matchedBy = [r.kc && 'Kustomer customer', r.contact_id && 'contact', r.l27_customer_id && 'Launch27 customer', fullName && 'name'].filter(Boolean);
+    // What the customer wrote: the first few incoming messages of each complaint's conversation.
+    const convIds = [...new Set(rows.map((x) => x.conversation_id).filter(Boolean).map(Number))];
+    const written = new Map();
+    if (convIds.length) {
+      const msgs = await many(db, "SELECT conversation_id, body FROM messages WHERE conversation_id = ANY($1::bigint[]) AND direction = 'in' AND kind = 'message' AND body IS NOT NULL ORDER BY created_at, id", [convIds]);
+      for (const m of msgs) {
+        const k = Number(m.conversation_id);
+        const list = written.get(k) || [];
+        if (list.length < 3) list.push(String(m.body).slice(0, 4000));
+        written.set(k, list);
+      }
+    }
+    const complaintsList = rows.map((x) => {
+      const t = toneOf({ customerText: (written.get(Number(x.conversation_id)) || []).join('\n'), notes: x.complaint_notes, title: x.title, channel: x.channel });
+      return { ...x, tone: t.tone, tone_source: t.source };
+    });
+    const l27 = r.l27_customer_id || rows.find((x) => x.l27_customer_id)?.l27_customer_id || null;
+    const v = await visitsFor(l27 ? Number(l27) : null, r.customer_name);
+    const profile = buildCustomerProfile({ record: r, complaints: complaintsList, visits: v.visits, today: today(), matchedBy: v.byName ? [...matchedBy, 'Launch27 by name'] : matchedBy });
+    return { ...profile, l27_customer_id: v.l27, contact_id: r.contact_id ? Number(r.contact_id) : null };
+  }
+
   // ---------- names -> records ----------
   // Links names that match exactly one record: staff names to logins, cleaner names to
   // Launch27 cleaners (when `teams` is given), and the cleaner set on the conversation.
@@ -667,5 +741,5 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   // Decision logging and the credits ledger (decisions.js).
   const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
 
-  return { extras, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  return { extras, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }
