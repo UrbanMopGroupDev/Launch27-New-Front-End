@@ -648,7 +648,7 @@ function Headline({ p, open }: { p: Playbook; open: Open }) {
         <div className="cmp-arm">
           <span className="small muted">No recorded response</span>
           <span className="cmp-arm-value"><N x={h.no_response} title="No recorded response: nothing on file about what we did" /></span>
-          <span className="small muted">{share(h.no_response.n, h.total.n)} of complaints have nothing on file about what we did: no refund, reclean, credit, or reply we could read. Open the list to check them.</span>
+          <span className="small muted">{share(h.no_response.n, h.total.n)} of complaints have nothing on file about what we did: no tracker resolution, refund, reclean, credit, or reply we could read. Open the list to check them. <N x={h.from_tracker} title="What we did comes from the complaint tracker's Final Resolution Category" /> take what we did from the complaint tracker.</span>
         </div>
         <div className="cmp-arm">
           <span className="small muted">Recurring clients kept</span>
