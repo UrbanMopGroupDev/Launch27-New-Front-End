@@ -202,12 +202,12 @@ describe('Complaints tracker', () => {
       const comments = { 'recent-closed': [{ id: 'c1', attributes: { body: 'Offered a bi\\-weekly discount', createdAt: '2026-11-21T10:00:00.000Z' } }, { id: 'c2', attributes: { body: '  ' } }] };
       const k = fakeKustomer(objects, comments);
       const t = createTracker({ db, config: { kustomerApiKey: 'key', l27Mode: 'live' }, fetchImpl: k.fetchImpl, log: quiet, now: () => NOW });
-      t.startLoad(user);
+      t.startLoad(user, { days: 30 });
       assert.throws(() => t.startLoad(user), /already running/);
       await t.loadDone();
       const status = t.loadStatus();
       assert.equal(status.error, null);
-      assert.deepEqual(status.result, { seen: 3, loaded: 2, kept_as_edited: 0, comments: 1, linked_conversation: 1, linked_contact: 1, linked: { users: 0, cleaners: 0 } });
+      assert.deepEqual(status.result, { seen: 3, loaded: 2, unchanged: 0, kept_as_edited: 0, comments: 1, linked_conversation: 1, linked_contact: 1, linked: { users: 0, cleaners: 0 } });
       assert.ok(k.calls.every((c) => c.startsWith('GET ')), 'Kustomer is only ever read');
 
       const rows = (await db.query("SELECT id, source_id, state, status, conversation_id, contact_id, l27_customer_id, created_at FROM complaint_records WHERE source = 'kustomer' ORDER BY source_id")).rows;
@@ -220,16 +220,50 @@ describe('Complaints tracker', () => {
       // Someone works a complaint here; a second load refreshes the untouched one only.
       await t.patch(user, Number(closed.id), { final_resolution_category: 'Reclean' });
       objects[0].attributes.custom.finalResolutionCategoryStr = 'Full Refund';
+      objects[0].attributes.updatedAt = '2026-11-25T10:00:00.000Z';
       objects[1].attributes.custom.statusStr = 'For Review';
-      t.startLoad(user);
+      objects[1].attributes.updatedAt = '2026-11-25T10:00:00.000Z';
+      t.startLoad(user, { days: 30 });
       await t.loadDone();
-      assert.deepEqual(t.loadStatus().result, { seen: 3, loaded: 1, kept_as_edited: 1, comments: 0, linked_conversation: 0, linked_contact: 0, linked: { users: 0, cleaners: 0 } });
+      assert.deepEqual(t.loadStatus().result, { seen: 3, loaded: 1, unchanged: 0, kept_as_edited: 1, comments: 0, linked_conversation: 0, linked_contact: 0, linked: { users: 0, cleaners: 0 } });
       assert.equal((await t.get(Number(closed.id))).record.final_resolution_category, 'Reclean');
       assert.equal((await t.get(Number(rows[0].id))).record.status, 'For Review');
       assert.equal((await db.query('SELECT count(*)::int AS n FROM complaint_records')).rows[0].n, 2, 'no duplicates');
 
+      // The timed sync: every complaint, ever; what Kustomer hasn't changed is skipped.
+      const before = k.calls.length;
+      t.startLoad(null, { auto: true });
+      await t.loadDone();
+      assert.deepEqual([t.loadStatus().result.loaded, t.loadStatus().result.unchanged, t.loadStatus().result.kept_as_edited], [1, 1, 1], 'old-closed is new; old-open unchanged; the edited one left alone');
+      assert.equal(k.calls.slice(before).filter((c) => c.includes('/comments')).length, 0, "comments aren't re-read for unchanged complaints");
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM complaint_records')).rows[0].n, 3);
+
       const off = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet });
       assert.throws(() => off.startLoad(user), /only connected in production/);
+      assert.equal(off.maybeSync(), false, 'no Kustomer: no sync');
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('the Kustomer copy syncs itself every 15 minutes in production', async () => {
+    const db = await freshDb();
+    try {
+      let clock = NOW;
+      const k = fakeKustomer([kobject('a', { statusStr: 'For Review' })]);
+      const t = createTracker({ db, config: { kustomerApiKey: 'key', l27Mode: 'live' }, fetchImpl: k.fetchImpl, log: quiet, now: () => clock });
+      assert.equal(t.maybeSync(), true, 'never synced: sync now');
+      assert.equal(t.maybeSync(), false, 'one at a time');
+      await t.loadDone();
+      assert.equal(t.loadStatus().sync_minutes, 15);
+      clock += 14 * 60_000;
+      assert.equal(t.maybeSync(), false);
+      clock += 2 * 60_000;
+      assert.equal(t.maybeSync(), true);
+      await t.loadDone();
+      assert.equal(t.loadStatus().result.unchanged, 1);
+      const offTimer = createTracker({ db, config: { kustomerApiKey: 'key', trackerSyncMinutes: 0 }, fetchImpl: k.fetchImpl, log: quiet });
+      assert.equal(offTimer.maybeSync(), false, '0 turns the timer off');
     } finally {
       await db.close();
     }
@@ -480,7 +514,7 @@ describe('Tracker and adjustments over the API', () => {
       await call(admin, '/api/me'); // first visit makes the users row, so a mention can find her
 
       const meta = (await call(agent, '/api/tracker/meta')).body;
-      assert.equal(meta.views.length, 13);
+      assert.equal(meta.views.length, 14);
       assert.deepEqual(meta.panels.map((p) => p.label), ['Complaint Information', 'Resolution Information', 'Approval', 'Complaint Category']);
       assert.ok(meta.fields.every((f) => !('k' in f)));
       assert.equal(meta.columns.length, 12);

@@ -8,7 +8,8 @@ export interface TrackerMeta {
   fields: TrackerField[];
   panels: { key: string; label: string }[];
   statuses: string[];
-  views: { slug: string; name: string; kind: 'complaints' | 'conversations' }[];
+  views: { slug: string; name: string; kind: 'complaints' | 'conversations'; columns: { key: string; label: string }[] }[];
+  sync_minutes: number;
   columns: { key: string; label: string }[];
   rating_days: number;
   users: { id: number; name: string | null; email: string }[];
@@ -57,7 +58,7 @@ export interface PositiveFeedback {
   contact_name: string | null;
   owner: string | null;
 }
-export interface LoadStatus { connected: boolean; running: boolean; started_at: string | null; finished_at: string | null; error: string | null; result: null | { seen: number; loaded: number; kept_as_edited: number; comments: number; linked_conversation: number; linked_contact: number; linked?: { users: number; cleaners: number } } }
+export interface LoadStatus { connected: boolean; sync_minutes: number; auto?: boolean; running: boolean; started_at: string | null; finished_at: string | null; error: string | null; result: null | { seen: number; loaded: number; unchanged?: number; kept_as_edited: number; comments: number; linked_conversation: number; linked_contact: number; linked?: { users: number; cleaners: number } } }
 export interface ConversationComplaints { complaints: Pick<ComplaintRecord, 'id' | 'title' | 'state'>[]; positive: { conversation_id: number; flagged_at: string; done_at: string | null } | null }
 
 // What has kept clients before for this kind of complaint (the Complaint playbook).
