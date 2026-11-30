@@ -90,7 +90,7 @@ export interface Playbook {
   headline: {
     total: Pick; recurring: Pick; one_time: Pick; unknown: Pick;
     recurring_kept: Pick; recurring_lost: Pick; recurring_waiting: Pick;
-    one_time_back: Pick; one_time_gone: Pick; one_time_waiting: Pick; one_time_back_later: Pick; no_response: Pick;
+    one_time_back: Pick; one_time_gone: Pick; one_time_waiting: Pick; one_time_back_later: Pick; no_response: Pick; from_tracker: Pick;
     cost: { total: number; with_cost: Pick; avg_given: number | null; avg_all: number | null; refunds: number; recleans: number; credits: number; damage: number };
     low_reviews: Pick; reviews_connected: boolean;
     first_reply_hours: number | null; first_reply_n: number;
@@ -348,6 +348,7 @@ export const OUTCOME_LABEL: Record<string, string> = { saved: 'Saved', partial_s
 export const RUNG_NAME: Record<string, string> = {
   L0: 'Apology only', L1: '$5 credit', L2: '$10 credit', L3: 'Reclean', L4: 'Small refund (up to ~20%)', L5: 'Partial refund (~25–40%)', L6: 'Half refund', L7: 'Full refund (over half)',
   damage_reimbursement: 'Damage reimbursement', damage: 'Damage reimbursement', refund: 'Refund', credit: 'Credit', reclean_full: 'Reclean', reclean_spot: 'Spot reclean', apology: 'Apology only',
+  complimentary_clean: 'Complimentary clean', discount_next: 'Discount on next clean', free_add_on: 'Free add-on', other: 'Something else',
 };
 export const whatWeDid = (rungs: string | null) => (rungs ? [...new Set(rungs.split(', ').map((r) => RUNG_NAME[r] || r))].join(', ') : 'No recorded response');
 export const TONE_LABEL: Record<string, string> = { mild: 'Mild', frustrated: 'Frustrated', angry: 'Angry', threat_leave: 'Threatens to leave', threat_review: 'Threatens a review' };
