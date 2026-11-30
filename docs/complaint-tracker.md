@@ -80,6 +80,19 @@ view "Closed - Awaiting Manager Review": Closed since Nov 27, 2026 (`MANAGER_REV
 Manager Approval, newest closed first, with Closed Date, Closed By, Final Resolution and MIA
 columns. A manager signs off by picking themselves as Manager Approval (and can correct the MIA).
 
+**Customer** (on every complaint, first; always on). Who is behind the complaint
+(`server/src/tracker/customer.js`, `GET /api/tracker/complaints/:id/customer`):
+
+| Shows | How |
+| --- | --- |
+| Complaints | Their other complaints, found by any shared key: Kustomer customer, contact, Launch27 customer, or the same full customer name. Count, last 12 months, typical gap |
+| High complainer | By rate: complaints per 10 cleans over 12 months. **High**: 2+ complaints and 1+ per 10 cleans; **Complains often**: 2+ and 0.5+ per 10. With no Launch27 cleans, by count (3+ high, 2 often) (`LEVEL_RULES`) |
+| Tone now | The playbook's tone rules (Calm, Frustrated, Angry, Threatening to leave, Threatening a review) on the customer's first messages in the complaint's conversation; else the complaint's notes. Calls aren't transcribed, so a phone complaint is read from the agent's notes and says so. Trend against their last complaint, and the worst so far |
+| Value | Spend and cleans in 12 months and plan, from Launch27's visit snapshot (by Launch27 customer, or a unique name match); Kustomer's LTV beside it |
+| Given before | Manager Impact Assessment dollars and Final Resolution Categories on their earlier complaints |
+| Cleaner pattern | Same cleaner in most of their complaints, or different ones; whether this cleaner was on earlier ones |
+| Still with us? | Cleans after each past complaint, and the last clean (booking within 45 days, slowing to 90, stopped after) |
+
 **Views** (Kustomer's searches under "Complaint Tracking", with live counts):
 
 | View | Shows |
