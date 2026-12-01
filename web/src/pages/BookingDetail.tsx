@@ -12,6 +12,7 @@ import { Avatar, Stepper } from '../inbox/Customer360';
 import { inbox } from '../inbox/api';
 import { visitStatus } from '../lib/customer360';
 import { fmtDateTime, fmtMoney, fmtTime } from '../format';
+import { useCanWrite } from '../hooks';
 
 // Same data Launch27's /admin/bookings/:id/edit loads:
 //   GET /v1/staff/bookings/:id
@@ -36,6 +37,7 @@ export function BookingDetailPage() {
   const locId = booking.data?.location?.id;
   const catalog = useQuery({ queryKey: ['booking-services', locId], queryFn: () => l27<CatalogService[]>('/v1/booking/services', { location_id: locId! }), enabled: !!locId, staleTime: 30 * 60_000 });
   const params = useQuery({ queryKey: ['pricing-parameters'], queryFn: () => l27All<CatalogParam>('/v1/staff/pricing_parameters'), staleTime: 30 * 60_000 });
+  const canWrite = useCanWrite();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -150,6 +152,10 @@ export function BookingDetailPage() {
                       <div><span className="muted small">{manual ? 'Booked (set manually)' : 'Booked'}</span><b>{booked != null ? hm(booked) : '—'}</b></div>
                       {crew > 1 && <div className="bd-crew"><span className="muted small">Crew</span><b>About {crew} cleaners</b><span className="small muted">~{hm(Math.round((recommended ?? booked ?? 0) / crew))} each</span></div>}
                     </div>
+                    {/* Shown, like Edit, only when saving to Launch27 is on and Launch27 allows changing this booking. */}
+                    {canWrite && b.actions?.edit && (
+                      <Link to={`/bookings/${b.id}/edit#duration`} className="button secondary bd-duration-edit">Change duration</Link>
+                    )}
                   </div>
                 )}
                 {(b.teams?.length ? b.teams : [{ id: undefined, title: undefined }]).map((team, i) => (
