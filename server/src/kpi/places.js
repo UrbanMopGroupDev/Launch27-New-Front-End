@@ -8,7 +8,7 @@
 //   - stars are known for a new review only when Google includes it in those 5;
 //   - history up to the dated Google Takeout export comes from the export (exact).
 // Kept per review shown: id, date, stars, the reviewer's public name, the comment and its Google
-// link, for the KPI drill-down (the page is limited to KPI_EMAILS in production).
+// link, for the KPI drill-down (shown to everyone signed in; the reviews are public on Google).
 import { localDate } from '../schedule/rules.js';
 import { KPI_SOURCES } from './config.js';
 
