@@ -98,3 +98,12 @@ Defined in the admin app, same pattern (see `docs/API.md` for the read side):
 | Customer phones, addresses, tags | `/v1/staff/customers/:id/phones`, `/addresses/:id`, `/tags` |
 | Slot setup per location | `PUT /v1/staff/locations/setup`, `PUT /v1/staff/locations/:id` |
 | Settings | `PUT /v1/staff/{services,frequencies,discounts,sales_taxes,tags,checklists,wage_methods,tasks,staff}/:id` |
+
+## Booking length (`duration`)
+
+Every create and edit sends the booking's length in minutes as `duration`. Launch27 makes a booking
+saved without one 0 minutes long. The booking form's **Length** field sets it: on an edit it starts at
+the booking's own length; on a new booking it follows the hourly service's hours, else Launch27's
+recommended length (service, extras and rooms, as on the booking page), until someone picks one.
+Changing an hourly service's hours makes the length follow the hours again. "Use <recommended>"
+puts Launch27's recommendation back.

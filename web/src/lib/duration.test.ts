@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { crewFor, recommendedMinutes } from './duration';
+import { bookingLength, crewFor, hoursText, lengthOptions, recommendedMinutes } from './duration';
 
 const services = [{ id: 1, duration: 240, extras: [{ id: 10, duration: 90 }, { id: 11, duration: 30, quantity_based: true }] }];
 const params = [{ id: 100, duration: 30 }, { id: 101, duration: 20 }];
@@ -18,5 +18,28 @@ describe('recommended duration', () => {
   });
   test('crew size: 1 up to 7 h, 2 up to 10.5 h, then 3', () => {
     expect([crewFor(6 * 60), crewFor(7 * 60), crewFor(10 * 60), crewFor(11 * 60)]).toEqual([1, 2, 2, 3]);
+  });
+});
+
+describe('booking length sent to Launch27', () => {
+  test('a length someone set wins over hourly hours and the recommendation', () => {
+    expect(bookingLength(200, [180], 240)).toBe(200);
+  });
+  test('otherwise the hourly service hours, else the recommended length', () => {
+    expect(bookingLength(null, [180, 240], 300)).toBe(240);
+    expect(bookingLength(null, [undefined], 210)).toBe(210);
+    expect(bookingLength(0, [], 150)).toBe(150);
+  });
+  test('nothing known: no length (never 0)', () => {
+    expect(bookingLength(null, [], null)).toBeNull();
+    expect(bookingLength(null, [0], 0)).toBeNull();
+  });
+  test('options run 30 min to 12 h in 15-minute steps and keep an odd current length', () => {
+    const o = lengthOptions(205);
+    expect(o[0]).toBe(30);
+    expect(o[o.length - 1]).toBe(720);
+    expect(o).toContain(205);
+    expect(hoursText(150)).toBe('2h 30m');
+    expect(hoursText(180)).toBe('3h');
   });
 });
