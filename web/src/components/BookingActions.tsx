@@ -18,8 +18,15 @@ export function BookingActions({ booking, onDone, editLink }: { booking: Booking
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!canWrite) return null;
   const actions = booking.actions || {};
+  // Saving to Launch27 is off: show Edit, locked, so people know where it will be.
+  if (!canWrite) {
+    return actions.edit ? (
+      <div className="actions">
+        <button type="button" disabled title="Editing is off for now. Make changes in Launch27.">Edit</button>
+      </div>
+    ) : null;
+  }
 
   const run = async (fn: () => Promise<unknown>, summary?: string) => {
     setBusy(true);
