@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { bookingLength, crewFor, hoursText, lengthOptions, recommendedMinutes } from './duration';
+import { bookingLength, crewFor, hoursText, parseLength, recommendedMinutes } from './duration';
 
 const services = [{ id: 1, duration: 240, extras: [{ id: 10, duration: 90 }, { id: 11, duration: 30, quantity_based: true }] }];
 const params = [{ id: 100, duration: 30 }, { id: 101, duration: 20 }];
@@ -34,12 +34,13 @@ describe('booking length sent to Launch27', () => {
     expect(bookingLength(null, [], null)).toBeNull();
     expect(bookingLength(null, [0], 0)).toBeNull();
   });
-  test('options run 30 min to 12 h in 15-minute steps and keep an odd current length', () => {
-    const o = lengthOptions(205);
-    expect(o[0]).toBe(30);
-    expect(o[o.length - 1]).toBe(720);
-    expect(o).toContain(205);
-    expect(hoursText(150)).toBe('2h 30m');
-    expect(hoursText(180)).toBe('3h');
+  test('a manual length typed as hh:mm, h:mm or hours', () => {
+    expect(parseLength('03:30')).toBe(210);
+    expect(parseLength('3:15')).toBe(195);
+    expect(parseLength('4')).toBe(240);
+    expect(parseLength('2.5')).toBe(150);
+    expect(parseLength('3:07')).toBe(185);
+    expect([parseLength(''), parseLength('abc'), parseLength('0:00'), parseLength('25:00')]).toEqual([null, null, null, null]);
+    expect([hoursText(150), hoursText(180)]).toEqual(['2h 30m', '3h']);
   });
 });

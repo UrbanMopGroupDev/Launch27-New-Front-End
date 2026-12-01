@@ -57,10 +57,17 @@ export function bookingLength(set: number | null | undefined, hourlyMinutes: (nu
   return recommended != null && recommended > 0 ? Math.round(recommended) : null;
 }
 
-// Lengths offered on the booking form: 30 min to 12 h in 15-minute steps, plus the current one.
-export function lengthOptions(current: number | null): number[] {
-  const steps = Array.from({ length: 47 }, (_, i) => 30 + i * 15);
-  return [...new Set([...steps, ...(current && current > 0 ? [current] : [])])].sort((a, b) => a - b);
+// A length typed as Launch27's Manual duration: "03:30", "3:30", "3" (hours) or "3.5" (hours). Minutes from 5
+// to 24 h, rounded to 5 (Launch27 wants a multiple of 5). null: not a length.
+export function parseLength(text: string): number | null {
+  const t = text.trim();
+  let m: number | null = null;
+  const hm = t.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (hm) m = Number(hm[1]) * 60 + Number(hm[2]);
+  else if (/^\d{1,2}(\.\d+)?$/.test(t)) m = Number(t) * 60;
+  if (m == null || !Number.isFinite(m)) return null;
+  m = Math.round(m / 5) * 5;
+  return m >= 5 && m <= 24 * 60 ? m : null;
 }
 
 export const hoursText = (m: number) => (m % 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m / 60}h`);
