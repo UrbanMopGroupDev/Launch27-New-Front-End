@@ -142,6 +142,10 @@ its own `SESSION_SECRET`; never copy one between environments.
   snapshot. Forward-looking numbers (hours filled, lopsided weeks, unassigned) come from the
   scheduling planner. Admins can rebuild with "Refresh now".
 - Cleaner pay is only returned by the API to admins.
+- Cleaner reports 2.0 has two re-clean columns, both from Launch27 visits on the "Reclean" service:
+  **Caused a re-clean** counts against every cleaner on the client's last clean before the re-clean
+  (within 30 days; a later clean in between takes it instead), not whoever went back.
+  **Did re-cleans** counts the cleaners who went back, for anyone's clean, and is not a mark against them.
 - Production needs the same `L27_SYNC_EMAIL` / `L27_SYNC_PASSWORD` for the nightly build.
 
 ## Local development
