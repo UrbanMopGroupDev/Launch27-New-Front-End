@@ -903,7 +903,7 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
       const id = nextId++;
       const c = customers.find((x) => x.id === body?.user?.id) || customers[0];
       const base = makeBooking(dayIndex(String(body?.service_date || '').slice(0, 10)) * 100, String(body?.service_date || dateOf(0)).slice(0, 10), rng(id));
-      created.set(id, { ...base, id, user: { id: c.id, name: `${c.first_name} ${c.last_name}`, email: c.email }, service_date: torontoToUtc(body?.service_date), staff_notes: body?.staff_notes || null, customer_notes: body?.customer_notes || null, teams: (body?.teams || []).map((tid) => teamPayload({ id: Number(tid), hours: 3, share: 22 })), time_tracking: [], feedback: null, completed: false, charges: { charged: [], onhold: [], refunded: [], marked_paid: [], outstanding: 0 }, ...pricedFromBody(body, base) });
+      created.set(id, { ...base, id, user: { id: c.id, name: `${c.first_name} ${c.last_name}`, email: c.email }, service_date: torontoToUtc(body?.service_date), staff_notes: body?.staff_notes || null, customer_notes: body?.customer_notes || null, teams: (body?.teams || []).map((tid) => teamPayload({ id: Number(tid), hours: 3, share: 22 })), time_tracking: [], feedback: null, completed: false, charges: { charged: [], onhold: [], refunded: [], marked_paid: [], outstanding: 0 }, ...pricedFromBody(body, base), duration: Number(body?.duration) || 0 });
       return [200, { id }];
     }
     if ((m = path.match(/^\/v1\/staff\/bookings\/(\d+)(\/[a-z_]+)?$/))) {
@@ -915,6 +915,8 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
         const patch = { staff_notes: body?.staff_notes ?? b.staff_notes, customer_notes: body?.customer_notes ?? b.customer_notes };
         if (body?.service_date) patch.service_date = torontoToUtc(body.service_date);
         Object.assign(patch, pricedFromBody(body, b));
+        // Launch27 keeps the duration a save sends, and makes the booking 0 minutes when it sends none.
+        patch.duration = Number(body?.duration) || 0;
         if (Array.isArray(body?.teams)) patch.teams = body.teams.map((t) => teamPayload(typeof t === 'object' ? t : { id: t, hours: b.duration / 60, share: 22 }));
         overlay.set(id, { ...overlay.get(id), ...patch });
         return [200, findBooking(id)];
