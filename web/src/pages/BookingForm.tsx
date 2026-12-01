@@ -766,11 +766,14 @@ export function BookingFormPage() {
 function DurationPicker({ auto, partial, manual, length, onChange }: { auto: number | null; partial: boolean; manual: boolean; length: number | null; onChange: (minutes: number | null) => void }) {
   const toText = (m: number | null) => (m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
   const [text, setText] = useState(toText(manual ? length : auto));
+  // Opened from the booking page's "Change duration": bring Duration into view once.
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (window.location.hash === '#duration') ref.current?.scrollIntoView({ block: 'center' }); }, []);
   useEffect(() => { if (!manual) setText(toText(auto)); }, [auto, manual]);
   const typed = parseLength(text);
   const long = (m: number) => `${Math.floor(m / 60)} hours ${m % 60} minutes`;
   return (
-    <div className="bf-duration">
+    <div className="bf-duration" id="duration" ref={ref}>
       <span className="bf-duration-label">Duration</span>
       <div className="bf-duration-opts">
         <label className="check">
