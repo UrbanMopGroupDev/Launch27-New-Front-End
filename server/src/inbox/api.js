@@ -1343,6 +1343,23 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.json({ saved: true });
   }));
 
+  // Who the caller is in Launch27, when the inbox doesn't already say so. A contact the inbox
+  // has but never linked (e.g. someone who emailed first, saved without a name) is also looked
+  // up by its own emails, so a client whose Launch27 phone is written differently is still found.
+  async function lookupL27(bearer, kind, value, contacts) {
+    if (!contacts.length) return l27.identify(bearer, kind, value);
+    const c = contacts[0];
+    if (c.l27_customer_id || c.l27_team_id || c.caller_flag || (c.roles || []).includes('system')) return null;
+    const direct = await l27.identify(bearer, kind, value);
+    if (direct) return direct;
+    const emails = await many(db, "SELECT value FROM contact_identities WHERE contact_id = $1 AND kind = 'email' ORDER BY id LIMIT 3", [c.id]);
+    for (const e of emails) {
+      const hit = await l27.identify(bearer, 'email', e.value);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   // Screen pop: who is calling?
   r.get('/lookup', wrap(async (req, res) => {
     // Real logins outside production: no real caller's number is looked up here. Test calls
@@ -1353,7 +1370,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     if (!value) return res.json({ contacts: [], l27: null });
     const contacts = await svc.contactsByIdentity(db, kind, value);
     const open = contacts.length ? await many(db, "SELECT id, channel, subject FROM conversations WHERE contact_id = ANY($1::bigint[]) AND status <> 'done' ORDER BY last_message_at DESC LIMIT 5", [contacts.map((c) => c.id)]) : [];
-    res.json({ contacts, open, l27: contacts.length ? null : await l27.identify(req.bearer, kind, value) });
+    res.json({ contacts, open, l27: await lookupL27(req.bearer, kind, value, contacts) });
   }));
 
   r.use((err, req, res, _next) => {
