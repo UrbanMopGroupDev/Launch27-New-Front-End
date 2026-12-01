@@ -603,7 +603,7 @@ describe('kpi service', () => {
     assert.notEqual((await kpi.scorecard()).tiles.find((t) => t.kpi === 'reviews').value, 7);
     await db.close();
   });
-  test('production: nothing synthetic, every tile is No data, no manual entry, and only KPI_EMAILS get in', async () => {
+  test('production: nothing synthetic, every tile is No data, no manual entry, and everyone signed in gets in', async () => {
     const db = await openDb({});
     const config = loadConfig({ APP_ENV: 'production', KPI_EMAILS: 'Boss@Example.com' });
     const kpi = createKpi({ db, config, log: quiet, now: () => NOW });
@@ -615,7 +615,7 @@ describe('kpi service', () => {
     assert.equal((await kpi.scorecard({ outage: 'google_stale' })).outage, null);
     await assert.rejects(kpi.saveManualReviews({ month: '2026-10', entry: { new_reviews: 1, avg_rating: 5, alltime_avg: 5, alltime_count: 1 } }), { status: 403 });
     assert.equal(canSeeKpi(config, 'boss@example.com'), true);
-    assert.equal(canSeeKpi(config, 'someone@example.com'), false);
+    assert.equal(canSeeKpi(config, 'someone@example.com'), true); // open to the whole team
     assert.equal(canSeeKpi(loadConfig({ APP_ENV: 'staging' }), 'anyone@example.com'), true);
     await db.close();
   });

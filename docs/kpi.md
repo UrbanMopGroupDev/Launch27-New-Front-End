@@ -179,8 +179,9 @@ Click the Google reviews tile, or one of its details, to see the reviews for the
 
 ## Who sees it
 
-Dev and QA: everyone who can sign in. Production: only the logins in `KPI_EMAILS`
-(comma-separated; empty means nobody), because it carries financial figures.
+Everyone who can sign in, in every environment, including production (opened to the whole
+team on 2026-12-01). The figures include revenue and margins, so anyone with a login sees them.
+`KPI_EMAILS` is no longer read and can be deleted from Railway.
 
 ## Dev and QA extras
 
