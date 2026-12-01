@@ -14,10 +14,10 @@ import { loadConfig } from '../src/config.js';
 const quiet = { info() {}, warn() {}, error() {} };
 let nextId = 1;
 // A visit at 9am Toronto. teams: [[id, onsiteMin]]; checkinAfter: minutes after the start.
-function V(date, cust, teams, { service = 'Standard Cleaning', checkinAfter = 10, duration = 180, rating = null, rate = 22, company = null } = {}) {
+function V(date, cust, teams, { service = 'Standard Cleaning', checkinAfter = 10, duration = 180, rating = null, rate = 22, company = null, window = 60 } = {}) {
   const start = Date.parse(`${date}T14:00:00Z`);
   const checkin = new Date(start + checkinAfter * 60_000).toISOString();
-  const booking = { id: nextId++, service_date: `${date}T14:00:00Z`, arrival_window: 60, duration, frequency: { name: 'Biweekly' }, services: [{ name: service }], user: { id: cust, name: `Client ${cust}`, company_name: company }, summary: { revenue: 200 }, teams: teams.map(([id]) => ({ id, title: `(1)(F)Cleaner ${id}`, hours: duration / 60 / teams.length, share: rate })) };
+  const booking = { id: nextId++, service_date: `${date}T14:00:00Z`, arrival_window: window, duration, frequency: { name: 'Biweekly' }, services: [{ name: service }], user: { id: cust, name: `Client ${cust}`, company_name: company }, summary: { revenue: 200 }, teams: teams.map(([id]) => ({ id, title: `(1)(F)Cleaner ${id}`, hours: duration / 60 / teams.length, share: rate })) };
   const tt = { id: booking.id, teams: teams.map(([id, onsite]) => ({ id, earned: 66, time_tracking: { checkin_at: checkin, checkout_at: onsite == null ? null : new Date(Date.parse(checkin) + onsite * 60_000).toISOString() } })) };
   const fb = rating == null ? null : { feedback: { rating, comment: 'x', rated_at: checkin } };
   return slimReportVisit(booking, tt, fb);
@@ -105,7 +105,7 @@ describe('raise: drops and reliability', () => {
 });
 
 describe('raise: timing rules', () => {
-  test('homemaking on time = start + 10 min; residential = first 15 min of the window', () => {
+  test('homemaking on time = start + 10 min; residential = by the end of the arrival window', () => {
     const home = V('2026-10-05', 1, [[7, 120]], { service: 'Carefor Homemaking', checkinAfter: 15, duration: 120 });
     assert.equal(home.partner_kind, 'homemaking');
     assert.equal(timing(home, home.teams[0], V2).onTime, false);
@@ -113,9 +113,23 @@ describe('raise: timing rules', () => {
     assert.equal(timing(homeOk, homeOk.teams[0], V2).onTime, true);
     const res = V('2026-10-05', 2, [[7, 180]], { checkinAfter: 15 });
     assert.equal(timing(res, res.teams[0], V2).onTime, true);
-    const resLate = V('2026-10-05', 2, [[7, 180]], { checkinAfter: 40 });
+    // 9–10am window: 9:42 and 10:00 are on time; 10:27 is 27 min late.
+    const inWindow = V('2026-10-05', 2, [[7, 180]], { checkinAfter: 42 });
+    assert.equal(timing(inWindow, inWindow.teams[0], V2).onTime, true, 'late in the window is still on time');
+    const atEnd = V('2026-10-05', 2, [[7, 180]], { checkinAfter: 60 });
+    assert.equal(timing(atEnd, atEnd.teams[0], V2).onTime, true, 'checked in as the window closes');
+    const resLate = V('2026-10-05', 2, [[7, 180]], { checkinAfter: 87 });
     assert.equal(timing(resLate, resLate.teams[0], V2).onTime, false);
-    assert.equal(timing(resLate, resLate.teams[0], V2).late, 25, 'minutes past the 15-minute mark');
+    assert.equal(timing(resLate, resLate.teams[0], V2).late, 27, 'minutes past the end of the window');
+    // The booking's own window: 9–11am allows 10:30; 9–9:30 makes 9:40 ten minutes late.
+    const wide = V('2026-10-05', 2, [[7, 180]], { checkinAfter: 90, window: 120 });
+    assert.equal(timing(wide, wide.teams[0], V2).onTime, true);
+    const narrow = V('2026-10-05', 2, [[7, 180]], { checkinAfter: 40, window: 30 });
+    assert.equal(timing(narrow, narrow.teams[0], V2).late, 10);
+    // The flag names the window.
+    const s = { last40: Array.from({ length: 20 }, (_, i) => ({ late: i < 5 ? 27 : 0, long: false, early: false })), unhappyRecent: 0 };
+    assert.equal(flagsFor(s, null, null, V2).find((f) => f.kind === 'late').detail, 'Arrived after the arrival window on 5 of the last 20 visits, 27 min after it on average');
+    assert.equal(flagsFor(s, null).find((f) => f.kind === 'late').detail, 'Late on 5 of the last 20 visits, 27 min on average', "Leslie's wording unchanged");
   });
 
   test('finished early excludes homemaking and split team jobs', () => {
@@ -347,7 +361,10 @@ describe('Cleaner reports 2.0 next to Leslie\'s', () => {
   test("Leslie's rules are unchanged: on time = by the window end + 5 min; runs long is absolute", () => {
     const v = V('2026-10-05', 1, [[7, 180]], { checkinAfter: 40 });
     assert.equal(timing(v, v.teams[0]).onTime, true, "Leslie's: 40 min in is inside the 60-min window");
-    assert.equal(timing(v, v.teams[0], V2).onTime, false, '2.0: past the first 15 minutes');
+    assert.equal(timing(v, v.teams[0], V2).onTime, true, '2.0: inside the window too');
+    const after = V('2026-10-05', 1, [[7, 180]], { checkinAfter: 63 });
+    assert.equal(timing(after, after.teams[0]).onTime, true, "Leslie's: 3 min past the window is within her 5-min grace");
+    assert.equal(timing(after, after.teams[0], V2).late, 3, '2.0: no grace past the window');
     const mk = (n) => ({ last40: Array.from({ length: 40 }, (_, i) => ({ late: 0, long: i < n * 40, early: false })), unhappyRecent: 0 });
     const stats = new Map([[1, mk(0.5)], [2, mk(0.55)], [3, mk(0.6)]]);
     assert.equal(flagsFor(stats.get(1), null, teamLong(stats)).some((f) => f.label === 'Often runs long'), true, "Leslie's flag is absolute");
