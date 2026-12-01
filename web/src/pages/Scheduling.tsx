@@ -7,6 +7,10 @@ import { segmentsApi } from '../segments/api';
 import { assignAsking, scheduleApi, type Candidate, type Change, type ChangeKind, type ClientPrefs, type Overview, type Series, type Slot, type Visit } from '../schedule/api';
 import { FreqPill, Reasons, ScheduleStatus, niceDate, CleanerDot } from '../schedule/ui';
 import { DROP_REASONS, reportsApi } from '../reports/api';
+import { l27 } from '../api';
+import { TIMEZONE } from '../format';
+import type { Booking } from '../types';
+import { RHYTHM_DAYS, RHYTHM_LABEL, gapLabel, seriesAfterMove, weekdayOf, type SeriesDate } from '../lib/moveVisit';
 
 type Tab = 'changes' | 'capacity' | 'continuity' | 'find';
 const TABS: [Tab, string][] = [['changes', 'Changes to handle'], ['capacity', 'Capacity'], ['continuity', 'Same cleaner'], ['find', 'Find a slot']];
@@ -64,7 +68,7 @@ function rescheduleFrom(params: URLSearchParams): Reschedule | undefined {
   const next = params.get('next') || '';
   if (!bookingId || !next.startsWith('/bookings/')) return undefined; // only ever back to a booking form
   const kind = params.get('freq');
-  return { bookingId, next, hours: Number(params.get('hours')) || undefined, kind: (['weekly', 'bi', 'monthly', 'one'].includes(kind || '') ? kind : undefined) as Visit['kind'] | undefined, current: params.get('current') || undefined };
+  return { bookingId, next, hours: Number(params.get('hours')) || undefined, kind: (['weekly', 'bi', 'tri', 'monthly', 'one'].includes(kind || '') ? kind : undefined) as Visit['kind'] | undefined, current: params.get('current') || undefined };
 }
 function FindFromLink({ customerId, reschedule, name }: { customerId: number | null; reschedule?: Reschedule; name?: string | null }) {
   // Partner clients (negative ids, one per address) aren't customers in Launch27: the link names them.
@@ -564,32 +568,50 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
   const [customer, setCustomer] = useState<{ id: number; name: string } | null>(presetCustomer || null);
   const [q, setQ] = useState('');
   const [hours, setHours] = useState(reschedule?.hours || 3);
-  // Rescheduling starts with "just this visit" (one-time); pick the rhythm to move this and future visits.
-  const [kind, setKind] = useState<Visit['kind']>(reschedule ? 'one' : 'bi');
+  const [freq, setFreq] = useState<Visit['kind']>('bi');
   const [from, setFrom] = useState('');
   const [days, setDays] = useState<number[]>([]);
   const [time, setTime] = useState<'any' | 'am' | 'pm'>('any');
   // Asked when a client is picked (e.g. rescheduling): their usual cleaner only, or anyone.
   const [who, setWho] = useState<'same' | 'any' | null>(null);
+  // Moving a visit of a series: just this one, or this and all future visits.
+  const recurring = !!reschedule?.kind && reschedule.kind !== 'one';
+  const [scope, setScope] = useState<'only' | 'future'>('only');
+  const kind: Visit['kind'] = reschedule ? (recurring && scope === 'future' ? reschedule.kind! : 'one') : freq;
+  const currentDay = reschedule?.current ? new Date(reschedule.current).toLocaleDateString('en-CA', { timeZone: TIMEZONE }) : null;
+  const currentWeekday = currentDay ? weekdayOf(currentDay) : null;
+  // The series' next dates as Launch27 has them, for "this visit only".
+  const upcoming = useQuery({ queryKey: ['booking', String(reschedule?.bookingId), 'recurring'], queryFn: () => l27<Booking[] | null>(`/v1/staff/bookings/${reschedule!.bookingId}/recurring`, { mode: 'next' }), enabled: recurring, staleTime: 60_000 });
+  const upcomingDays = (upcoming.data || []).filter((b) => b.service_date && b.active !== false).map((b) => new Date(b.service_date!).toLocaleDateString('en-CA', { timeZone: TIMEZONE }));
   const search = useQuery({ queryKey: ['schedule', 'customer-search', q], queryFn: () => segmentsApi.customers({ q, limit: 6 }), enabled: q.trim().length >= 2 && !customer });
-  const slots = useMutation({ mutationFn: (override?: 'same' | 'any') => scheduleApi.findSlots({ customer_id: customer?.id, duration: Math.round(hours * 60), kind, from: from || undefined, weekdays: days.length ? days : undefined, earliest: time === 'pm' ? 12 * 60 : 0, latest: time === 'am' ? 12 * 60 + 30 : 24 * 60, cleaner: (override ?? who) === 'same' ? 'same' : 'any', booking_id: reschedule?.bookingId }) });
+  const slots = useMutation({ mutationFn: (o?: { who?: 'same' | 'any'; from?: string }) => scheduleApi.findSlots({ customer_id: customer?.id, duration: Math.round(hours * 60), kind, from: (o?.from ?? from) || undefined, weekdays: days.length ? days : undefined, earliest: time === 'pm' ? 12 * 60 : 0, latest: time === 'am' ? 12 * 60 + 30 : 24 * 60, cleaner: (o?.who ?? who) === 'same' ? 'same' : 'any', booking_id: reschedule?.bookingId }) });
   const needWho = !!customer && !who;
-  const anyInstead = () => { setWho('any'); slots.mutate('any'); };
+  const anyInstead = () => { setWho('any'); slots.mutate({ who: 'any' }); };
+  const searchFrom = (d: string) => { setFrom(d); slots.mutate({ from: d }); };
   const moveTo = (s: Slot) => {
     const [path, qs] = reschedule!.next.split('?');
     const q = new URLSearchParams(qs || '');
     q.set('date', s.date);
     q.set('time', `${String(Math.floor(s.start / 60)).padStart(2, '0')}:${String(s.start % 60).padStart(2, '0')}`);
     q.set('team', String(s.cleaner.id));
-    if (kind !== 'one' && reschedule!.kind && reschedule!.kind !== 'one') q.set('future', '1'); else q.delete('future');
+    if (kind !== 'one' && recurring) q.set('future', '1'); else q.delete('future');
     navigate(`${path}?${q.toString()}`);
   };
   const book = (s: Slot) => navigate(`/bookings/new?${new URLSearchParams({ ...(customer ? { customer: String(customer.id) } : {}), date: s.date, time: `${String(Math.floor(s.start / 60)).padStart(2, '0')}:${String(s.start % 60).padStart(2, '0')}`, team: String(s.cleaner.id), freq: kind })}`);
+  const first = customer?.name.split(' ')[0] || 'the client';
+  const dayName = currentWeekday != null ? DAY_NAMES[currentWeekday] : null;
+  const whoAsk = customer && (
+    <div className="sch-who-ask" role="group" aria-label="Cleaner preference">
+      <span className="small seg-traits-label">{reschedule ? '1. ' : ''}Ask {first}: keep their usual cleaner, or is someone else fine?</span>
+      <button className={who === 'same' ? 'chip-btn active' : 'chip-btn'} aria-pressed={who === 'same'} onClick={() => setWho('same')}>Usual cleaner only</button>
+      <button className={who === 'any' ? 'chip-btn active' : 'chip-btn'} aria-pressed={who === 'any'} onClick={() => setWho('any')}>Any cleaner</button>
+    </div>
+  );
   return (
     <div className="sch-tab sch-find">
       <section className="card sch-find-form">
-        <h2>{reschedule ? `Reschedule booking #${reschedule.bookingId}` : 'Find the best slot'}</h2>
-        {reschedule && <p className="muted small">{reschedule.current ? `Now ${niceDate(reschedule.current.slice(0, 10))}. ` : ''}Pick a new time; you'll confirm the change on the booking before anything is saved.{reschedule.kind && reschedule.kind !== 'one' ? ' One-time moves just this visit; choose their rhythm to move this and future visits.' : ''}</p>}
+        <h2>{reschedule ? `Move booking #${reschedule.bookingId}` : 'Find the best slot'}</h2>
+        {reschedule && <p className="muted small">{currentDay ? `Now ${niceDate(currentDay)}. ` : ''}Ask the client the questions below, then pick a slot. You'll confirm the change on the booking before anything is saved.</p>}
         <label>Client
           {customer ? (
             <span className="sch-picked">{customer.name} <button className="link" onClick={() => { setCustomer(null); setWho(null); }}>change</button></span>
@@ -604,27 +626,54 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
             </>
           )}
         </label>
-        <div className="sch-find-grid">
-          <label>How often
-            <select value={kind} onChange={(e) => setKind(e.target.value as Visit['kind'])}>
-              <option value="weekly">Weekly</option><option value="bi">Biweekly</option><option value="monthly">Monthly (every 4 weeks)</option><option value="one">One-time</option>
-            </select>
-          </label>
-          <label>Length (hours)<input type="number" min={1} max={10} step={0.5} value={hours} onChange={(e) => setHours(Number(e.target.value))} /></label>
-          <label>Starting from<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-        </div>
-        <div className="seg-filter">
-          <span className="small seg-traits-label">Days</span>
-          {DAYS.map(([d, l]) => <button key={d} className={days.includes(d) ? 'chip-btn active' : 'chip-btn'} onClick={() => setDays(days.includes(d) ? days.filter((x) => x !== d) : [...days, d])}>{l}</button>)}
-          <span className="small seg-traits-label">Time</span>
-          {(['any', 'am', 'pm'] as const).map((t) => <button key={t} className={time === t ? 'chip-btn active' : 'chip-btn'} onClick={() => setTime(t)}>{t === 'any' ? 'Any' : t === 'am' ? 'Morning' : 'Afternoon'}</button>)}
-        </div>
-        {customer && (
-          <div className="sch-who-ask" role="group" aria-label="Cleaner preference">
-            <span className="small seg-traits-label">Ask {customer.name.split(' ')[0]}: keep their usual cleaner, or any cleaner?</span>
-            <button className={who === 'same' ? 'chip-btn active' : 'chip-btn'} aria-pressed={who === 'same'} onClick={() => setWho('same')}>Usual cleaner only</button>
-            <button className={who === 'any' ? 'chip-btn active' : 'chip-btn'} aria-pressed={who === 'any'} onClick={() => setWho('any')}>Any cleaner</button>
+        {reschedule ? (
+          <div className="sch-move-asks">
+            {whoAsk}
+            <div className="sch-move-ask" role="group" aria-label="Time of day">
+              <span className="small seg-traits-label">2. Morning, afternoon, or either?</span>
+              {(['am', 'pm', 'any'] as const).map((t) => <button key={t} className={time === t ? 'chip-btn active' : 'chip-btn'} aria-pressed={time === t} onClick={() => setTime(t)}>{t === 'any' ? 'Either' : t === 'am' ? 'Morning' : 'Afternoon'}</button>)}
+            </div>
+            <div className="sch-move-ask" role="group" aria-label="Days">
+              <span className="small seg-traits-label">3. {dayName ? `Does it have to be a ${dayName}, or are other days OK?` : 'Which days work?'}</span>
+              {currentWeekday != null && currentWeekday >= 1 && currentWeekday <= 6 && (
+                <button className={days.length === 1 && days[0] === currentWeekday ? 'chip-btn active' : 'chip-btn'} onClick={() => setDays([currentWeekday])}>{dayName}s only</button>
+              )}
+              <button className={!days.length ? 'chip-btn active' : 'chip-btn'} onClick={() => setDays([])}>Any day</button>
+              <span className="muted small">or pick:</span>
+              {DAYS.map(([d, l]) => <button key={d} className={days.includes(d) ? 'chip-btn active' : 'chip-btn'} onClick={() => setDays(days.includes(d) ? days.filter((x) => x !== d) : [...days, d])}>{l}</button>)}
+            </div>
+            {recurring && (
+              <div className="sch-move-ask" role="group" aria-label="Which visits move">
+                <span className="small seg-traits-label">4. Move just this visit, or this and all future visits? ({RHYTHM_TEXT[reschedule.kind!]})</span>
+                <button className={scope === 'only' ? 'chip-btn active' : 'chip-btn'} aria-pressed={scope === 'only'} onClick={() => setScope('only')}>This visit only</button>
+                <button className={scope === 'future' ? 'chip-btn active' : 'chip-btn'} aria-pressed={scope === 'future'} onClick={() => setScope('future')}>This and all future visits</button>
+                <span className="muted small sch-move-help">{scope === 'only' ? 'The next visits keep their dates. Each slot shows them.' : 'The rhythm restarts from the new date. Only cleaners free on every repeat are shown.'}</span>
+              </div>
+            )}
+            <div className="sch-find-grid">
+              <label>Date they asked for (or later)<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+              <label>Length (hours)<input type="number" min={1} max={10} step={0.5} value={hours} onChange={(e) => setHours(Number(e.target.value))} /></label>
+            </div>
           </div>
+        ) : (
+          <>
+            <div className="sch-find-grid">
+              <label>How often
+                <select value={freq} onChange={(e) => setFreq(e.target.value as Visit['kind'])}>
+                  <option value="weekly">Weekly</option><option value="bi">Biweekly</option><option value="monthly">Monthly (every 4 weeks)</option><option value="one">One-time</option>
+                </select>
+              </label>
+              <label>Length (hours)<input type="number" min={1} max={10} step={0.5} value={hours} onChange={(e) => setHours(Number(e.target.value))} /></label>
+              <label>Starting from<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+            </div>
+            <div className="seg-filter">
+              <span className="small seg-traits-label">Days</span>
+              {DAYS.map(([d, l]) => <button key={d} className={days.includes(d) ? 'chip-btn active' : 'chip-btn'} onClick={() => setDays(days.includes(d) ? days.filter((x) => x !== d) : [...days, d])}>{l}</button>)}
+              <span className="small seg-traits-label">Time</span>
+              {(['any', 'am', 'pm'] as const).map((t) => <button key={t} className={time === t ? 'chip-btn active' : 'chip-btn'} onClick={() => setTime(t)}>{t === 'any' ? 'Any' : t === 'am' ? 'Morning' : 'Afternoon'}</button>)}
+            </div>
+            {whoAsk}
+          </>
         )}
         <button disabled={slots.isPending || needWho} onClick={() => slots.mutate(undefined)}>{slots.isPending ? 'Looking…' : 'Find slots'}</button>
         {needWho && <p className="muted small">Ask the client whether they want their usual cleaner before searching.</p>}
@@ -670,7 +719,8 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
               </div>
               <div className="sch-who"><CleanerDot color={s.cleaner.color} /><Link to={`/schedule/cleaner/${s.cleaner.id}`} className="seg-name">{s.cleaner.name}</Link>{s.cleaner.is_new && <span className="seg-trait">New hire</span>}</div>
               <Reasons reasons={s.reasons} />
-              {reschedule ? <button onClick={() => moveTo(s)}>Move to this slot</button> : <button onClick={() => book(s)}>Book this slot</button>}
+              {reschedule && currentDay && <MoveImpact from={currentDay} to={s.date} rhythm={reschedule.kind || 'one'} scope={scope} upcoming={upcomingDays} onSearch={searchFrom} />}
+              {reschedule ? <button onClick={() => moveTo(s)}>Move to this slot{recurring ? (scope === 'future' ? ' (this and future visits)' : ' (this visit only)') : ''}</button> : <button onClick={() => book(s)}>Book this slot</button>}
             </article>
           ))}
         </section>
@@ -680,6 +730,56 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
 }
 
 
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const RHYTHM_TEXT = RHYTHM_LABEL;
+
+function SeriesDates({ list }: { list: SeriesDate[] }) {
+  return (
+    <>
+      {list.map((x, i) => (
+        <span key={x.date}>
+          {i ? ', ' : ''}
+          <span className={x.holiday ? 'warn' : undefined}>{niceDate(x.date)}{x.holiday ? ' ⚠' : ''}</span>
+        </span>
+      ))}
+    </>
+  );
+}
+
+// What the move does to the series, and any Ottawa stat holiday it lands on (with the nearest
+// working day to suggest). Nothing here changes a booking; the booking form saves the move.
+function MoveImpact({ from, to, rhythm, scope, upcoming, onSearch }: { from: string; to: string; rhythm: Visit['kind']; scope: 'only' | 'future'; upcoming: string[]; onSearch: (d: string) => void }) {
+  const r = seriesAfterMove({ from, to, rhythm, upcoming });
+  // Every stat holiday either choice lands on, so it can be raised with the client.
+  const holidays = [r.moved, ...r.only, ...r.future].filter((x, i, all) => x.holiday && all.findIndex((y) => y.date === x.date) === i);
+  const choice = (d: string) => (d === to ? null : r.only.some((x) => x.date === d) && r.future.some((x) => x.date === d) ? null : r.only.some((x) => x.date === d) ? 'if only this visit moves' : 'if all future visits move');
+  return (
+    <div className="sch-move-impact small">
+      {rhythm !== 'one' && (
+        <>
+          <div className={scope === 'only' ? 'sch-move-pick' : 'muted'}>
+            <b>This visit only:</b> next visits <SeriesDates list={r.only} />
+            {r.gap != null && r.gap !== RHYTHM_DAYS[rhythm] && <> · the next one is {gapLabel(r.gap)} later, not {gapLabel(RHYTHM_DAYS[rhythm])}</>}
+          </div>
+          <div className={scope === 'future' ? 'sch-move-pick' : 'muted'}>
+            <b>This and all future:</b> <SeriesDates list={r.future} /> · {RHYTHM_TEXT[rhythm]} from the new date
+          </div>
+        </>
+      )}
+      {holidays.length > 0 && (
+        <div className="sch-move-holidays" role="note">
+          <span className="eyebrow">Stat holidays</span>
+          {holidays.map((h) => (
+            <div key={h.date}>
+              {niceDate(h.date)} is {h.holiday}{choice(h.date) ? ` (${choice(h.date)})` : ''}. Are we working that day? Nearest working day: <b>{niceDate(h.nearest!)}</b>
+              {h.date === to && <> <button className="link" onClick={() => onSearch(h.nearest!)}>Find slots from {niceDate(h.nearest!, true)}</button></>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 // A change belongs to the brand of its visit's location, or of the cleaner when there is no visit.
 function changeInView(brand: ReturnType<typeof useBrand>, c: Change) {
   if (c.visit) return brand.showLocation(c.visit.location_id);

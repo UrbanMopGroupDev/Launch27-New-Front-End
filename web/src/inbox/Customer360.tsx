@@ -5,7 +5,8 @@ import { l27, l27All } from '../api';
 import type { Booking, Customer, Tag, TimeTracking } from '../types';
 import type { RatedBooking } from '../lib/feedbackModel';
 import { fmtDateTime, fmtMoney, fmtTime } from '../format';
-import { BookingActions } from '../components/BookingActions';
+import { BookingActions, moveVisitLink } from '../components/BookingActions';
+import { useCanWrite } from '../hooks';
 import { Icon } from '../components/Icon';
 import { CallButton } from '../components/CallButton';
 import { insights, rhythmLabel, summarySentence, visitStatus, type Insights, type Stage } from '../lib/customer360';
@@ -403,6 +404,7 @@ function NextVisitCard({ booking, compact, conversationId, preferred }: { bookin
   const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
   const when = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
   const ret = conversationId ? `/inbox/${conversationId}` : '';
+  const editLink = conversationId ? `/bookings/${b.id}/edit?conversation=${conversationId}&return=${encodeURIComponent(ret)}` : undefined;
   const cleaner = b.teams?.[0];
   return (
     <div className={compact ? 'visit compact' : 'visit'}>
@@ -435,11 +437,24 @@ function NextVisitCard({ booking, compact, conversationId, preferred }: { bookin
           {b.customer_notes && !compact && <div className="small quote">Customer note: {b.customer_notes}</div>}
         </div>
       </div>
+      <MoveAsk booking={b} editLink={editLink} />
       {!compact && (
         <div className="visit-actions">
-          <BookingActions booking={b} editLink={conversationId ? `/bookings/${b.id}/edit?conversation=${conversationId}&return=${encodeURIComponent(ret)}` : undefined} />
+          <BookingActions booking={b} editLink={editLink} hideMove />
         </div>
       )}
+    </div>
+  );
+}
+
+// The question on the next visit: does the client want another day? One click to the move.
+export function MoveAsk({ booking, editLink }: { booking: Booking; editLink?: string }) {
+  const canWrite = useCanWrite();
+  if (!canWrite || !booking.actions?.edit) return null;
+  return (
+    <div className="move-ask">
+      <span className="small">Should we move this booking?</span>
+      <Link to={moveVisitLink(booking, editLink)} className="button secondary small">Move this visit</Link>
     </div>
   );
 }

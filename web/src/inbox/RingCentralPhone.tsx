@@ -8,6 +8,7 @@ import { inbox } from './api';
 import { displayIdentity, useMeta } from './util';
 import { alertPermission, askForAlerts, callAlertText, flashTitle, showCallAlert } from './callAlerts';
 import { NewCaller } from './NewCaller';
+import { moveVisitLink } from '../components/BookingActions';
 import { badgeFor, blankCaller, hasUnsavedWork, identifyCaller, isHidden, pageFor, rememberChoice, type Caller } from './caller';
 
 // RingCentral Embeddable: RingCentral's own softphone widget, loaded into the workspace.
@@ -335,7 +336,7 @@ function CallCard({ pop, onOpen, onDismiss, onPick, onAdd }: { pop: Pop; onOpen:
       {pop.loading && <div className="muted small">Looking up…</div>}
       {!pop.loading && c.linked && <div className="small">Now linked to their Launch27 customer record.</div>}
       {!pop.loading && c.flag && <div className="small warn">{c.flag === 'spam' ? 'Marked as spam on an earlier call.' : 'Marked as a wrong number on an earlier call.'}</div>}
-      {!pop.loading && c.kind === 'customer' && c.customerId && <CustomerFacts id={c.customerId} />}
+      {!pop.loading && c.kind === 'customer' && c.customerId && <CustomerFacts id={c.customerId} onOpen={onOpen} />}
       {!pop.loading && c.kind === 'cleaner' && c.teamId && <CleanerFacts id={c.teamId} />}
       {!pop.loading && c.kind === 'several' && (
         <ul className="call-pop-list small">
@@ -372,7 +373,7 @@ const day = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('en-CA', {
 const RATING = ['Unhappy', 'Okay', 'Happy'];
 
 // R-2: next booking, last visit and how it went, tags, the customer's own notes.
-function CustomerFacts({ id }: { id: number }) {
+function CustomerFacts({ id, onOpen }: { id: number; onOpen: (path: string) => void }) {
   const next = useQuery({ queryKey: ['call', 'customer', id, 'next'], queryFn: () => l27<Booking[]>('/v1/staff/bookings', { customers: id, options: 'not_completed', sort: 'asc', limit: 1 }), staleTime: 60_000 });
   const last = useQuery({ queryKey: ['call', 'customer', id, 'last'], queryFn: () => l27<(Booking & { feedback?: { rating?: number } })[]>('/v1/staff/bookings', { customers: id, options: 'completed,exclude_forecasted', sort: 'desc', limit: 1 }), staleTime: 60_000 });
   const tags = useQuery({ queryKey: ['customer', String(id), 'tags'], queryFn: () => l27<Tag[]>(`/v1/staff/customers/${id}/tags`), staleTime: 5 * 60_000 });
@@ -386,6 +387,7 @@ function CustomerFacts({ id }: { id: number }) {
       <div>
         <span className="muted">Next: </span>
         {next.isLoading ? '…' : n ? `${day(n.service_date)} ${fmtTime(n.service_date)}${n.teams?.length ? ` · ${n.teams.map((t) => t.title).join(', ')}` : ''}` : 'nothing booked'}
+        {n && n.active !== false && !n.completed && <> <button type="button" className="link" onClick={() => onOpen(moveVisitLink(n))}>Move this visit</button></>}
       </div>
       <div>
         <span className="muted">Last visit: </span>
