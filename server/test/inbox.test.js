@@ -285,6 +285,8 @@ describe('/api end to end', () => {
     if (url.includes('/v1/staff/teams')) return Response.json(url.includes('offset=0') ? [{ id: 4760, title: 'Casey', first_name: 'Casey', last_name: 'C', phone: '613-555-0111' }] : []);
     if (url.includes('/v1/staff/customers/77/phones')) return Response.json([]);
     if (url.includes('/v1/staff/customers/77')) return Response.json({ id: 77, first_name: 'Jane', last_name: 'Doe', email: 'jane@example.com', phone: '613-555-0122' });
+    // A customer whose Launch27 phone isn't the number they call from: found by email only.
+    if (url.includes('/v1/staff/customers') && url.includes('ada.example%40example.com')) return Response.json([{ id: 78, first_name: 'Ada', last_name: 'Example', email: 'ada.example@example.com', phone: '' }]);
     if (url.includes('/v1/staff/customers')) return Response.json(url.includes('5550122') ? [{ id: 77, first_name: 'Jane', last_name: 'Doe', email: 'jane@example.com', phone: '613-555-0122' }] : []);
     return Response.json([]);
   };
@@ -304,6 +306,20 @@ describe('/api end to end', () => {
   after(async () => {
     server.close();
     await db.close();
+  });
+
+  test('screen pop: a contact with no name is looked up in Launch27 by its email', async () => {
+    const bare = (await api('/api/contacts', { roles: [], phone: '613-555-0388', email: 'ada.example@example.com' })).body;
+    assert.equal(bare.name, null);
+    const who = (await api('/api/lookup?kind=phone&value=6135550388')).body;
+    assert.equal(who.contacts[0].id, bare.id);
+    assert.equal(who.l27.l27_customer_id, 78);
+    assert.equal(who.l27.name, 'Ada Example');
+    // Linked contacts, and numbers nobody has, are answered as before.
+    const linked = (await api('/api/contacts', { name: 'Linked Client', roles: ['customer'], phone: '613-555-0389', l27_customer_id: 79 })).body;
+    assert.equal((await api('/api/lookup?kind=phone&value=6135550389')).body.l27, null);
+    assert.ok(linked.id);
+    assert.equal((await api('/api/lookup?kind=phone&value=6135550122')).body.l27.l27_customer_id, 77);
   });
 
   test('brands: everyone reads the setup; admins map locations and people; bad brands are refused', async () => {
