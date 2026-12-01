@@ -107,7 +107,8 @@ saved without one 0 minutes long. The booking form's **Duration** works like Lau
 **Manual**, typed as hh:mm with half-hour suggestions. An edit opens on Manual with the booking's own
 length unless it is the recommended one. Changing an hourly service's hours goes back to recommended.
 The booking page's Duration box has **Change duration**, which opens the form at Duration; like Edit,
-it shows only when saving to Launch27 is on and Launch27 allows changing that booking.
+it shows when Launch27 allows changing that booking. While saving to Launch27 is off (`L27_ALLOW_WRITES`),
+Edit and Change duration show locked (greyed out, "Editing is off for now. Make changes in Launch27.").
 
 ## Cleaners (`teams`) and what an edit keeps
 
