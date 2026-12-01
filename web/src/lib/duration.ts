@@ -46,3 +46,21 @@ export function crewFor(minutes: number): number {
   if (minutes < 10.5 * 60) return 2;
   return 3;
 }
+
+// The length a booking form sends to Launch27 as `duration` (minutes). Launch27 makes a booking
+// saved without one 0 minutes long. A length someone set (by hand, or the booking's own on an
+// edit) wins; otherwise an hourly service's hours, else Launch27's recommended length.
+export function bookingLength(set: number | null | undefined, hourlyMinutes: (number | null | undefined)[], recommended: number | null | undefined): number | null {
+  if (set != null && set > 0) return Math.round(set);
+  const hourly = hourlyMinutes.map(Number).filter((m) => m > 0);
+  if (hourly.length) return Math.max(...hourly);
+  return recommended != null && recommended > 0 ? Math.round(recommended) : null;
+}
+
+// Lengths offered on the booking form: 30 min to 12 h in 15-minute steps, plus the current one.
+export function lengthOptions(current: number | null): number[] {
+  const steps = Array.from({ length: 47 }, (_, i) => 30 + i * 15);
+  return [...new Set([...steps, ...(current && current > 0 ? [current] : [])])].sort((a, b) => a - b);
+}
+
+export const hoursText = (m: number) => (m % 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m / 60}h`);
