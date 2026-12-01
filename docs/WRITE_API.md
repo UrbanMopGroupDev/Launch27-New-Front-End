@@ -98,3 +98,20 @@ Defined in the admin app, same pattern (see `docs/API.md` for the read side):
 | Customer phones, addresses, tags | `/v1/staff/customers/:id/phones`, `/addresses/:id`, `/tags` |
 | Slot setup per location | `PUT /v1/staff/locations/setup`, `PUT /v1/staff/locations/:id` |
 | Settings | `PUT /v1/staff/{services,frequencies,discounts,sales_taxes,tags,checklists,wage_methods,tasks,staff}/:id` |
+
+## Booking length (`duration`)
+
+Every create and edit sends the booking's length in minutes as `duration`. Launch27 makes a booking
+saved without one 0 minutes long. The booking form's **Duration** works like Launch27's: "(recommended)"
+(an hourly service's hours, else Launch27's recommended length from the service, extras and rooms) or
+**Manual**, typed as hh:mm with half-hour suggestions. An edit opens on Manual with the booking's own
+length unless it is the recommended one. Changing an hourly service's hours goes back to recommended.
+
+## Cleaners (`teams`) and what an edit keeps
+
+Cleaners go as objects `{ id, share, hours }` (`web/src/lib/l27Booking.ts`, shared with the Commercial
+portal on the same Launch27 account); Launch27 refuses a bare id, and a cleaner sent without hours is
+paid nothing. Hours: the hourly service's, else the visit's length shared between the cleaners. A
+cleaner already on the booking keeps their share and hours unless the length changed; a replacement
+takes over the hours of the cleaner they replace. An edit sends the booking's recurring tip, recurring
+price adjustment and checklist back as they are (sending `tip_recurring: false` switched the tip off).

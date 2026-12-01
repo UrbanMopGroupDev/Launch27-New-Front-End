@@ -9,6 +9,8 @@ import { Avatar } from '../inbox/Customer360';
 import { cleanerAffinity } from '../lib/customer360';
 import type { RatedBooking } from '../lib/feedbackModel';
 import { priceBooking, type PriceService } from '../lib/pricing';
+import { bookingLength, parseLength, recommendedMinutes, type CatalogParam, type CatalogService } from '../lib/duration';
+import { hoursPerCleaner, teamsRequest, type L27Team, type TeamOption } from '../lib/l27Booking';
 import { useActiveTeams, useCanWrite, useLocations } from '../hooks';
 import type { Booking, Customer, Quote } from '../types';
 import { fmtMoney, TIMEZONE } from '../format';
@@ -61,6 +63,9 @@ interface FormState {
   date: string;
   time: string;
   arrival_window: number;
+  // The visit's length in minutes, sent as Launch27's `duration`: the booking's own on an edit, or
+  // one set by hand. null follows the hourly hours, else Launch27's recommended length.
+  duration: number | null;
   services: ServiceLine[];
   teams: number[];
   payment: string;
@@ -93,6 +98,7 @@ const EMPTY: FormState = {
   date: '',
   time: '08:00',
   arrival_window: ARRIVAL_WINDOW,
+  duration: null,
   services: [],
   teams: [],
   payment: 'check',
@@ -139,6 +145,7 @@ function fromBooking(b: Booking): FormState {
     date,
     time,
     arrival_window: Number(b.arrival_window) || ARRIVAL_WINDOW,
+    duration: Number(b.duration) > 0 ? Math.round(Number(b.duration)) : null,
     services: (b.services || []).map((s) => {
       const svc = s as typeof s & { hourly?: { quantity: number; minutes: number } };
       return {
@@ -329,6 +336,23 @@ export function BookingFormPage() {
   });
 
   const serviceById = useMemo(() => new Map((services.data || []).map((s) => [s.id, s])), [services.data]);
+  // Launch27's recommended length for the services picked (base time, extras, rooms), as on the booking page.
+  const pricingParams = useQuery({ queryKey: ['pricing-parameters'], queryFn: () => l27All<CatalogParam>('/v1/staff/pricing_parameters'), staleTime: 30 * 60_000 });
+  const rec = services.data && pricingParams.data
+    ? recommendedMinutes(form.services.map((l) => ({ id: l.id, extras: Object.entries(l.extras).map(([x, q]) => ({ id: Number(x), quantity: q })), pricing_parameters: Object.entries(l.pricing).map(([p, q]) => ({ id: Number(p), quantity: q })) })), services.data as unknown as CatalogService[], pricingParams.data)
+    : null;
+  const recommended = rec && rec.minutes > 0 ? rec.minutes : null;
+  // Launch27's "(recommended)" choice: an hourly service's hours, else the catalog's time.
+  const auto = bookingLength(null, form.services.map((l) => l.hourly?.minutes), recommended);
+  const length = bookingLength(form.duration, form.services.map((l) => l.hourly?.minutes), recommended);
+  const manual = form.duration != null;
+  // An edit opens on Recommended when the booking's length is the recommended one, as Launch27's form does.
+  const lengthChecked = useRef(false);
+  useEffect(() => {
+    if (lengthChecked.current || !loaded || auto == null) return;
+    lengthChecked.current = true;
+    if (form.duration === auto) set({ duration: null });
+  }, [loaded, auto, form.duration]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -336,6 +360,7 @@ export function BookingFormPage() {
     if (!form.customerId && (!form.first_name || !form.email)) return setError('Pick a customer, or enter a first name and email for a new one.');
     if (!form.services.length) return setError('Add at least one service.');
     if (!form.date) return setError('Pick a date.');
+    if (!length) return setError('Pick the visit\'s length.');
 
     const payment = form.payment.startsWith('stripe') ? 'stripe' : form.payment.startsWith('fspay') ? 'fspay' : form.payment;
     const info = existing.data?.payment_method_info as { stripe_payment_method_id?: string; fspay_payment_method_id?: string } | undefined;
@@ -350,6 +375,8 @@ export function BookingFormPage() {
       frequency_id: form.frequency_id,
       service_date: `${form.date}T${form.time}:00`,
       arrival_window: form.arrival_window,
+      // Always sent: without it Launch27 makes the booking 0 minutes long.
+      ...(length ? { duration: length } : {}),
       services: form.services.map((line) => {
         const svc = serviceById.get(line.id);
         const out: Record<string, unknown> = { id: line.id };
@@ -363,7 +390,8 @@ export function BookingFormPage() {
       }),
       discount_code: form.discount_code || null,
       tip: form.tip ? parseFloat(form.tip) : null,
-      tip_recurring: false,
+      // An edit keeps the booking's recurring tip as it is (sending false switched it off).
+      tip_recurring: editing ? existing.data?.tip_recurring ?? null : false,
       payment_method: payment,
       stripe_payment_method_id: payment === 'stripe' ? info?.stripe_payment_method_id : undefined,
       fspay_payment_method_id: payment === 'fspay' ? info?.fspay_payment_method_id : undefined,
@@ -377,7 +405,12 @@ export function BookingFormPage() {
           const v = form.custom[f.id];
           return Array.isArray(v) ? { id: f.id, values: v.map((oid) => ({ id: oid, other: null })) } : { id: f.id, value: v };
         }),
-      teams: form.teams,
+      // Launch27 takes cleaners as { id, share, hours }, never a bare id. Each gets hours (the hourly service's, or the
+      // visit's length shared between them): a cleaner sent without hours is paid nothing.
+      teams: teamsRequest(form.teams, (existing.data?.teams || []) as L27Team[], (teams.data || []) as unknown as TeamOption[], {
+        hours: hoursPerCleaner(form.services, length, form.teams.length),
+        changed: editing && length !== (Number(existing.data?.duration) || null),
+      }),
       sms_notifications: form.sms_notifications,
     };
     if (editing) {
@@ -385,6 +418,11 @@ export function BookingFormPage() {
       body.is_mass_update = form.is_mass_update;
       body.team_with_key_id = existing.data?.team_with_key_id ?? null;
       body.team_requested_id = existing.data?.team_requested_id ?? null;
+      // Kept as the booking has them, as Launch27's own staff app sends them on an edit.
+      const raw = existing.data as (Booking & { checklist?: { id?: number } | { id?: number }[] | number | null }) | undefined;
+      body.price_adjustment_recurring = typeof raw?.price_adjustment_recurring === 'boolean' ? raw.price_adjustment_recurring : null;
+      const cl = Array.isArray(raw?.checklist) ? raw?.checklist[0] : raw?.checklist;
+      body.checklist_id = cl == null ? null : typeof cl === 'number' ? cl : cl.id ?? null;
     }
 
     setSaving(true);
@@ -519,7 +557,7 @@ export function BookingFormPage() {
                     {line.hourly && svc?.hourly && (
                       <>
                         <Qty label="Cleaners" value={line.hourly.quantity} min={svc.hourly.quantity_minimum} max={svc.hourly.quantity_maximum} onChange={(v) => update({ hourly: { ...line.hourly!, quantity: v } })} />
-                        <Qty label="Hours" value={line.hourly.minutes / 60} step={svc.hourly.half_hour_increments ? 0.5 : 1} min={svc.hourly.minutes_minimum / 60} max={svc.hourly.minutes_maximum / 60} onChange={(v) => update({ hourly: { ...line.hourly!, minutes: Math.round(v * 60) } })} />
+                        <Qty label="Hours" value={line.hourly.minutes / 60} step={svc.hourly.half_hour_increments ? 0.5 : 1} min={svc.hourly.minutes_minimum / 60} max={svc.hourly.minutes_maximum / 60} onChange={(v) => { update({ hourly: { ...line.hourly!, minutes: Math.round(v * 60) } }); set({ duration: null }); }} />
                       </>
                     )}
                     {svc?.pricing_parameters.map((pp) => (
@@ -611,6 +649,7 @@ export function BookingFormPage() {
             <p className="muted small">
               {form.arrival_window && form.arrival_window !== ARRIVAL_WINDOW ? `${form.arrival_window}-minute arrival window (set in Launch27). Saving keeps it.` : `Cleaners arrive within ${ARRIVAL_WINDOW} minutes of the arrival time.`}
             </p>
+            <DurationPicker auto={auto} partial={!!rec && !rec.complete && !form.services.some((l) => l.hourly)} manual={manual} length={length} onChange={(m) => set({ duration: m })} />
             {recurring && (
               <label className="check bf-check">
                 <input type="checkbox" checked={form.is_mass_update} onChange={(e) => set({ is_mass_update: e.target.checked })} /> Also apply these changes to future visits in this series
@@ -720,6 +759,45 @@ export function BookingFormPage() {
         </aside>
       </div>
     </form>
+  );
+}
+
+// Launch27's Duration control: "(recommended)" or Manual, typed as hh:mm with half-hour suggestions.
+function DurationPicker({ auto, partial, manual, length, onChange }: { auto: number | null; partial: boolean; manual: boolean; length: number | null; onChange: (minutes: number | null) => void }) {
+  const toText = (m: number | null) => (m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+  const [text, setText] = useState(toText(manual ? length : auto));
+  useEffect(() => { if (!manual) setText(toText(auto)); }, [auto, manual]);
+  const typed = parseLength(text);
+  const long = (m: number) => `${Math.floor(m / 60)} hours ${m % 60} minutes`;
+  return (
+    <div className="bf-duration">
+      <span className="bf-duration-label">Duration</span>
+      <div className="bf-duration-opts">
+        <label className="check">
+          <input type="radio" name="duration" checked={!manual} disabled={auto == null} onChange={() => onChange(null)} />
+          {auto != null ? <>{long(auto)} (recommended){partial && <span className="muted small"> · some services have no time set, so it may be short</span>}</> : <span className="muted">No recommended length for these services</span>}
+        </label>
+        <div className="bf-duration-manual">
+          <label className="check">
+            <input type="radio" name="duration" checked={manual || auto == null} onChange={() => onChange(typed ?? length ?? auto)} /> Manual
+          </label>
+          <input
+            type="text"
+            inputMode="numeric"
+            list="bf-duration-steps"
+            aria-label="Manual duration (hours:minutes)"
+            placeholder="hh:mm"
+            value={text}
+            onFocus={() => { if (!manual && auto != null) onChange(auto); }}
+            onChange={(e) => { setText(e.target.value); const m = parseLength(e.target.value); if (m) onChange(m); }}
+          />
+          <datalist id="bf-duration-steps">
+            {Array.from({ length: 24 }, (_, i) => 30 + i * 30).map((m) => <option key={m} value={toText(m)} />)}
+          </datalist>
+          <span className={typed ? 'muted' : 'warn small'}>{typed ? long(typed) : text ? 'Type hours:minutes, e.g. 03:30' : ''}</span>
+        </div>
+      </div>
+    </div>
   );
 }
 
