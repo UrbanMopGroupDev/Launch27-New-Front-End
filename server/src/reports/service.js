@@ -152,11 +152,14 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
         ov.rows = ov.rows.filter((r) => !r.location_ids?.length || r.location_ids.some((id) => ids.has(Number(id))));
       }
       const util = new Map();
+      // Monday to Saturday only (the days the business operates), as in the Utilization report.
+      const b = (x) => x?.booked_ops ?? x?.booked ?? 0;
+      const cap = (x) => x?.capacity_ops ?? x?.capacity ?? 0;
       for (const r of ov.rows) {
         const w = r.weeks.slice(0, 4);
-        const booked = w.reduce((a, x) => a + x.booked, 0) / 4;
-        const capacity = w.reduce((a, x) => a + x.capacity, 0) / 4;
-        util.set(r.id, { booked, capacity, ac: (w[0]?.booked || 0) + (w[2]?.booked || 0), bd: (w[1]?.booked || 0) + (w[3]?.booked || 0), row: r });
+        const booked = w.reduce((a, x) => a + b(x), 0) / 4;
+        const capacity = w.reduce((a, x) => a + cap(x), 0) / 4;
+        util.set(r.id, { booked, capacity, ac: b(w[0]) + b(w[2]), bd: b(w[1]) + b(w[3]), row: r });
       }
       return { ov, util };
     } catch {
