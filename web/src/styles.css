@@ -1521,6 +1521,14 @@ i.sch-heat { width: 14px; height: 14px; min-width: 0; border-radius: 3px; displa
 .sch-find-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .sch-picked { font-size: 14px; color: var(--text); font-weight: 600; }
 .sch-results { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sch-move-asks { display: flex; flex-direction: column; gap: 8px; }
+.sch-move-ask { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid var(--line, #e2e8f0); border-radius: var(--radius-md, 10px); }
+.sch-move-ask .seg-traits-label { flex-basis: 100%; font-weight: 600; }
+.sch-move-help { flex-basis: 100%; }
+.sch-move-impact { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: #f8fafc; border-radius: 8px; }
+.sch-move-pick { font-weight: 500; }
+.sch-move-holidays { margin-top: 4px; padding: 8px 10px; border: 1px solid #f2d29b; background: #fff8eb; border-radius: 8px; color: #7a4a0e; }
+.sch-move-holidays .eyebrow { display: block; margin-bottom: 2px; }
 .sch-slot-when { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .sch-slot button { align-self: flex-start; }
 
@@ -2548,3 +2556,7 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-ret.booking { color: var(--ok); }
 .ct-cust-past { margin-top: 12px; }
 .ct-cust-foot { margin-top: 8px; }
+
+/* "Client wants another day or time? Reschedule" on the next visit */
+.move-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 6px 10px; border: 1px dashed var(--line, #cbd5e1); border-radius: 8px; }
+.move-ask .button.small, .call-pop .button.small { padding: 4px 10px; font-size: 12px; }

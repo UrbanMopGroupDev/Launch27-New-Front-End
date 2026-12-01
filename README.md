@@ -42,6 +42,7 @@ real messages; only production touches the real Launch27.
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failed deploys, health checks, sign-in problems |
 | [docs/kpi.md](docs/kpi.md) | KPI scorecard: metric definitions, sources, refresh schedule, how to add a brand |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
+| [docs/move-a-visit.md](docs/move-a-visit.md) | Reschedule a visit: the call questions, this visit or all future ones, Ottawa stat holidays |
 
 ## Setup
 
