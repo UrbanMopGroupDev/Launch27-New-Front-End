@@ -387,7 +387,7 @@ function CustomerFacts({ id, onOpen }: { id: number; onOpen: (path: string) => v
       <div>
         <span className="muted">Next: </span>
         {next.isLoading ? '…' : n ? `${day(n.service_date)} ${fmtTime(n.service_date)}${n.teams?.length ? ` · ${n.teams.map((t) => t.title).join(', ')}` : ''}` : 'nothing booked'}
-        {n && n.active !== false && !n.completed && <> <button type="button" className="link" onClick={() => onOpen(moveVisitLink(n))}>Move this visit</button></>}
+        {n && n.active !== false && !n.completed && <> <button type="button" className="link" onClick={() => onOpen(moveVisitLink(n))}>Reschedule</button></>}
       </div>
       <div>
         <span className="muted">Last visit: </span>
