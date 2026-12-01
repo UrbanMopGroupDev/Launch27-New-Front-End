@@ -152,10 +152,12 @@ export function BookingDetailPage() {
                       <div><span className="muted small">{manual ? 'Booked (set manually)' : 'Booked'}</span><b>{booked != null ? hm(booked) : '—'}</b></div>
                       {crew > 1 && <div className="bd-crew"><span className="muted small">Crew</span><b>About {crew} cleaners</b><span className="small muted">~{hm(Math.round((recommended ?? booked ?? 0) / crew))} each</span></div>}
                     </div>
-                    {/* Shown, like Edit, only when saving to Launch27 is on and Launch27 allows changing this booking. */}
-                    {canWrite && b.actions?.edit && (
+                    {/* Like Edit: shown when Launch27 allows changing this booking; locked while saving to Launch27 is off. */}
+                    {b.actions?.edit && (canWrite ? (
                       <Link to={`/bookings/${b.id}/edit#duration`} className="button secondary bd-duration-edit">Change duration</Link>
-                    )}
+                    ) : (
+                      <button type="button" className="secondary bd-duration-edit" disabled title="Editing is off for now. Make changes in Launch27.">Change duration</button>
+                    ))}
                   </div>
                 )}
                 {(b.teams?.length ? b.teams : [{ id: undefined, title: undefined }]).map((team, i) => (
