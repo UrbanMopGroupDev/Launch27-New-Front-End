@@ -46,3 +46,28 @@ export function crewFor(minutes: number): number {
   if (minutes < 10.5 * 60) return 2;
   return 3;
 }
+
+// The length a booking form sends to Launch27 as `duration` (minutes). Launch27 makes a booking
+// saved without one 0 minutes long. A length someone set (by hand, or the booking's own on an
+// edit) wins; otherwise an hourly service's hours, else Launch27's recommended length.
+export function bookingLength(set: number | null | undefined, hourlyMinutes: (number | null | undefined)[], recommended: number | null | undefined): number | null {
+  if (set != null && set > 0) return Math.round(set);
+  const hourly = hourlyMinutes.map(Number).filter((m) => m > 0);
+  if (hourly.length) return Math.max(...hourly);
+  return recommended != null && recommended > 0 ? Math.round(recommended) : null;
+}
+
+// A length typed as Launch27's Manual duration: "03:30", "3:30", "3" (hours) or "3.5" (hours). Minutes from 5
+// to 24 h, rounded to 5 (Launch27 wants a multiple of 5). null: not a length.
+export function parseLength(text: string): number | null {
+  const t = text.trim();
+  let m: number | null = null;
+  const hm = t.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (hm) m = Number(hm[1]) * 60 + Number(hm[2]);
+  else if (/^\d{1,2}(\.\d+)?$/.test(t)) m = Number(t) * 60;
+  if (m == null || !Number.isFinite(m)) return null;
+  m = Math.round(m / 5) * 5;
+  return m >= 5 && m <= 24 * 60 ? m : null;
+}
+
+export const hoursText = (m: number) => (m % 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m / 60}h`);
