@@ -158,7 +158,18 @@ export function isRecleanVisit(v) {
   return (v.services || []).some((n) => RECLEAN_SERVICE.test(n)) ? 'service' : null;
 }
 export function findRecleans(byCustomer, days = RECLEAN_DAYS) {
-  const out = new Map(); // cleaner id -> [{ date, customer, original_date, how, by, visit_id }]
+  return recleanMaps(byCustomer, days).caused;
+}
+// Both sides of each re-clean: `caused` (cleaner id -> re-cleans their clean needed, as above)
+// and `done` (cleaner id -> re-clean visits they went back to do, whoever's clean it fixed;
+// a re-clean with no clean before it in RECLEAN_DAYS still counts as done).
+export function recleanMaps(byCustomer, days = RECLEAN_DAYS) {
+  const caused = new Map(); // cleaner id -> [{ date, customer, original_date, how, by, visit_id }]
+  const done = new Map();
+  const push = (m, id, ev) => {
+    if (!m.has(id)) m.set(id, []);
+    m.get(id).push(ev);
+  };
   for (const list of byCustomer.values()) {
     for (let i = 0; i < list.length; i++) {
       const v = list[i];
@@ -174,15 +185,12 @@ export function findRecleans(byCustomer, days = RECLEAN_DAYS) {
         orig = p;
         break;
       }
-      if (!orig) continue;
-      const ev = { date: v.date, customer: v.customer, customer_id: v.customer_id, original_date: orig.date, original_by: orig.teams.map((t) => t.name), gap_days: daysBetween(orig.date, v.date), how, by: v.teams.map((t) => t.name), visit_id: v.id };
-      for (const t of orig.teams) {
-        if (!out.has(t.id)) out.set(t.id, []);
-        out.get(t.id).push(ev);
-      }
+      const ev = { date: v.date, customer: v.customer, customer_id: v.customer_id, original_date: orig ? orig.date : null, original_by: orig ? orig.teams.map((t) => t.name) : [], gap_days: orig ? daysBetween(orig.date, v.date) : null, how, by: v.teams.map((t) => t.name), visit_id: v.id };
+      for (const t of v.teams) push(done, t.id, ev);
+      if (orig) for (const t of orig.teams) push(caused, t.id, ev);
     }
   }
-  return out;
+  return { caused, done };
 }
 
 // Same-cleaner share for recurring visits in a range (and week by week).

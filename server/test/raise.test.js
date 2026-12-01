@@ -1,7 +1,7 @@
 // Raise readiness on cleaner reports: the acceptance checks from the spec.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { V2, findRecleans, isRecleanVisit, slimReportVisit, timing, indexVisits, cleanerStats, cleanerRow, flagsFor, teamLong } from '../src/reports/compute.js';
+import { V2, findRecleans, recleanMaps, isRecleanVisit, slimReportVisit, timing, indexVisits, cleanerStats, cleanerRow, flagsFor, teamLong } from '../src/reports/compute.js';
 import { classifyDrop, ladderOf, raiseReview, rateHistory, reliability, reliabilityWeeks, restrictiveTags, slackSummary, torontoInstant } from '../src/reports/raise.js';
 import { RAISE_THRESHOLDS } from '../src/reports/raise-config.js';
 import { createReports } from '../src/reports/service.js';
@@ -404,6 +404,8 @@ describe('Cleaner reports 2.0 next to Leslie\'s', () => {
     assert.equal(one.churn.known, true);
     assert.ok(Array.isArray(one.churn.clients));
     assert.equal(one.recleans.length, one.stats.recleans);
+    assert.equal(one.recleans_done.length, one.stats.recleans_done);
+    assert.equal(v2.rows.reduce((a, r) => a + r.recleans_done, 0) > 0, true, 'someone did the re-cleans');
     const withRc = v2.rows.find((r) => r.recleans > 0);
     const rcPage = await reports.cleaner2(withRc.id, '13w', { admin: true });
     assert.ok(rcPage.recleans.every((e) => e.original_date <= e.date && e.how), 'each re-clean names the original clean');
@@ -425,6 +427,27 @@ describe('Re-cleans from Launch27', () => {
     assert.equal(found.get(8), undefined, 'the cleaner who went back is not charged');
     assert.equal(found.get(9), undefined);
     assert.equal(isRecleanVisit(mk('2026-10-01', 7, { revenue: 0 })), null);
+  });
+});
+
+describe('Re-cleans caused and done', () => {
+  const mk = (id, date, teams, service = 'Standard Cleaning') => ({ id, date, at: Date.parse(`${date}T14:00:00Z`), customer: 'Client', customer_id: 1, revenue: service === 'Reclean' ? 0 : 200, services: [service], teams: teams.map((t) => ({ id: t, name: `C${t}` })) });
+  test('the next-day re-clean goes to the clean before it, every cleaner on that team', () => {
+    const { caused, done } = recleanMaps(new Map([[1, [mk(1, '2026-11-30', [1, 2]), mk(2, '2026-12-01', [3], 'Reclean')]]]));
+    assert.deepEqual([...caused.keys()].sort(), [1, 2]);
+    assert.equal(caused.get(1)[0].original_date, '2026-11-30');
+    assert.deepEqual([...done.keys()], [3], 'only the cleaner who went back did it');
+  });
+  test('a later clean in between takes the re-clean, not the first cleaner', () => {
+    const { caused, done } = recleanMaps(new Map([[1, [mk(1, '2026-11-30', [1]), mk(2, '2026-12-07', [2]), mk(3, '2026-12-08', [3], 'Reclean')]]]));
+    assert.equal(caused.get(1), undefined);
+    assert.equal(caused.get(2)[0].original_date, '2026-12-07');
+    assert.equal(done.get(3).length, 1);
+  });
+  test('a re-clean with no clean in the 30 days before still counts as done', () => {
+    const { caused, done } = recleanMaps(new Map([[1, [mk(1, '2026-10-01', [1]), mk(2, '2026-12-08', [3], 'Reclean')]]]));
+    assert.equal(caused.size, 0);
+    assert.equal(done.get(3)[0].original_date, null);
   });
 });
 

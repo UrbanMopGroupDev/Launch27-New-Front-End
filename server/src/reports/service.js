@@ -6,7 +6,7 @@ import { addDays, daysBetween, localDate, mondayOf } from '../schedule/rules.js'
 import { harmonizePartners } from '../commercial/partners.js';
 import { clampRange, utilizationFacts, utilizationReport, withRecordedDays } from './utilization.js';
 import { UTILIZATION } from './utilization-config.js';
-import { FIELD_COLUMNS, fieldDaily, PERIODS, V2, findRecleans, cleanerRow, cleanerStats, emptyStats, mainBefore, flagsFor, indexVisits, median, outsideArea, pct, periodRange, regularClients, round1, sameCleaner, slimReportVisit, teamLong, timing, weeklySeries } from './compute.js';
+import { FIELD_COLUMNS, fieldDaily, PERIODS, V2, recleanMaps, cleanerRow, cleanerStats, emptyStats, mainBefore, flagsFor, indexVisits, median, outsideArea, pct, periodRange, regularClients, round1, sameCleaner, slimReportVisit, teamLong, timing, weeklySeries } from './compute.js';
 import { CHANGE_LOG_START, CHURN, DROP_REASONS, RAISE_THRESHOLDS } from './raise-config.js';
 import { createSheetReader, nameMatcher, parseAdjustmentRows } from './adjustments.js';
 import { ladderOf, raiseReview, rateHistory, reliability, reliabilityWeeks, restrictiveTags, slackSummary } from './raise.js';
@@ -597,16 +597,18 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
     ...(x.loyal_left >= CHURN.loyalFlagAt ? [{ kind: 'loyal_left', label: 'Loyal clients leaving', detail: `${x.loyal_left} long-standing clients who were almost always with them stopped booking. Worth a call to those clients` }] : []),
   ];
 
-  // Re-cleans found in the Launch27 visits, per cleaner of the original clean (cached per build).
+  // Re-cleans found in the Launch27 visits (cached per build): `caused` per cleaner of the clean
+  // that needed it, `done` per cleaner who went back.
   const recleanCache = new Map();
   function recleansFor(s) {
     const k = `${s.taken_at}|${s.visits.length}`;
     if (!recleanCache.has(k)) {
       recleanCache.clear();
-      recleanCache.set(k, findRecleans(s.byCustomer));
+      recleanCache.set(k, recleanMaps(s.byCustomer));
     }
     return recleanCache.get(k);
   }
+  const recleansIn = (m, id, from, today) => (m.get(id) || []).filter((e) => e.date >= from && e.date <= today).sort((a, b) => (a.date < b.date ? 1 : -1));
 
   // Reliability score: the share of their visits with no reliability issue. Issues are no-shows,
   // late cancellations (< 24 h), short-notice drops (24–72 h) and visits with a missing check-in
@@ -630,7 +632,8 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
   function extras2({ st, row, rel, side, churn, from, today, admin, recleans, adj }) {
     const complaints = (side.complaints.get(st.id) || []).filter((c) => c.date >= from && c.date <= today);
     const lost = churn.known ? churn.byCleaner.get(st.id) || [] : null;
-    const rc = (recleans.get(st.id) || []).filter((e) => e.date >= from && e.date <= today).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const rc = recleansIn(recleans.caused, st.id, from, today);
+    const rcDone = recleansIn(recleans.done, st.id, from, today);
     const churnedNow = lost ? lost.filter((c) => c.status === 'churned' && c.churned_on >= from && c.churned_on <= today) : [];
     const atRisk = lost ? lost.filter((c) => c.status === 'at_risk') : [];
     // Churn %: churned clients ÷ the recurring clients they were the regular cleaner for in the
@@ -651,6 +654,7 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
       loyal_left: churnedNow.filter((c) => c.loyal).length,
       moved: (st.lost || []).filter((l) => l.to != null).length,
       recleans: rc.length,
+      recleans_done: rcDone.length,
       complaints_n: complaints.length,
       google_reviews: reviews.length,
       review_bonus: reviews.reduce((a, g) => a + (g.amount > 0 ? g.amount : 0), 0),
@@ -660,6 +664,7 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
         churn: [...churnedNow, ...atRisk],
         ratings: [...(st.ratedList || [])].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 150),
         recleans: rc,
+        recleans_done: rcDone,
         late_cancels: inc('last_minute'),
         no_shows: inc('no_show'),
         reviews,
@@ -797,7 +802,8 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
       finished_early: [...base.earlyList].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 30),
       complaints: (side.complaints.get(cid) || []).filter((c) => c.date >= from),
       google_reviews: side.reviews.get(cid) || [],
-      recleans: (recleans.get(cid) || []).filter((e) => e.date >= from && e.date <= today).sort((a, b) => (a.date < b.date ? 1 : -1)),
+      recleans: recleansIn(recleans.caused, cid, from, today),
+      recleans_done: recleansIn(recleans.done, cid, from, today),
       churn: { known: churn.known, days: CHURN.days, clients: churn.known ? (churn.byCleaner.get(cid) || []).filter((c) => c.status === 'at_risk' || c.churned_on >= from) : [] },
       raise,
     };
