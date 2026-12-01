@@ -18,7 +18,7 @@ const COLS: [SortKey, string, string][] = [
   ['visits', 'Visits', 'Bookings they were on.'],
   ['hours_per_week', 'Hours / wk', 'Average hours a week on site.'],
   ['hours_filled', 'Hours filled', 'Next 4 weeks: booked hours ÷ available hours.'],
-  ['on_time', 'On time', 'Checked in within the first 15 minutes of the window.'],
+  ['on_time', 'On time', 'Checked in by the end of the arrival window (a 9–10am window: by 10am).'],
   ['happy', 'Happy', 'Share of rated visits rated Happy. Click for the ratings.'],
   ['unhappy', 'Unhappy', 'Unhappy ratings. Click to read them.'],
   ['churned', 'Churn', 'Recurring client, nothing booked, no clean in 60+ days. Click to see who.'],
@@ -622,7 +622,7 @@ export function CleanerReport2Page() {
       <div className="seg-stats">
         <div className="card seg-stat"><span className="muted small">Visits</span><span className="seg-stat-value">{s.visits}</span><Spark values={(() => { const m = Math.max(...r.series.map((w) => w.visits), 1); return r.series.map((w) => w.visits / m); })()} /><span className="small">{s.hours_per_week ?? '—'} hours a week</span></div>
         <div className="card seg-stat"><span className="muted small">Hours filled</span><span className="seg-stat-value">{pct(s.hours_filled)}</span><span className="small">{s.booked_next4 != null ? `${s.booked_next4}h of ${s.capacity_next4}h a week, next 4 weeks` : 'not in the planner'}</span></div>
-        <div className="card seg-stat"><span className="muted small">On time</span><span className={s.on_time != null && s.on_time < 0.9 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{pct(s.on_time)}</span><Spark values={r.series.map((w) => w.on_time)} warn={s.on_time != null && s.on_time < 0.9} /><span className="small">within 15 min of the window{s.late_avg ? ` · late ones by ${s.late_avg} min` : ''}</span></div>
+        <div className="card seg-stat"><span className="muted small">On time</span><span className={s.on_time != null && s.on_time < 0.9 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{pct(s.on_time)}</span><Spark values={r.series.map((w) => w.on_time)} warn={s.on_time != null && s.on_time < 0.9} /><span className="small">within the arrival window{s.late_avg ? ` · late ones by ${s.late_avg} min after it` : ''}</span></div>
         <div className="card seg-stat"><span className="muted small">Happy ratings</span><span className="seg-stat-value">{pct(s.happy)}</span><Spark values={r.series.map((w) => w.happy)} /><span className="small">{s.rated} rated · {s.unhappy} unhappy{starText ? <><br />Launch27 stars: {starText}</> : null}</span></div>
         <div className="card seg-stat"><span className="muted small">Finished early</span><span className={s.finished_early != null && s.finished_early > 0.2 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{s.residential ? pct(s.finished_early) : '—'}</span><span className="small">{s.residential ? `${s.early_n} of ${s.residential} residential cleans, 30+ min under` : 'no residential solo cleans'}</span></div>
         <div className="card seg-stat" title="Rated visits ÷ visits"><span className="muted small">Engagement</span><span className="seg-stat-value">{pct(s.engagement)}</span><span className="small">{s.rated} of {s.visits} visits rated</span></div>
