@@ -55,15 +55,15 @@ export async function identifyCaller(phone: string, simulated = false, canSave =
   const contact = all.find((c) => c.l27_team_id) || all.find((c) => c.l27_customer_id) || all[0] || null;
   // Portal-only contacts on this number (a lead, a number nobody named) that should be linked
   // to the customer once we know who it is. Spam and wrong numbers are left alone.
-  const linkOthers = async (customerId: number) => {
+  const linkOthers = async (customerId: number, name?: string | null) => {
     if (!canSave) return false;
     const loose = all.filter((c) => !c.l27_customer_id && !c.l27_team_id && !c.caller_flag && !c.roles.includes('applicant'));
-    const done = await Promise.all(loose.map((c) => linkToCustomer(c, customerId)));
+    const done = await Promise.all(loose.map((c) => linkToCustomer(c, customerId, name)));
     return done.some((id) => id !== null);
   };
   out.open = who?.open || [];
   out.contactId = contact?.id ?? null;
-  out.name = contact?.name || who?.l27?.name || null;
+  out.name = (hasRealName(contact?.name) ? contact?.name : null) || who?.l27?.name || null;
   out.flag = contact?.caller_flag || null;
   out.applicant = !!contact?.roles.includes('applicant');
   out.lead = !!contact?.lead_stage && !contact.l27_customer_id && !out.applicant;
@@ -78,7 +78,7 @@ export async function identifyCaller(phone: string, simulated = false, canSave =
   const found = await l27<Customer[]>('/v1/staff/customers', { query: want, limit: 10 }).catch(() => [] as Customer[]);
   const exact = (found || []).filter((c) => last10(c.phone || '') === want);
   if (exact.length === 1) {
-    const linked = await linkOthers(exact[0].id);
+    const linked = await linkOthers(exact[0].id, fullName(exact[0]));
     return { ...out, kind: 'customer', customerId: exact[0].id, name: fullName(exact[0]), lead: false, linked };
   }
   if (exact.length > 1) {
@@ -87,7 +87,13 @@ export async function identifyCaller(phone: string, simulated = false, canSave =
     const pre = matches.some((m) => m.customerId === choice?.l27_customer_id) ? choice!.l27_customer_id : null;
     return { ...out, kind: 'several', matches, preselect: pre, name: `${matches.length} customers share this number` };
   }
-  if (who?.l27?.l27_customer_id) return { ...out, kind: 'customer', customerId: who.l27.l27_customer_id };
+  // Launch27 knows them (by this number, or by the email on their inbox contact): link the
+  // contact so the next call goes straight to the customer, and name it if it had no name.
+  if (who?.l27?.l27_customer_id) {
+    const customerId = Number(who.l27.l27_customer_id);
+    const linked = await linkOthers(customerId, who.l27.name);
+    return { ...out, kind: 'customer', customerId, name: (hasRealName(contact?.name) ? contact?.name : null) || who.l27.name || null, lead: false, linked };
+  }
   if (contact) return { ...out, kind: 'contact' }; // M-5: known, not a client
   return out; // M-6: unknown
 }
@@ -96,12 +102,14 @@ export async function identifyCaller(phone: string, simulated = false, canSave =
 // If the customer already has a contact, the two become one (theirs is kept). Returns the id of
 // the contact to open from now on, or null if linking failed.
 const OPEN_LEAD = /^(new|attempt|contacted)/i;
-export function linkPatch(contact: { roles: string[]; lead_stage: string | null }, customerId: number) {
+// A contact with no name (or a placeholder such as "Unnamed") takes the customer's name.
+export const hasRealName = (name: string | null | undefined) => !!name && !/^\s*(unnamed( contact)?|unknown( caller)?|no name|customer)\s*$/i.test(name);
+export function linkPatch(contact: { roles: string[]; lead_stage: string | null; name?: string | null }, customerId: number, name?: string | null) {
   const roles = [...new Set([...contact.roles, 'customer'])] as ('customer' | 'cleaner' | 'applicant' | 'system')[];
-  return { l27_customer_id: customerId, roles, ...(contact.lead_stage && OPEN_LEAD.test(contact.lead_stage) ? { lead_stage: 'Booked' } : {}) };
+  return { l27_customer_id: customerId, roles, ...(contact.lead_stage && OPEN_LEAD.test(contact.lead_stage) ? { lead_stage: 'Booked' } : {}), ...(name && hasRealName(name) && !hasRealName(contact.name) ? { name } : {}) };
 }
-export async function linkToCustomer(contact: { id: number; roles: string[]; lead_stage: string | null }, customerId: number): Promise<number | null> {
-  return inbox.updateContact(contact.id, linkPatch(contact, customerId)).then((r) => r.merged_into ?? contact.id, () => null);
+export async function linkToCustomer(contact: { id: number; roles: string[]; lead_stage: string | null; name?: string | null }, customerId: number, name?: string | null): Promise<number | null> {
+  return inbox.updateContact(contact.id, linkPatch(contact, customerId, name)).then((r) => r.merged_into ?? contact.id, () => null);
 }
 
 // The label on the call card.

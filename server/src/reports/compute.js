@@ -1,7 +1,7 @@
 // Scheduling and cleaner reports: pure calculations over a year of slimmed visits.
 import { clientId, clientLabel, partnerOf } from '../commercial/partners.js';
 import { addDays, areaOf, daysBetween, frequencyKind, localDate, localMinutes, mondayOf, weekday } from '../schedule/rules.js';
-import { EARLY_MIN, HOMEMAKING_GRACE_MIN, ON_TIME_MIN } from './raise-config.js';
+import { EARLY_MIN, HOMEMAKING_GRACE_MIN } from './raise-config.js';
 
 const MIN = 60_000;
 export const PERIODS = { '4w': 28, '13w': 91, '12m': 365 };
@@ -95,8 +95,8 @@ export const isResidential = (v) => v.partner_kind !== 'homemaking' && v.partner
 
 // Two sets of rules. LESLIE: Cleaner reports and Scheduling insights as Leslie built them
 // (on time = by the end of the arrival window + 5 min; "runs long" = 15%+ of the last 40).
-// V2: Cleaner reports 2.0 (on time = within the first 15 min of the window, homemaking start
-// + 10 min; overtime only well above the team; finished early on residential cleans).
+// V2: Cleaner reports 2.0 (on time = checked in by the end of the arrival window, no grace;
+// homemaking start + 10 min; overtime only well above the team; finished early on residential cleans).
 export const LESLIE = Object.freeze({ v2: false });
 export const V2 = Object.freeze({ v2: true });
 
@@ -114,7 +114,7 @@ export function timing(v, t, rules = LESLIE) {
     const late = ci > windowEnd + 5 * MIN ? Math.round((ci - windowEnd) / MIN) : 0;
     return { onTime: !late, late, onsite, long, early: null, enroute: !!t.enroute, distance: t.distance };
   }
-  const due = v.at + (isHomemaking(v) ? HOMEMAKING_GRACE_MIN : ON_TIME_MIN) * MIN;
+  const due = v.at + (isHomemaking(v) ? HOMEMAKING_GRACE_MIN : v.window || 60) * MIN;
   const late = ci > due ? Math.round((ci - due) / MIN) : 0;
   const earlyEligible = isResidential(v) && v.teams.length === 1 && onsite != null;
   return { onTime: !late, late, onsite, long, early: earlyEligible ? booked - onsite > EARLY_MIN : null, enroute: !!t.enroute, distance: t.distance };
@@ -319,7 +319,8 @@ export function flagsFor(s, util, team = null, rules = LESLIE) {
   if (s.unhappyRecent >= 2) flags.push({ kind: 'ratings', label: 'Ratings slipping', detail: `${s.unhappyRecent} unhappy ratings in the last 4 weeks` });
   if (l40.length >= 10) {
     const late = l40.filter((x) => x.late);
-    if (late.length / l40.length > 0.15) flags.push({ kind: 'late', label: 'Often late', detail: `Late on ${late.length} of the last ${l40.length} visits, ${Math.round(late.reduce((a, x) => a + x.late, 0) / late.length)} min on average` });
+    const lateAvg = late.length ? Math.round(late.reduce((a, x) => a + x.late, 0) / late.length) : 0;
+    if (late.length / l40.length > 0.15) flags.push({ kind: 'late', label: 'Often late', detail: rules.v2 ? `Arrived after the arrival window on ${late.length} of the last ${l40.length} visits, ${lateAvg} min after it on average` : `Late on ${late.length} of the last ${l40.length} visits, ${lateAvg} min on average` });
     const long = l40.filter((x) => x.long).length;
     if (!rules.v2) {
       if (long / l40.length >= 0.15) flags.push({ kind: 'long', label: 'Often runs long', detail: `${long} of the last ${l40.length} cleans ran 15%+ over booked time` });
