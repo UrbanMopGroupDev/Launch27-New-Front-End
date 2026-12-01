@@ -1,13 +1,13 @@
-# Move this visit
+# Reschedule a visit
 
 When a client calls to move a visit ("can we do the 11th instead of the 4th?"), the person on the phone gets
 there in one click and has the questions to ask on screen.
 
 ## Where it is
 
-- **Booking page:** **Move this visit** next to Edit (it replaces Reschedule).
-- **Customer page, Next visit:** "Should we move this booking?" with **Move this visit**.
-- **Incoming call card:** **Move this visit** next to the client's next visit.
+- **Booking page:** **Reschedule** next to Edit.
+- **Customer page, Next visit:** "Client wants another day or time?" with **Reschedule**.
+- **Incoming call card:** **Reschedule** next to the client's next visit.
 
 All three open the slot finder (Scheduling planner › Find a slot) for that booking, with its length and rhythm.
 

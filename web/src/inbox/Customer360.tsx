@@ -453,8 +453,8 @@ export function MoveAsk({ booking, editLink }: { booking: Booking; editLink?: st
   if (!canWrite || !booking.actions?.edit) return null;
   return (
     <div className="move-ask">
-      <span className="small">Should we move this booking?</span>
-      <Link to={moveVisitLink(booking, editLink)} className="button secondary small">Move this visit</Link>
+      <span className="small">Client wants another day or time?</span>
+      <Link to={moveVisitLink(booking, editLink)} className="button secondary small">Reschedule</Link>
     </div>
   );
 }

@@ -2542,6 +2542,6 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-cust-past { margin-top: 12px; }
 .ct-cust-foot { margin-top: 8px; }
 
-/* "Should we move this booking?" on the next visit */
+/* "Client wants another day or time? Reschedule" on the next visit */
 .move-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 6px 10px; border: 1px dashed var(--line, #cbd5e1); border-radius: 8px; }
 .move-ask .button.small, .call-pop .button.small { padding: 4px 10px; font-size: 12px; }

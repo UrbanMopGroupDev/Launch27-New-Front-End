@@ -42,7 +42,7 @@ export function BookingActions({ booking, onDone, editLink, hideMove = false }: 
     <div className="actions">
       {actions.edit && !hideMove && (
         <Link to={moveVisitLink(booking, editLink)} className="button secondary" title="Find a new time: same cleaner or not, morning or afternoon, which days, and this visit or all future ones">
-          Move this visit
+          Reschedule
         </Link>
       )}
       {actions.edit && (
@@ -97,7 +97,7 @@ export function BookingActions({ booking, onDone, editLink, hideMove = false }: 
   );
 }
 
-// Move this visit = Find a slot for this client, with this booking's length and rhythm, and the
+// Reschedule = Find a slot for this client, with this booking's length and rhythm, and the
 // call questions (usual cleaner, morning or afternoon, which days, this visit or all future
 // ones). "Move to this slot" returns to this booking's edit form (keeping any conversation
 // link) with the new date, time and cleaner filled in; nothing is saved before that.

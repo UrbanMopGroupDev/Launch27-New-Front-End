@@ -610,7 +610,7 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
   return (
     <div className="sch-tab sch-find">
       <section className="card sch-find-form">
-        <h2>{reschedule ? `Move booking #${reschedule.bookingId}` : 'Find the best slot'}</h2>
+        <h2>{reschedule ? `Reschedule booking #${reschedule.bookingId}` : 'Find the best slot'}</h2>
         {reschedule && <p className="muted small">{currentDay ? `Now ${niceDate(currentDay)}. ` : ''}Ask the client the questions below, then pick a slot. You'll confirm the change on the booking before anything is saved.</p>}
         <label>Client
           {customer ? (
