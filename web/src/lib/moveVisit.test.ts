@@ -26,10 +26,14 @@ describe('Ottawa stat holidays', () => {
   });
 
   it('suggests the nearest working day, earlier on a tie', () => {
-    expect(nearestWorkingDay('2027-01-01')).toBe('2026-12-31'); // Friday → Thursday
-    expect(nearestWorkingDay('2026-12-25')).toBe('2026-12-24'); // Friday → Thursday
-    expect(nearestWorkingDay('2027-05-24')).toBe('2027-05-25'); // Monday → Tuesday
+    expect(nearestWorkingDay('2027-01-01')).toBe('2026-12-31'); // Friday → Thursday (tie with Saturday)
+    expect(nearestWorkingDay('2026-12-25')).toBe('2026-12-24'); // Friday → Thursday (Saturday is Boxing Day)
+    expect(nearestWorkingDay('2026-12-26')).toBe('2026-12-24'); // Boxing Day, a Saturday: Friday is Christmas, Sunday is off
+    expect(nearestWorkingDay('2027-05-24')).toBe('2027-05-25'); // Monday → Tuesday (Sunday is off)
+    expect(nearestWorkingDay('2027-07-01')).toBe('2027-06-30'); // Thursday → Wednesday
     expect(nearestWorkingDay('2026-12-28')).toBe('2026-12-28'); // a normal Monday stays
+    expect(nearestWorkingDay('2026-12-12')).toBe('2026-12-12'); // a Saturday is a working day
+    expect(nearestWorkingDay('2026-12-13')).toBe('2026-12-12'); // a Sunday is off
   });
 });
 

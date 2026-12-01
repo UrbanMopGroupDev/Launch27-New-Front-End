@@ -26,12 +26,12 @@ Plus the date they asked for and the length.
   closer than usual, it says so ("the next one is 3 weeks later, not 4 weeks").
 - **This and all future:** the rhythm restarts from the new date, with the next three dates.
 - **Stat holidays:** any Ottawa (Ontario) statutory holiday that the new date or either choice lands on, and
-  the nearest working day (Monday to Friday, not a holiday; the earlier day on a tie). If the new date itself
+  the nearest working day (Monday to Saturday, not a holiday; Sundays are off; the earlier day on a tie). If the new date itself
   is a holiday, "Find slots from …" searches from the nearest working day.
 
 Holidays: New Year's Day, Family Day, Good Friday, Victoria Day, Canada Day, Labour Day, Thanksgiving,
 Christmas Day, Boxing Day (`web/src/lib/moveVisit.ts`). The Civic Holiday, Easter Monday, Remembrance Day and
-Sept 30 aren't Ontario stat holidays and are not flagged.
+Sept 30 aren't Ontario stat holidays: we work them, so they are not flagged.
 
 Nothing is saved on this screen. **Move to this slot** opens the booking's edit form with the new date, time
 and cleaner filled in ("this and future visits" ticked for the second choice); the person saves it there, so

@@ -50,11 +50,11 @@ export function holidayOn(d: string): string | null {
 }
 
 /**
- * The nearest working day (Monday to Friday, not a stat holiday) to a date, looking one day
- * either side, then two, and so on; the earlier day wins a tie so the visit stays in its week.
+ * The nearest working day (Monday to Saturday, not a stat holiday; Sundays are off) to a date,
+ * looking one day either side, then two, and so on; the earlier day wins a tie.
  */
 export function nearestWorkingDay(d: string): string {
-  const ok = (x: string) => weekdayOf(x) >= 1 && weekdayOf(x) <= 5 && !holidayOn(x);
+  const ok = (x: string) => weekdayOf(x) !== 0 && !holidayOn(x);
   if (ok(d)) return d;
   for (let n = 1; n <= 7; n++) {
     if (ok(addDays(d, -n))) return addDays(d, -n);
