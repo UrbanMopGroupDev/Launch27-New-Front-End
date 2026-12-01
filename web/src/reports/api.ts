@@ -99,7 +99,7 @@ export interface CleanerReport {
   last40: { date: string; late: number; long: boolean; enroute: boolean; customer: string }[];
 }
 
-export interface RecleanEvent { date: string; customer: string; customer_id?: number | null; original_date: string; original_by: string[]; gap_days: number; how: 'service' | 'free'; by: string[]; visit_id: number | null }
+export interface RecleanEvent { date: string; customer: string; customer_id?: number | null; original_date: string | null; original_by: string[]; gap_days: number | null; how: 'service' | 'free'; by: string[]; visit_id: number | null }
 export interface SheetReview { date: string; reviewer: string; amount: number; submitted_by: string | null }
 export interface RatingRow { date: string; customer: string; r: number; comment: string | null }
 export interface DropRow { date: string; customer: string | null; reason: string | null }
@@ -149,6 +149,7 @@ export interface CleanerRow2 {
   at_risk: number | null;
   moved: number;
   recleans: number;
+  recleans_done: number;
   complaints_n: number;
   reliability2: number | null;
   reliability_score: { score: number | null; issues: number; no_shows: number | null; late_cancels: number | null; short_notice: number | null; missing_checks: number; drops_known: boolean };
@@ -157,7 +158,7 @@ export interface CleanerRow2 {
   churn_rate: number | null;
   loyal_left: number;
   review_bonus: number;
-  drill: { churn: ChurnClient[]; ratings: RatingRow[]; recleans: RecleanEvent[]; late_cancels: DropRow[]; no_shows: DropRow[]; reviews: SheetReview[] };
+  drill: { churn: ChurnClient[]; ratings: RatingRow[]; recleans: RecleanEvent[]; recleans_done: RecleanEvent[]; late_cancels: DropRow[]; no_shows: DropRow[]; reviews: SheetReview[] };
   margin_dollars?: number;
   flags: Flag[];
 }
@@ -187,6 +188,7 @@ export interface CleanerReport2 {
   complaints: { id: number; subject: string | null; date: string; outcome: string | null; status: string | null; booking_id: number | null }[];
   google_reviews: GoogleReview[];
   recleans: RecleanEvent[];
+  recleans_done: RecleanEvent[];
   sheet_reviews: SheetReview[];
   adjustments: AdjustmentsInfo;
   churn: { known: boolean; days: number; clients: ChurnClient[] };
