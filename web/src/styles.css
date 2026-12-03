@@ -706,6 +706,9 @@ label.check, label.inline { flex-direction: row; align-items: center; gap: 6px; 
 .contacts-search input:focus { outline: none; }
 .contact-id { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; white-space: nowrap; }
 .contact-details { margin-bottom: 6px; }
+/* A field shown but not edited here (a Launch27 customer's name): laid out like the form's labels. */
+.contact-readonly { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.contact-readonly-value { font-size: 14px; color: var(--text); }
 .identity-editor .row-line { align-items: center; flex-wrap: wrap; }
 .identity-editor .row-line > .actions { gap: 10px; }
 .id-edit input { flex: 1 1 140px; min-width: 0; }
