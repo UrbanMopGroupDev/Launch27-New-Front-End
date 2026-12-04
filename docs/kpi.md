@@ -17,6 +17,7 @@ a dated export.
 | --- | --- |
 | Brands, rule lists, thresholds | `server/src/kpi/config.js` |
 | Every formula and exclusion rule | `server/src/kpi/calc.js` (pure; tests in `server/test/kpi.test.js`) |
+| Churn reason codes (Service churn, First-visit drop-off) | `server/src/kpi/churn-reason-rules.js` (tests in `server/test/churn-reasons.test.js`; definitions in [CHURN_DEFINITIONS.md](CHURN_DEFINITIONS.md)) |
 | One read-only connector per source | `server/src/kpi/connectors.js` |
 | Synthetic data for dev and QA | `server/src/kpi/synthetic.js` |
 | Live connectors (production) | `server/src/kpi/live.js`, `server/src/kpi/syft.js`, `server/src/kpi/google.js`, `server/src/kpi/places.js` |
@@ -37,7 +38,9 @@ source was last updated. A month with no data is a gap in the trend, never a zer
 | KPI | Formula | Sources |
 | --- | --- | --- |
 | Operational Cost Ratio | Operational delivery cost ÷ revenue. Included: cleaner wages (contractor + employee), payroll taxes / EI / CPP / workers' comp on cleaners, supplies, field vehicle costs, ops/office staff, ops software, recruitment ads. Excluded: office rent, general business insurance. Syft's figure is shown beside it, flagged when they differ by more than 1.0 percentage point. Provisional until the 10th of the following month. Status against the 63–68% target: On track at or under 68%, Warning within 5% above, Off track beyond | QuickBooks Online (source of truth), Syft report |
-| Recurring client churn | Permanent churn events in the calendar month ÷ active recurring clients at the start of the month. Bands: ≤7% Excellent, 7–10% Healthy, 10–12% Elevated, over 12% High. Target under 6.8% | Launch27 |
+| Total churn (headline) | Permanent churn events in the calendar month ÷ active recurring clients at the start of the month. Bands: ≤7% Excellent, 7–10% Healthy, 10–12% Elevated, over 12% High. No target (it moved to Service churn) | Launch27 |
+| Service churn | The same events less four exclusions (never served, signup mismatch, moved away, non-payment) ÷ starting clients less those never served. Total = service + excluded, always. Same bands; target under 6.8%. See [CHURN_DEFINITIONS.md](CHURN_DEFINITIONS.md) | Launch27 |
+| First-visit drop-off (Sales) | Recurring sign-ups with no first clean, judged 30 days after sign-up ÷ sign-ups whose 30 days have passed. Not part of any churn number | Launch27 |
 | Service fulfilment | Bookings completed ÷ bookings on the books 48 hours before the visit (the ones we could have fulfilled); the same ratio over all scheduled bookings is shown beside it. A completed visit is fulfilled even when we arrived late (late arrivals over 30 minutes are counted separately). Anything not completed is not fulfilled, split into ours, client-related and unclear. Monthly and by week | Launch27 |
 | Complaint rate | Complaints ÷ completed visits × 100. Complaint = Kustomer complaint object or Launch27 bottom rating, the same visit counted once. "Saved" = still booking 60+ days later | Kustomer, Launch27 |
 | Google reviews | New reviews, average rating (month and all time), reviews per 100 completed visits | Google Business Profile, Launch27 |
@@ -48,7 +51,8 @@ Churn rules, in the order they are applied to each cancellation in the month:
 1. Test entry (listed names, or the word "test" in the name or reason): out.
 2. Institutional client (carefor, owcs, bruyere, homemaking, mft, metis, digirealty, spark lifecare, corretto): out.
 3. Not recurring (frequency has no weekly / biweekly / triweekly / monthly / prepaid, or is a one-time): out.
-4. Reason is a LuxoClean transfer or an admin error: out.
+4. Reason is a LuxoClean transfer ("luxo", Kitchener-Waterloo, or "LC" as in "Transferred to LC.") or an admin error: out.
+   Transfers are listed on the Total churn card as "Moved to LuxoClean (not churn)".
    Temporary reasons (travel, hold/pause, renovation, Airbnb, postpartum): out if the client is back
    on a recurring plan within 90 days (shown as back within 30, 60 or 90); counted as churn in the
    cancellation month once 90 days pass with no return; pending, and not counted, until then.
@@ -64,6 +68,9 @@ Churn rules, in the order they are applied to each cancellation in the month:
 A **prepaid plan that runs out** with no renewal is also an event: dated the client's last prepaid
 visit, with the same 90-day return test (a renewal or a move to pay-as-you-go within 60 days is not
 an event).
+
+**Why each client left.** Every counted event gets a class (Service / Excluded) and a reason code,
+shown on the Service churn card and in View rows; see [CHURN_DEFINITIONS.md](CHURN_DEFINITIONS.md).
 
 **By plan type.** Two cards sit beside the blended churn card: **Prepaid churn** and **Pay-as-you-go
 churn**, each with its own rate, change, 12-month trend and rows. The blended card's details also split the same events and base into **Prepaid** (the

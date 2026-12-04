@@ -37,6 +37,7 @@ describe('kpi rules', () => {
   test('reason categories', () => {
     assert.equal(reasonCategory('Transferred to LuxoClean').key, 'luxo_transfer');
     assert.equal(reasonCategory('Kitchener-Waterloo client').key, 'luxo_transfer');
+    assert.equal(reasonCategory('Transferred to LC.').key, 'luxo_transfer');
     for (const r of ['Travelling for 3 months', 'On hold', 'Pause until June', 'Kitchen renovation', 'Unit on Airbnb', 'Postpartum help', 'On vacation']) assert.equal(reasonCategory(r).key, 'temporary', r);
     assert.equal(reasonCategory('Admin error - duplicate booking').key, 'admin_error');
     for (const r of ['Moving out of Ottawa', 'Too expensive', 'Moved away', '']) assert.equal(reasonCategory(r), null, r);
@@ -232,7 +233,7 @@ describe('churn', () => {
     const data = indexDataset(buildSyntheticDataset({ today: TODAY, now: NOW, outage: null }));
     const c = scorecard(data, { brand: KPI_BRANDS[0], month: '2026-10', now: NOW, today: TODAY });
     const t = (k) => c.tiles.find((x) => x.kpi === k);
-    assert.deepEqual(c.tiles.map((x) => x.kpi).slice(1, 4), ['churn', 'churn_prepaid', 'churn_payg']);
+    assert.deepEqual(c.tiles.map((x) => x.kpi).slice(1, 6), ['churn', 'churn_service', 'churn_prepaid', 'churn_payg', 'first_visit']);
     assert.deepEqual([t('churn_prepaid').label, t('churn_payg').label], ['Prepaid churn', 'Pay-as-you-go churn']);
     const oct = churnMonth(data, '2026-10', TODAY);
     const pre = churnForSegment(oct, 'prepaid');
@@ -434,7 +435,7 @@ describe('scorecard', () => {
       assert.equal(c.trends[t.kpi].length, 12);
     }
     // The same two reference lines, in the same words, on every tile.
-    assert.deepEqual(c.tiles.map((t) => t.target), ['63–68%', 'under 6.8%', null, null, '98.5% or higher', null, null, null]);
+    assert.deepEqual(c.tiles.map((t) => t.target), ['63–68%', 'Headline · no target (6.8% is on Service churn)', 'under 6.8%', null, null, null, '98.5% or higher', null, null, null]);
     for (const t of c.tiles.filter((y) => y.kpi !== 'billing')) assert.ok(t.last12, t.kpi);
     assert.ok(!c.tiles.some((t) => t.details.some((d) => /north star|baseline|^target$/i.test(d.label))));
     assert.deepEqual([tile(c, 'billing').state, tile(c, 'billing').note, tile(c, 'billing').value], ['disabled', 'Coming later', null]);

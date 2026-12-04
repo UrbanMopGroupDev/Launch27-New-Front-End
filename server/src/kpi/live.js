@@ -53,6 +53,9 @@ export function normalizeBooking(b, tt = null, fb = null) {
     rated_at: feedback ? localStamp(feedback.rated_at)?.slice(0, 10) || start?.slice(0, 10) || null : null,
     rating_comment: null, // comments stay in Launch27; the scorecard only needs the rating
     location: b.location?.name || null,
+    // Who made the booking, when Launch27 says (First-visit drop-off's "Booked by"). Only a role
+    // and a staff name are kept; a client's own booking is "Self-booked".
+    booked_by: !b.created_by ? null : /customer|client|user/i.test(String(b.created_by.role || '')) || same(nameOf(b.created_by), customer) ? 'Self-booked' : `Staff (${nameOf(b.created_by) || 'unknown'})`,
     cancellation: c || b.active === false ? { at: localStamp(c?.date) || start, reason: String(c?.reason || '').slice(0, 300), by: same(c?.cancelled_by?.name, customer) ? 'customer' : 'staff', by_name: c?.cancelled_by?.name || null, type: c?.type ? String(c.type).slice(0, 80) : null } : null,
   };
 }

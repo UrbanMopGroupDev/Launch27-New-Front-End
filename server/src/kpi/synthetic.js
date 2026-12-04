@@ -295,6 +295,46 @@ export function buildSyntheticDataset({ today, now = Date.now(), outage = null, 
     } else r.next();
   }
 
+  // ----- Churn reasons and first-visit drop-offs (after everything else, so the random draws above stay the same) -----
+  // One churn event per reason code in the last closed month, and recurring sign-ups the month
+  // before that never got a first clean (each reason once), plus a returning client.
+  const reason = (name, why, by = 'customer', n = 11) => {
+    const [c, f] = edge(name);
+    before(c, f, d(n));
+    visit(c, d(n), f.name, { cancellation: cancel(d(n - 2), why, by) });
+  };
+  reason('Briar Holt', 'They did not subscribe for recurring services.', 'staff');
+  reason('Corin Wexley', 'Outstanding payment - Blacklisted', 'staff');
+  reason('Dana Pruitt', 'Transferred to LC.', 'staff');
+  reason('Emeric Stone', 'Will wait for Sam.', 'staff');
+  reason('Farah Quill', 'The 48 hr cancellation timeframe is too difficult to manage.');
+  reason('Gideon Marsh', "Assigned cleaner is not available and we don't have a replacement cleaner", 'staff');
+  // Never served: signed up, cancelled before the first clean. The reason says price; the data wins.
+  {
+    const c = person('Avery Blanchard');
+    c.created = addDays(d(1), -10);
+    visit(c, d(10), FREQS[0].name, { cancellation: cancel(d(6), 'Cheaper provider') });
+  }
+  const pm = addMonths(lm, -1);
+  const p = (n) => `${pm}-${pad(n)}`;
+  const dropoff = (name, n, why, by = 'customer') => {
+    const c = person(name);
+    c.created = p(n);
+    visit(c, addDays(p(n), 7), FREQS[0].name, { cancellation: cancel(addDays(p(n), 5), why, by), booked_by: by === 'staff' ? 'Staff (office)' : 'Self-booked' });
+  };
+  dropoff('Hana Lowell', 2, 'Hold failed; card was declined.', 'staff');
+  dropoff('Ivo Brandt', 3, 'Unable to staff this slot', 'staff');
+  dropoff('Kit Arden', 5, 'Changed my mind');
+  dropoff('Lena Moss', 6, 'Client only wants to schedule a one-time deep cleaning | No recurring services', 'staff');
+  // Returning: a client who left over 90 days ago signs up again and is served.
+  {
+    const c = person('Jules Fen');
+    c.created = addDays(p(4), -400);
+    for (let x = addDays(p(4), -300); x < addDays(p(4), -200); x = addDays(x, 28)) visit(c, x, FREQS[2].name);
+    c.created = p(4);
+    for (let x = addDays(p(4), 6); x <= horizon; x = addDays(x, 28)) visit(c, x, FREQS[2].name);
+  }
+
   const hoursAgo = (h) => new Date(now - h * 3_600_000).toISOString();
   const sources = {
     launch27: { refreshed_at: hoursAgo(outage === 'launch27_stale' ? 61 : 3), note: 'Synthetic data' },
