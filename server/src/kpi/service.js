@@ -128,6 +128,8 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       const range = pickRange(mode, from, to, c.today);
       const m = pickMonth(range ? null : month, c.today);
       const card = scorecard(c.ix, { brand: b, month: m.month, mode: range ? 'range' : mode === 't12' ? 't12' : 'month', range, now: now(), today: c.today });
+      // Service churn must always reconcile with Total churn; the tile shows a red banner, and we log it.
+      for (const t of card.tiles) if (t.reconcile_error) log.error('kpi service churn does not reconcile with total churn', { brand: b.key, months: t.reconcile_error });
       return {
         ...card,
         today: c.today,
@@ -149,7 +151,7 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       const b = brandOf(brand);
       const REVIEW_TABS = ['reviews_all', 'reviews_low', 'reviews_unanswered', 'reviews_cleaners', 'reviews_stars'];
       const base = kpi === 'over_cancel' ? 'churn' : REVIEW_TABS.includes(kpi) ? 'reviews' : kpi;
-      if (!['ocr', 'churn', 'churn_prepaid', 'churn_payg', 'over_cancel', 'fulfilment', 'complaints', 'reviews', ...REVIEW_TABS].includes(kpi) || !b.kpis.includes(base)) throw fail(400, 'Unknown KPI');
+      if (!['ocr', 'churn', 'churn_service', 'churn_prepaid', 'churn_payg', 'first_visit', 'over_cancel', 'fulfilment', 'complaints', 'reviews', ...REVIEW_TABS].includes(kpi) || !b.kpis.includes(base)) throw fail(400, 'Unknown KPI');
       const c = await load(b.key, cleanOutage(outage));
       const range = pickRange(mode, from, to, c.today);
       const m = pickMonth(range ? null : month, c.today);
