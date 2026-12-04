@@ -661,7 +661,7 @@ export function CleanerReport2Page() {
         <ReliabilityCard r={r} />
         <div className="rep-side">
           <section className="card rep-card" id="complaints">
-            <h2>Complaints and re-cleans</h2>
+            <h2>Complaints</h2>
             {r.complaints.map((x) => (
               <div key={x.id} className="rep-drive">
                 <Link to={`/inbox/${x.id}`}>{shortDate(x.date)} · {x.subject || `Conversation #${x.id}`}</Link>
