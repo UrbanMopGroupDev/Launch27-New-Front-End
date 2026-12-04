@@ -2,13 +2,15 @@
 // dev/QA-only manual Google review entry and connecting Google reviews (sign-in only).
 import { ApiError, describeErrors } from '../api';
 
-export type Kpi = 'ocr' | 'churn' | 'churn_prepaid' | 'churn_payg' | 'fulfilment' | 'complaints' | 'reviews' | 'billing';
+export type Kpi = 'ocr' | 'churn' | 'churn_service' | 'churn_prepaid' | 'churn_payg' | 'first_visit' | 'fulfilment' | 'complaints' | 'reviews' | 'billing';
 export type Mode = 'month' | 't12' | 'range';
 export type Tone = 'good' | 'warning' | 'critical' | 'neutral';
 
 export interface Tile {
   kpi: Kpi;
   label: string;
+  /** A line under the name (e.g. "All recurring clients lost (headline)"). */
+  subtitle?: string | null;
   period: string;
   formula: string;
   unit: 'pct' | 'per100' | 'count' | null;
@@ -21,6 +23,12 @@ export interface Tile {
   details: { label: string; value: string; drill?: string }[];
   segments?: { key: string; label: string; den: number; temporary: number; permanent: number; provisional: number; value: number | null }[];
   segment_notes?: string[];
+  /** A small table in the details (Service churn by plan type). The last row is the total when total_row. */
+  table?: { caption: string; columns: string[]; rows: string[][]; total_row?: boolean; note?: string };
+  /** Counts by reason (Service churn reason codes, First-visit drop-off reasons). */
+  reasons?: { title: string; items: { key: string; label: string; n: number; group: 'service' | 'excluded' | 'dropoff' }[] };
+  /** Months where Service + excluded events do not add up to Total churn. */
+  reconcile_error?: string[];
   breakdown?: { label: string; n: number; kind: 'company' | 'client' | 'unclassified'; group: string }[];
   weeks?: { from: string; to: string; value: number | null; num: number; den: number }[];
   sources: { key: string; label: string; refreshed_at: string | null; state: 'ok' | 'stale' | 'missing' }[];
@@ -63,7 +71,9 @@ export interface ManualReviews { new_reviews: number; avg_rating: number; alltim
 /** `link` names the row field holding the cell's link (a portal path or a https:// address). `text` is long text that wraps. */
 export interface DrillColumn { key: string; label: string; kind?: 'money' | 'pct' | 'num' | 'text'; link?: string }
 export type DrillRow = Record<string, string | number | boolean | null> & { counted?: boolean; outcome?: string };
-export interface Drill { title: string; tabs: { key: string; label: string; columns: DrillColumn[]; rows: DrillRow[]; defaultFilter?: string }[] }
+/** A filter chip: `field` = `value`, or 'all' / 'counted' with no field. */
+export interface DrillChip { key: string; label: string; field?: string; value?: string }
+export interface Drill { title: string; tabs: { key: string; label: string; columns: DrillColumn[]; rows: DrillRow[]; defaultFilter?: string; chips?: DrillChip[] }[] }
 
 export interface Query { brand?: string | null; month?: string | null; mode: Mode; outage?: string | null; from?: string | null; to?: string | null }
 
