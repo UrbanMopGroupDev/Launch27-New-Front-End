@@ -3,7 +3,7 @@ import { brandLabel } from '../brands/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { reportsApi, money, pct, type AdjustmentsInfo, type CleanerReport2, type CleanerRow2, type ChurnClient, type Factor, type Grade, type Period, type RaiseReview, type Verdict } from '../reports/api';
+import { reportsApi, money, pct, type AdjustmentsInfo, type CleanerReport2, type CleanerRow2, type RecleanEvent, type ChurnClient, type Factor, type Grade, type Period, type RaiseReview, type Verdict } from '../reports/api';
 import { Kpi, NotBuilt, PeriodPicker, ReportStatusLine, Spark, monthYear, weekLabel } from '../reports/ui';
 
 // Cleaner reports 2.0: Leslie's Cleaner reports plus engagement, churn, margin, re-cleans and
@@ -11,20 +11,21 @@ import { Kpi, NotBuilt, PeriodPicker, ReportStatusLine, Spark, monthYear, weekLa
 const BASE = '/reports/cleaners-2';
 type CleanerRow = CleanerRow2;
 type CleanerReport = CleanerReport2;
-type SortKey = 'name' | 'visits' | 'hours_per_week' | 'hours_filled' | 'on_time' | 'happy' | 'engagement' | 'unhappy' | 'churned' | 'churn_rate' | 'reliability' | 'rel_late' | 'rel_noshow' | 'rel_short' | 'rel_missing' | 'recleans' | 'google_reviews' | 'revenue' | 'earned' | 'margin';
+type SortKey = 'name' | 'visits' | 'hours_per_week' | 'hours_filled' | 'on_time' | 'happy' | 'engagement' | 'unhappy' | 'churned' | 'churn_rate' | 'reliability' | 'rel_late' | 'rel_noshow' | 'rel_short' | 'rel_missing' | 'recleans' | 'recleans_done' | 'google_reviews' | 'revenue' | 'earned' | 'margin';
 // [key, label, one-line definition shown on hover]
 const COLS: [SortKey, string, string][] = [
   ['name', 'Cleaner', ''],
   ['visits', 'Visits', 'Bookings they were on.'],
-  ['hours_per_week', 'Hours / wk', 'Average hours a week on site.'],
-  ['hours_filled', 'Hours filled', 'Next 4 weeks: booked hours ÷ available hours.'],
+  ['hours_per_week', 'Worked / wk', 'Looks back: average hours a week on site (check-in to check-out) over the dates picked above.'],
+  ['hours_filled', 'Booked ahead', 'Looks ahead: booked hours a week ÷ the hours they are open in Launch27, next 4 weeks, Monday to Saturday. Sundays are left out. Later weeks fill up as one-time cleans come in.'],
   ['on_time', 'On time', 'Checked in by the end of the arrival window (a 9–10am window: by 10am).'],
   ['happy', 'Happy', 'Share of rated visits rated Happy. Click for the ratings.'],
   ['unhappy', 'Unhappy', 'Unhappy ratings. Click to read them.'],
   ['churned', 'Churn', 'Recurring client, nothing booked, no clean in 60+ days. Click to see who.'],
   ['churn_rate', 'Churn %', 'Churned clients ÷ the recurring clients they were the regular cleaner for.'],
   ['reliability', 'Reliability', '% of visits with no late cancel, no-show or missing check-in.'],
-  ['recleans', 'Re-cleans', 'Launch27 Reclean visits after their clean. Click to see which.'],
+  ['recleans', 'Caused a re-clean', 'Their clean needed a re-clean: a Launch27 Reclean visit after it, with no other clean in between. Counts against them, not whoever went back. Click to see which.'],
+  ['recleans_done', 'Did re-cleans', "Re-clean visits they went back to do, for anyone's clean. Not a mark against them. Click to see which."],
   ['google_reviews', 'Google reviews', 'Review bonuses on the pay adjustments sheet. Click to see who.'],
   ['revenue', 'Revenue', 'Revenue from their visits.'],
   ['earned', 'Earned', 'What they were paid for these visits.'],
@@ -40,7 +41,7 @@ const REL_PARTS: [SortKey, string, string][] = [
   ['rel_missing', 'Missing check-ins', 'Visits with no check-in or no check-out.'],
 ];
 
-type DrillKind = 'churn' | 'ratings' | 'happy' | 'unhappy' | 'recleans' | 'late_cancels' | 'no_shows' | 'reviews';
+type DrillKind = 'churn' | 'ratings' | 'happy' | 'unhappy' | 'recleans' | 'recleans_done' | 'late_cancels' | 'no_shows' | 'reviews';
 type OnDrill = (c: CleanerRow, kind: DrillKind) => void;
 
 const sortValue = (r: CleanerRow, k: SortKey): number | string | null => {
@@ -88,7 +89,12 @@ function Cell({ k, c, admin, onDrill }: { k: SortKey; c: CleanerRow; admin: bool
       );
     case 'visits': return <td className="num">{c.visits}</td>;
     case 'hours_per_week': return <td className="num">{c.hours_per_week ?? '—'}</td>;
-    case 'hours_filled': return <td className={`num${c.hours_filled != null && c.hours_filled < 0.5 ? ' warn' : ''}`}>{pct(c.hours_filled)}</td>;
+    case 'hours_filled':
+      return (
+        <td className={`num${c.hours_filled != null && c.hours_filled < 0.5 ? ' warn' : ''}`}>
+          {c.booked_next4 != null && c.capacity_next4 ? <>{Math.round(c.booked_next4)} of {Math.round(c.capacity_next4)} h<div className="muted small">{pct(c.hours_filled)}</div></> : pct(c.hours_filled)}
+        </td>
+      );
     case 'on_time': return <td className={`num${c.on_time != null && c.on_time < 0.9 ? ' warn' : ''}`}>{pct(c.on_time)}</td>;
     case 'happy':
       return (
@@ -121,7 +127,8 @@ function Cell({ k, c, admin, onDrill }: { k: SortKey; c: CleanerRow; admin: bool
     case 'rel_noshow': return <td className={`num rep-sub${rs.no_shows ? ' rep-bad' : ''}`}>{!rs.drops_known ? '—' : rs.no_shows ? <Num value={rs.no_shows} onClick={open('no_shows')} label={`${c.name}: no-shows`} /> : '—'}</td>;
     case 'rel_short': return <td className="num rep-sub">{rs.drops_known ? n(rs.short_notice) : '—'}</td>;
     case 'rel_missing': return <td className="num rep-sub">{n(rs.missing_checks)}</td>;
-    case 'recleans': return <td className={`num${c.recleans ? ' warn' : ''}`}>{c.recleans ? <Num value={c.recleans} onClick={open('recleans')} label={`${c.name}: re-cleans`} /> : '—'}{c.recleans && c.reclean_rate != null ? <div className="muted small">{pct(c.reclean_rate, 1)} of visits</div> : null}</td>;
+    case 'recleans': return <td className={`num${c.recleans ? ' warn' : ''}`}>{c.recleans ? <Num value={c.recleans} onClick={open('recleans')} label={`${c.name}: re-cleans their clean caused`} /> : '—'}{c.recleans && c.reclean_rate != null ? <div className="muted small">{pct(c.reclean_rate, 1)} of visits</div> : null}</td>;
+    case 'recleans_done': return <td className="num">{c.recleans_done ? <Num value={c.recleans_done} onClick={open('recleans_done')} label={`${c.name}: re-cleans they did`} /> : '—'}</td>;
     case 'google_reviews': return <td className="num">{c.google_reviews ? <Num value={c.google_reviews} onClick={open('reviews')} label={`${c.name}: Google reviews`} /> : '—'}</td>;
     case 'revenue': return <td className="num mono">{money(c.revenue)}</td>;
     case 'earned': return admin ? <td className="num mono">{money(c.earned)}</td> : null;
@@ -129,8 +136,34 @@ function Cell({ k, c, admin, onDrill }: { k: SortKey; c: CleanerRow; admin: bool
   }
 }
 
-const DRILL_TITLE: Record<DrillKind, string> = { churn: 'Clients who stopped', ratings: 'Ratings', happy: 'Happy ratings', unhappy: 'Unhappy ratings', recleans: 'Re-cleans', late_cancels: 'Late cancels', no_shows: 'No-shows', reviews: 'Google reviews' };
+const DRILL_TITLE: Record<DrillKind, string> = { churn: 'Clients who stopped', ratings: 'Ratings', happy: 'Happy ratings', unhappy: 'Unhappy ratings', recleans: 'Re-cleans their clean caused', recleans_done: 'Re-cleans they did', late_cancels: 'Late cancels', no_shows: 'No-shows', reviews: 'Google reviews' };
 const RATING = ['Unhappy', 'OK', 'Happy'];
+const PERIOD_NOTE: Record<Period, string> = { '4w': 'last 4 weeks', '13w': 'last 13 weeks', '12m': 'last 12 months' };
+
+const RECLEAN_NOTE = {
+  recleans: 'Launch27 Reclean visits after their clean, with no other clean in between. Each counts against whoever did that clean (every cleaner on the team), not whoever went back.',
+  recleans_done: "Launch27 Reclean visits they went back to do, for anyone's clean (their own included). Not a mark against them.",
+};
+
+// One row per Launch27 Reclean visit: the clean that needed it and who went back.
+function RecleanTable({ rows, fmt }: { rows: RecleanEvent[]; fmt: (d: string) => string }) {
+  return (
+    <table className="rep-mini rep-drill-table">
+      <thead><tr><th>Re-clean</th><th>Client</th><th>Clean that needed it</th><th>Cleaned by</th><th>Went back</th></tr></thead>
+      <tbody>
+        {rows.map((x, i) => (
+          <tr key={`${x.visit_id}-${i}`}>
+            <td>{fmt(x.date)}</td>
+            <td>{x.customer}</td>
+            <td>{x.original_date ? <>{fmt(x.original_date)}<div className="muted small">{x.gap_days} day{x.gap_days === 1 ? '' : 's'} before</div></> : <span className="muted small">No clean in the 30 days before</span>}</td>
+            <td className="small">{x.original_by.join(' & ') || '—'}</td>
+            <td className="small">{x.by.join(' & ') || '—'}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
 
 // The rows behind a number on the scorecard.
 function DrillModal({ c, kind, days, onClose }: { c: CleanerRow; kind: DrillKind; days: number; onClose: () => void }) {
@@ -181,13 +214,10 @@ function DrillModal({ c, kind, days, onClose }: { c: CleanerRow; kind: DrillKind
             </table>
           </>
         )}
-        {kind === 'recleans' && (
+        {(kind === 'recleans' || kind === 'recleans_done') && (
           <>
-            <p className="muted small">Launch27 Reclean visits. Each counts against whoever did the clean before it, not whoever went back.</p>
-            <table className="rep-mini rep-drill-table">
-              <thead><tr><th>Re-clean</th><th>Client</th><th>Clean that prompted it</th><th>Cleaned by</th><th>Who went back</th></tr></thead>
-              <tbody>{d.recleans.map((x, i) => <tr key={i}><td>{fullDate(x.date)}</td><td>{x.customer}</td><td>{fullDate(x.original_date)}<div className="muted small">{x.gap_days} day{x.gap_days === 1 ? '' : 's'} before</div></td><td>{x.original_by.join(' & ')}</td><td>{x.by.join(' & ') || '—'}</td></tr>)}</tbody>
-            </table>
+            <p className="muted small">{RECLEAN_NOTE[kind]}</p>
+            <RecleanTable rows={d[kind]} fmt={fullDate} />
           </>
         )}
         {(kind === 'late_cancels' || kind === 'no_shows') && (
@@ -323,6 +353,8 @@ export function CleanerReports2Page() {
                         <button className="rep-sort" onClick={() => { setDir(sort === k ? -dir : k === 'name' ? 1 : -1); setSort(k); }}>{l}{sort === k ? (dir < 0 ? ' ↓' : ' ↑') : ''}</button>
                         {def && <span className="rep-tip" tabIndex={0} role="note" aria-label={def} data-tip={def}>ⓘ</span>}
                         {k === 'churned' && <span className="rep-th-note">· at risk</span>}
+                        {k === 'hours_per_week' && <span className="rep-th-note">{PERIOD_NOTE[period]}</span>}
+                        {k === 'hours_filled' && <span className="rep-th-note">next 4 weeks</span>}
                         {k === 'reliability' && <button className="rep-expand" aria-expanded={relOpen} onClick={() => setRelOpen(!relOpen)}>{relOpen ? '− hide detail' : '+ detail'}</button>}
                       </th>
                     ))}
@@ -524,25 +556,16 @@ function ReviewsCard({ r }: { r: CleanerReport }) {
 }
 
 function RecleansCard({ r }: { r: CleanerReport }) {
-  if (!r.recleans.length) return null;
+  if (!r.recleans.length && !r.recleans_done.length) return null;
   return (
     <section className="card rep-card" id="recleans">
       <h2>Re-cleans <span className="muted small">· from Launch27</span></h2>
-      <table className="rep-mini">
-        <thead><tr><th>Re-clean</th><th>Client</th><th>Clean that prompted it</th><th>Cleaned by</th><th>Who went back</th></tr></thead>
-        <tbody>
-          {r.recleans.map((e) => (
-            <tr key={`${e.visit_id}-${e.date}`}>
-              <td>{shortDate(e.date)}</td>
-              <td>{e.customer}</td>
-              <td>{shortDate(e.original_date)} <span className="muted small">· {e.gap_days} day{e.gap_days === 1 ? '' : 's'} before</span></td>
-              <td className="small">{e.original_by.join(' & ')}</td>
-              <td className="small">{e.by.join(' & ') || '—'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <span className="muted small">Launch27 Reclean visits. Each counts against whoever did the client's clean before it, not whoever went back.</span>
+      <h3>Caused a re-clean ({r.recleans.length})</h3>
+      {r.recleans.length ? <RecleanTable rows={r.recleans} fmt={shortDate} /> : <p className="muted small">None in this period.</p>}
+      <span className="muted small">{RECLEAN_NOTE.recleans}</span>
+      <h3>Did re-cleans ({r.recleans_done.length})</h3>
+      {r.recleans_done.length ? <RecleanTable rows={r.recleans_done} fmt={shortDate} /> : <p className="muted small">None in this period.</p>}
+      <span className="muted small">{RECLEAN_NOTE.recleans_done}</span>
     </section>
   );
 }
@@ -620,15 +643,15 @@ export function CleanerReport2Page() {
         <div className="rep-note"><b className="warn">Worth a conversation:</b> {r.flags.map((f) => f.detail).join(' · ')}.</div>
       )}
       <div className="seg-stats">
-        <div className="card seg-stat"><span className="muted small">Visits</span><span className="seg-stat-value">{s.visits}</span><Spark values={(() => { const m = Math.max(...r.series.map((w) => w.visits), 1); return r.series.map((w) => w.visits / m); })()} /><span className="small">{s.hours_per_week ?? '—'} hours a week</span></div>
-        <div className="card seg-stat"><span className="muted small">Hours filled</span><span className="seg-stat-value">{pct(s.hours_filled)}</span><span className="small">{s.booked_next4 != null ? `${s.booked_next4}h of ${s.capacity_next4}h a week, next 4 weeks` : 'not in the planner'}</span></div>
+        <div className="card seg-stat"><span className="muted small">Visits</span><span className="seg-stat-value">{s.visits}</span><Spark values={(() => { const m = Math.max(...r.series.map((w) => w.visits), 1); return r.series.map((w) => w.visits / m); })()} /><span className="small">worked {s.hours_per_week ?? '—'} h a week, {PERIOD_NOTE[period]}</span></div>
+        <div className="card seg-stat"><span className="muted small">Booked ahead</span><span className="seg-stat-value">{pct(s.hours_filled)}</span><span className="small">{s.booked_next4 != null ? `${s.booked_next4}h of ${s.capacity_next4}h a week, next 4 weeks, Mon–Sat` : 'not in the planner'}</span></div>
         <div className="card seg-stat"><span className="muted small">On time</span><span className={s.on_time != null && s.on_time < 0.9 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{pct(s.on_time)}</span><Spark values={r.series.map((w) => w.on_time)} warn={s.on_time != null && s.on_time < 0.9} /><span className="small">within the arrival window{s.late_avg ? ` · late ones by ${s.late_avg} min after it` : ''}</span></div>
         <div className="card seg-stat"><span className="muted small">Happy ratings</span><span className="seg-stat-value">{pct(s.happy)}</span><Spark values={r.series.map((w) => w.happy)} /><span className="small">{s.rated} rated · {s.unhappy} unhappy{starText ? <><br />Launch27 stars: {starText}</> : null}</span></div>
         <div className="card seg-stat"><span className="muted small">Finished early</span><span className={s.finished_early != null && s.finished_early > 0.2 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{s.residential ? pct(s.finished_early) : '—'}</span><span className="small">{s.residential ? `${s.early_n} of ${s.residential} residential cleans, 30+ min under` : 'no residential solo cleans'}</span></div>
         <div className="card seg-stat" title="Rated visits ÷ visits"><span className="muted small">Engagement</span><span className="seg-stat-value">{pct(s.engagement)}</span><span className="small">{s.rated} of {s.visits} visits rated</span></div>
         <div className="card seg-stat" title="Recurring clients with nothing booked ahead: churned at 60+ days without a clean, at risk before that"><span className="muted small">Churn</span><span className={s.churned ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{s.churned == null ? '—' : s.churned}</span><span className="small">{s.churned == null ? 'needs the scheduling planner' : `churned · ${s.at_risk} at risk · ${s.moved} moved to another cleaner`}</span></div>
         <div className="card seg-stat" title="Share of their visits with no reliability issue"><span className="muted small">Reliability</span><span className={s.reliability_score.score != null && s.reliability_score.score < 0.95 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{pct(s.reliability_score.score)}</span><span className="small">{r.reliability.no_shows ?? '—'} no-shows · {r.reliability.last_minute ?? '—'} late cancels · <a href="#reliability">detail</a></span></div>
-        <div className="card seg-stat" title="Launch27: a Reclean visit, or a $0 visit, within 14 days after their clean"><span className="muted small">Re-cleans</span><span className={s.recleans ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{s.recleans}</span><span className="small">{s.recleans ? <>{pct(s.reclean_rate, 1)} of visits · <a href="#recleans">which ones</a></> : 'none in this period'}</span></div>
+        <div className="card seg-stat" title={RECLEAN_NOTE.recleans}><span className="muted small">Caused a re-clean</span><span className={s.recleans ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{s.recleans}</span><span className="small">{s.recleans ? <>{pct(s.reclean_rate, 1)} of visits · <a href="#recleans">which ones</a></> : 'none in this period'}{s.recleans_done ? <><br />did {s.recleans_done} re-clean{s.recleans_done === 1 ? '' : 's'}</> : null}</span></div>
         {r.admin && <div className="card seg-stat" title="Revenue − their pay. Homemaking left out."><span className="muted small">Margin <span className="small">· admins</span></span><span className="seg-stat-value">{money(s.margin_dollars)}</span><span className="small">{pct(s.margin)} of {money(s.revenue)} revenue</span></div>}
         <div className="card seg-stat"><span className="muted small">Drive per visit</span><span className="seg-stat-value">{s.km_per_visit == null ? '—' : `${s.km_per_visit} km`}</span><span className="small">taps en route on {pct(s.enroute)} of visits</span></div>
       </div>
@@ -638,7 +661,7 @@ export function CleanerReport2Page() {
         <ReliabilityCard r={r} />
         <div className="rep-side">
           <section className="card rep-card" id="complaints">
-            <h2>Complaints and re-cleans</h2>
+            <h2>Complaints</h2>
             {r.complaints.map((x) => (
               <div key={x.id} className="rep-drive">
                 <Link to={`/inbox/${x.id}`}>{shortDate(x.date)} · {x.subject || `Conversation #${x.id}`}</Link>
