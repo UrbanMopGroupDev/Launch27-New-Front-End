@@ -8,12 +8,15 @@ import { fmtDateTime } from '../format';
 import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
-import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
+import { CaseDashboardView, CaseList, CasePanel, CaseSettingsView, WindowBadge } from '../tracker/CaseTools';
+import { tracker, windowOfRow, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
 const day = (v: unknown) => (v ? String(v).slice(0, 10) : '—');
 const money = (v: unknown) => (v === null || v === undefined || v === '' ? '—' : `$${Number(v).toLocaleString('en-CA', { maximumFractionDigits: 0 })}`);
 const STATE_LABEL = { open: 'Open', snoozed: 'Snoozed', done: 'Done' } as const;
+// Sidebar entries that are not Kustomer's saved searches.
+const SPECIAL = new Set(['credits', 'high-complainers', 'my-cases', 'all-cases', 'case-dashboard', 'case-settings']);
 
 export function ComplaintTrackerPage() {
   const { id } = useParams();
@@ -21,15 +24,24 @@ export function ComplaintTrackerPage() {
   const meta = useTrackerMeta();
   const counts = useQuery({ queryKey: ['tracker', 'counts'], queryFn: tracker.counts, refetchInterval: 20_000 });
   const slug = params.get('view') || 'for-review';
+  const me = useInboxMe();
   if (meta.isLoading) return <div className="muted">Loading…</div>;
   if (meta.error || !meta.data) return <div className="error">{(meta.error as Error)?.message || 'Could not load the complaint tracker'}</div>;
   const current = meta.data.views.find((v) => v.slug === slug) || meta.data.views[0];
   return (
     <div className="ct">
       <aside className="ct-views" aria-label="Complaint searches">
+        {meta.data.cases && (
+          <>
+            <div className="ct-views-title">Cases</div>
+            {[['my-cases', 'My Cases'], ['all-cases', 'All Open Cases'], ['case-dashboard', 'Dashboard'], ['case-settings', 'Case settings']].map(([k, name]) => (
+              <Link key={k} to={`/complaint-tracking?view=${k}`} className={!id && slug === k ? 'ct-view active' : 'ct-view'}><span className="clip">{name}</span></Link>
+            ))}
+          </>
+        )}
         <div className="ct-views-title">Complaint Tracking</div>
         {meta.data.views.map((v) => (
-          <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && slug !== 'high-complainers' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
+          <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && !SPECIAL.has(slug) && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
             <span className="clip">{v.name}</span>
             {counts.data?.[v.slug] ? <span className="count">{counts.data[v.slug]}</span> : null}
           </Link>
@@ -42,6 +54,12 @@ export function ComplaintTrackerPage() {
       <main className="ct-main">
         {id ? (
           <RecordView key={id} id={Number(id)} meta={meta.data} />
+        ) : meta.data.cases && (slug === 'my-cases' || slug === 'all-cases') ? (
+          <CaseList key={slug} which={slug === 'my-cases' ? 'mine' : 'open'} />
+        ) : meta.data.cases && slug === 'case-dashboard' ? (
+          <CaseDashboardView />
+        ) : meta.data.cases && slug === 'case-settings' ? (
+          <CaseSettingsView meta={meta.data} isAdmin={me.data?.role === 'admin'} />
         ) : slug === 'high-complainers' ? (
           <HighComplainers />
         ) : slug === 'credits' && meta.data.extras ? (
@@ -49,7 +67,7 @@ export function ComplaintTrackerPage() {
         ) : current.kind === 'conversations' ? (
           <PositiveFeedbackList name={current.name} />
         ) : (
-          <ComplaintList meta={meta.data} view={current} sort={params.get('sort') || undefined} dir={params.get('dir') || undefined} onSort={(sort, dir) => setParams({ view: current.slug, sort, dir })} />
+          <ComplaintList meta={meta.data} view={current} sort={params.get('sort') || undefined} dir={params.get('dir') || undefined} late={params.get('window') === 'outside'} onLate={(on) => setParams({ view: current.slug, ...(params.get('sort') ? { sort: params.get('sort') as string, dir: params.get('dir') || 'desc' } : {}), ...(on ? { window: 'outside' } : {}) })} onSort={(sort, dir) => setParams({ view: current.slug, sort, dir, ...(params.get('window') ? { window: 'outside' } : {}) })} />
         )}
       </main>
     </div>
@@ -101,14 +119,14 @@ function daysLeft(n: number | null) {
   return <span className={n <= 2 ? 'chip warn' : 'chip'}>{n} day{n === 1 ? '' : 's'} left</span>;
 }
 
-function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; view: TrackerMeta['views'][number]; sort?: string; dir?: string; onSort: (sort: string, dir: string) => void }) {
+function ComplaintList({ meta, view, sort, dir, late = false, onLate, onSort }: { meta: TrackerMeta; view: TrackerMeta['views'][number]; sort?: string; dir?: string; late?: boolean; onLate?: (on: boolean) => void; onSort: (sort: string, dir: string) => void }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [creating, setCreating] = useState(false);
   const [bulkStatus, setBulkStatus] = useState('');
-  const list = useQuery({ queryKey: ['tracker', 'list', view.slug, sort, dir, q], queryFn: () => tracker.list({ view: view.slug, sort, dir, q: q.trim() || undefined }), refetchInterval: 30_000, placeholderData: (prev) => prev });
+  const list = useQuery({ queryKey: ['tracker', 'list', view.slug, sort, dir, q, late], queryFn: () => tracker.list({ view: view.slug, sort, dir, q: q.trim() || undefined, window: late ? 'outside' : undefined }), refetchInterval: 30_000, placeholderData: (prev) => prev });
   useEffect(() => setPicked(new Set()), [view.slug]);
   const rows = list.data?.rows || [];
   const portal = view.slug === 'um-portal-required';
@@ -143,6 +161,7 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
       <header className="page-header">
         <h1>{view.name} <span className="count">{rows.length}</span></h1>
         <div className="actions">
+          {meta.cases && <label className="inline small"><input type="checkbox" checked={late} onChange={(e) => onLate?.(e.target.checked)} /> Outside window only</label>}
           <input type="search" placeholder="Search title, customer or cleaner" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search complaints" />
           <button onClick={() => setCreating(!creating)}>New complaint</button>
         </div>
@@ -171,6 +190,8 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
               <th className="ct-check"><input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((r) => r.id)))} /></th>
               {header('title', 'Complaint')}
               {portal && header('rating_days_left', 'Rating link')}
+              {meta.cases && <th>Window</th>}
+              {meta.cases && <th>Case owner</th>}
               {columns.map((c) => header(c.key, c.label))}
             </tr>
           </thead>
@@ -183,10 +204,12 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
                   {r.state !== 'open' && <span className={`status-pill ${r.state}`}>{STATE_LABEL[r.state]}</span>}
                 </td>
                 {portal && <td>{daysLeft(r.rating_days_left)}</td>}
+                {meta.cases && <td><WindowBadge w={windowOfRow(r)} /></td>}
+                {meta.cases && <td>{r.case_owner || <span className="muted">—</span>}</td>}
                 {columns.map((c) => <td key={c.key}>{cell(r, c.key)}</td>)}
               </tr>
             ))}
-            {!rows.length && !list.isLoading && <tr><td colSpan={columns.length + (portal ? 3 : 2)} className="muted">Nothing in this view.</td></tr>}
+            {!rows.length && !list.isLoading && <tr><td colSpan={columns.length + (portal ? 3 : 2) + (meta.cases ? 2 : 0)} className="muted">Nothing in this view.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -815,6 +838,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {r.l27_booking_id ? <> · <Link to={`/bookings/${r.l27_booking_id}`}>Booking #{r.l27_booking_id}</Link></> : null}
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
+      {meta.cases && <CasePanel id={id} users={meta.users} />}
       <CustomerCard id={id} record={r} />
       {meta.playbook && <WorkedBefore id={id} record={r} />}
       {meta.extras && <LogDecision id={id} users={meta.users} />}

@@ -9,6 +9,7 @@ import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, MANAGER_REVIEW_FROM, VI
 import { categoryLabel, causeLabel, causeRules, classifyRules, HARD_ROUTES } from '../complaints/taxonomy.js';
 import { createDecisions } from './decisions.js';
 import { LEVEL_RULES, buildCustomerProfile, toneOf } from './customer.js';
+import { createCases } from './cases.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
@@ -27,6 +28,8 @@ const FIELD_SQL = FIELDS.map((f) => (f.type === 'date' ? `r.${f.key}::text AS ${
 const BASE_SQL = `r.id, r.source, r.source_id, r.title, r.state, r.snooze_until, r.conversation_id, r.contact_id, r.l27_customer_id, r.l27_booking_id,
   r.cleaner_id, ${USER_LINKS.map((l) => `r.${l.id}`).join(', ')}, r.assigned_user_id, r.created_by, r.created_at, r.updated_at, ${FIELD_SQL},
   COALESCE(u.name, u.email) AS assigned_user,
+  r.case_owner_user_id, r.complaint_received_at, r.service_date::text AS service_date, r.window_na, r.window_na_reason,
+  (SELECT COALESCE(ow.name, ow.email) FROM users ow WHERE ow.id = r.case_owner_user_id) AS case_owner,
   (SELECT count(*)::int FROM complaint_record_comments cm WHERE cm.record_id = r.id) AS comment_count`;
 
 const SORTS = {
@@ -128,6 +131,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   // Days until the booking's Launch27 rating link stops working (service date + the window).
   const daysLeftSql = (pToday) => `(r.original_service_date + ${ratingDays} - $${pToday}::date)`;
   let load = { running: false, started_at: null, finished_at: null, result: null, error: null };
+  // Case tools (cases.js): window, one owner, resolutions, profit. Off unless TRACKER_CASES (on in dev/QA).
+  const cases = createCases({ db, config, now, reports, log, tracker: { customerProfile: (id) => customerProfile(id) } });
 
   const wake = () => db.query("UPDATE complaint_records SET state = 'open', snooze_until = NULL WHERE state = 'snoozed' AND snooze_until <= now()");
   const view = (slug) => ACTIVE_VIEWS.find((v) => v.slug === slug) || null;
@@ -145,6 +150,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       users,
       kustomer: config.kustomerApiKey ? 'connected' : 'not connected',
       close_fields: extras ? CLOSE_FIELDS : [],
+      cases: cases.enabled,
       playbook: extras && !!complaints,
       extras,
     };
@@ -254,9 +260,15 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       values.case_opened_by_user_id = Number(user.id);
     }
     const title = String(body.title || '').trim().slice(0, 500) || `Complaint for ${values.customer_name || 'a client'}`;
-    const cols = ['title', 'conversation_id', 'contact_id', 'l27_customer_id', 'l27_booking_id', 'created_by', ...Object.keys(values)];
-    const params = [title, convId, contactId, l27Customer, l27Booking, user.id, ...Object.values(values)];
-    const row = await one(db, `INSERT INTO complaint_records (${cols.join(', ')}, edited_at) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}, now()) RETURNING id`, params);
+    // Whoever opens the case owns it, end to end (Case tools). Presence never changes it.
+    // The complaint came in now unless the agent backdates it later (the guarantee window).
+    const cols = ['title', 'conversation_id', 'contact_id', 'l27_customer_id', 'l27_booking_id', 'created_by', 'case_owner_user_id', 'complaint_received_at', ...Object.keys(values)];
+    const params = [title, convId, contactId, l27Customer, l27Booking, user.id, user.id, new Date(now()).toISOString(), ...Object.values(values)];
+    const row = await db.tx(async (q) => {
+      const made = await one(q, `INSERT INTO complaint_records (${cols.join(', ')}, edited_at) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}, now()) RETURNING id`, params);
+      if (cases.enabled) await cases.afterCreate(q, user, Number(made.id));
+      return made;
+    });
     await audit(db, user.id, 'complaint.created', 'complaint_record', row.id, { conversation_id: convId });
     return { ...(await get(Number(row.id))), existing: false };
   }
@@ -293,7 +305,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   }
 
   async function applyPatch(q, user, id, set) {
-    const before = await one(q, `SELECT id, status, closed_date, case_closed_by, assigned_user_id, ${CLOSE_FIELDS.join(', ')} FROM complaint_records WHERE id = $1`, [id]);
+    const before = await one(q, `SELECT id, status, state, closed_date, case_closed_by, assigned_user_id, ${CLOSE_FIELDS.join(', ')} FROM complaint_records WHERE id = $1`, [id]);
     if (!before) throw fail(404, 'Complaint not found');
     const values = { ...set };
     // A staff login picked for a name field: the name shown is that login's.
@@ -330,7 +342,9 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     }
     const keys = Object.keys(values);
     if (!keys.length) return;
+    if (cases.enabled) await cases.guardPatch(q, user, id, before, values);
     await q.query(`UPDATE complaint_records SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, edited_at = now(), updated_at = now() WHERE id = $1`, [id, ...keys.map((k) => values[k])]);
+    if (cases.enabled) await cases.afterPatch(q, user, id, before, values);
     await audit(q, user.id, 'complaint.updated', 'complaint_record', id, { fields: keys });
     if (values.assigned_user_id && Number(values.assigned_user_id) !== Number(before.assigned_user_id) && Number(values.assigned_user_id) !== Number(user.id)) {
       await q.query("INSERT INTO notifications (user_id, kind, complaint_record_id, text) VALUES ($1, 'assigned', $2, $3)", [values.assigned_user_id, id, `${user.name || user.email} assigned you a complaint`]);
@@ -804,5 +818,5 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   // Decision logging and the credits ledger (decisions.js).
   const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
 
-  return { extras, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, highComplainers, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  return { extras, cases, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, highComplainers, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }

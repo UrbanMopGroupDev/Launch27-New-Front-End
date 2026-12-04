@@ -35,7 +35,14 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
   if (tracker) {
     r.get('/tracker/meta', h(async (req, res) => res.json(await tracker.meta())));
     r.get('/tracker/counts', h(async (req, res) => res.json(await tracker.counts())));
-    r.get('/tracker/complaints', h(async (req, res) => res.json(await tracker.list({ view: req.query.view || 'overview', sort: req.query.sort || null, dir: req.query.dir || null, q: req.query.q || '' }))));
+    r.get('/tracker/complaints', h(async (req, res) => {
+      const out = await tracker.list({ view: req.query.view || 'overview', sort: req.query.sort || null, dir: req.query.dir || null, q: req.query.q || '' });
+      if (!tracker.cases?.enabled) return res.json(out);
+      // Case tools: each row carries its guarantee-window badge; ?window=outside keeps the late ones.
+      let rows = await tracker.cases.decorate(out.rows);
+      if (req.query.window === 'outside') rows = rows.filter((x) => x.window.status === 'outside');
+      res.json({ ...out, rows });
+    }));
     r.post('/tracker/complaints', h(async (req, res) => {
       const out = await tracker.create(req.user, await withCleaner(req, req.body || {}));
       res.status(out.existing ? 200 : 201).json(out);
@@ -48,6 +55,7 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
     if (tracker.extras) r.get('/tracker/complaints/:id/guidance', h(async (req, res) => found(res, await tracker.guidance(id(req)))));
     r.get('/tracker/high-complainers', h(async (req, res) => res.json(await tracker.highComplainers({ include: req.query.include === 'all' ? 'all' : 'high' }))));
     r.get('/tracker/complaints/:id/customer', h(async (req, res) => found(res, await tracker.customerProfile(id(req)))));
+    if (tracker.cases?.enabled) registerCaseRoutes(r, { cases: tracker.cases, h, id, admin, withCleaner, l27 });
     r.get('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.get(id(req)))));
     r.patch('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.patch(req.user, id(req), await withCleaner(req, req.body || {})))));
     r.post('/tracker/complaints/:id/comments', h(async (req, res) => res.status(201).json(await tracker.comment(req.user, id(req), req.body?.body))));
@@ -67,4 +75,26 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
     r.get('/adjustments/meta', h(async (req, res) => res.json(adjustments.meta())));
     r.post('/adjustments', h(async (req, res) => res.status(201).json(await adjustments.submit(req.user, req.body || {}))));
   }
+}
+
+// Case tools (cases.js): the guarantee window, one owner per case, resolutions, profit after
+// resolution, My Cases / All Open Cases, the dashboard and Case settings (admins).
+function registerCaseRoutes(r, { cases, h, id, admin, withCleaner, l27 }) {
+  const fetchBookingFor = (req) => (l27?.booking && req.bearer ? (bid) => l27.booking(req.bearer, bid) : null);
+  r.get('/tracker/cases/settings', h(async (req, res) => res.json(await cases.getSettings())));
+  r.put('/tracker/cases/settings', admin, h(async (req, res) => res.json(await cases.saveSettings(req.user, req.body || {}))));
+  r.get('/tracker/cases/mine', h(async (req, res) => res.json(await cases.openCases(req.user, { mine: true }))));
+  r.get('/tracker/cases/open', h(async (req, res) => res.json(await cases.openCases(req.user, { mine: false }))));
+  r.get('/tracker/cases/dashboard', h(async (req, res) => res.json(await cases.dashboard(req.user, { from: req.query.from || null, to: req.query.to || null }))));
+  r.get('/tracker/complaints/:id/case', h(async (req, res) => res.json(await cases.panel(req.user, id(req), { fetchBooking: fetchBookingFor(req) }))));
+  r.post('/tracker/complaints/:id/case/take', h(async (req, res) => res.json(await cases.take(req.user, id(req)))));
+  r.post('/tracker/complaints/:id/case/escalate', h(async (req, res) => res.json(await cases.escalate(req.user, id(req), req.body || {}))));
+  r.post('/tracker/complaints/:id/case/reassign', h(async (req, res) => res.json(await cases.reassign(req.user, id(req), req.body || {}))));
+  r.post('/tracker/complaints/:id/case/window', h(async (req, res) => res.json(await cases.setWindow(req.user, id(req), req.body || {}))));
+  r.post('/tracker/complaints/:id/case/what-if', h(async (req, res) => res.json(await cases.whatIf(req.user, id(req), req.body?.options, { fetchBooking: fetchBookingFor(req) }))));
+  // A cleaner picked by id: the name stored is Launch27's (withCleaner), never one the browser sent.
+  const named = async (req, body) => (body.cleaner_id ? withCleaner(req, body) : body);
+  r.post('/tracker/complaints/:id/case/resolutions', h(async (req, res) => res.status(201).json(await cases.addResolution(req.user, id(req), await named(req, req.body || {}), { fetchBooking: fetchBookingFor(req) }))));
+  r.patch('/tracker/resolutions/:id', h(async (req, res) => res.json(await cases.setResolution(req.user, id(req), await named(req, req.body || {}), { fetchBooking: fetchBookingFor(req) }))));
+  r.post('/tracker/resolutions/:id/approval', h(async (req, res) => res.json(await cases.approve(req.user, id(req), req.body || {}))));
 }

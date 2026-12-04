@@ -95,6 +95,10 @@ export function createL27Client({ baseUrl, fetchImpl = fetch }) {
     async team(bearer, id) {
       return teamToContact(await get(bearer, `/v1/staff/teams/${id}`));
     },
+    // One booking as Launch27 has it (read-only): the complaint case's subtotal and cleaner pay.
+    async booking(bearer, id) {
+      return get(bearer, `/v1/staff/bookings/${Number(id)}`);
+    },
   };
 }
 

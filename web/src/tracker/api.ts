@@ -18,6 +18,8 @@ export interface TrackerMeta {
   playbook: boolean;
   // Off: exactly Kustomer's tracker. On (TRACKER_EXTRAS): playbook card, What we did, credits, closing rules.
   extras: boolean;
+  // Case tools (TRACKER_CASES): guarantee window, one owner, resolutions, profit after resolution.
+  cases?: boolean;
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
 // One complaint. The picklist and text fields are keyed by TrackerField.key.
@@ -37,15 +39,86 @@ export interface ComplaintRecord {
   updated_at: string;
   comment_count: number;
   rating_days_left: number | null;
+  case_owner_user_id?: number | null;
+  case_owner?: string | null;
   contact_name?: string | null;
   created_by_name?: string | null;
   conversation_subject?: string | null;
   conversation_channel?: string | null;
   [field: string]: string | number | null | undefined;
 }
+// ---------- Case tools (server/src/tracker/cases.js) ----------
+export type WindowStatus = 'within' | 'outside' | 'na' | 'unknown';
+export interface CaseWindow { status: WindowStatus; days: number | null; window_days: number; service_day: string | null; received_day: string | null; reason: string | null }
+export interface DrillInput { label: string; value: number | null; unit?: string; basis?: string }
+export type ResolutionType = 'apology' | 'credit' | 'comp_hours' | 'reclean' | 'partial_refund' | 'full_refund';
+export type ResolutionStatus = 'offered' | 'accepted' | 'declined' | 'fulfilled';
+export interface ProfitLine { id: number | null; type: ResolutionType; label: string; status: string; value: number | null; inputs: DrillInput[]; missing: string[]; estimated: boolean }
+export interface ProfitPanel {
+  basis: 'actual' | 'projected'; label: string; complete: boolean; missing: string[];
+  revenue: { value: number | null; inputs: DrillInput[] };
+  labour: { value: number | null; inputs: DrillInput[] };
+  gross: { value: number | null; margin_pct: number | null };
+  resolution: { value: number | null; lines: ProfitLine[] };
+  after: { value: number | null; margin_pct: number | null };
+  target_margin_pct: number | null;
+  pill: 'profitable' | 'break_even' | 'losing' | 'incomplete';
+  summary: string | null;
+}
+export interface CaseResolution {
+  id: number; type: ResolutionType; status: ResolutionStatus; amount: number | null; pct: number | null; hours: number | null;
+  cleaner_id: number | null; cleaner_name: string | null; cost_now: number | null; cost_inputs: DrillInput[]; cost_missing: string[];
+  outside_window: boolean; justification: string | null; approval: null | 'pending' | 'approved' | 'rejected';
+  approved_by_name: string | null; approved_at: string | null; approval_note: string | null; created_by_name: string | null; created_at: string;
+  wording: { text: string; value?: number; missing: string | null } | null;
+}
+export interface CaseEvent { id: number; actor_id: number | null; actor_name: string | null; kind: string; detail: Record<string, unknown>; at: string }
+export interface CasePanelData {
+  enabled: true;
+  settings: { guarantee_window_days: number; outside_window_tiers: { label: string; min: number; max: number }[]; break_even_band: number; target_margin_pct: number | null; comp_hour_avg_wage: number; one_time_hourly_rate: number | null; stale_business_days: number; damage_escalation_amount: number };
+  types: { key: ResolutionType; label: string }[];
+  override_types: ResolutionType[];
+  owner: { id: number; name: string | null } | null;
+  contributors: { user_id: number; name: string | null; reason: string | null; added_at: string }[];
+  me: { id: number; is_owner: boolean; is_manager: boolean; can_work: boolean; can_take: boolean };
+  office_managers: { id: number; name: string }[];
+  received_at: string; received_set: boolean;
+  service: { day: string | null; source: 'booking' | 'complaint' | null; booking_id: number | null; booking_error: string | null };
+  window: CaseWindow;
+  window_na: { on: boolean; reason: string | null };
+  booking: null | { id: number; subtotal: number | null; total: number | null; services: string[]; frequency: string | null; cleaners: { id: number; name: string }[] };
+  resolutions: CaseResolution[];
+  profit: { actual: ProfitPanel; projected: ProfitPanel; has_offered: boolean };
+  escalation: string[];
+  stale: { last_activity: string; business_days: number; stale: boolean; after: number };
+  pending_approval: boolean;
+  client: { complaints: number; ltv: number | null; resolution_cost: number | null; ltv_net: number | null };
+  timeline: CaseEvent[];
+}
+export interface ResolutionInput { type: ResolutionType; hours?: string; amount?: string; pct?: string; cleaner_id?: number | null; justification?: string }
+export interface WhatIfOption {
+  error?: string;
+  option: { type: ResolutionType; amount: number | null; pct: number | null; hours: number | null; cleaner_id: number | null; cleaner_name: string | null };
+  label: string; cost: { cost: number | null; inputs: DrillInput[]; missing: string[] }; profit: ProfitPanel;
+  needs_justification: boolean; needs_approval: boolean; escalate: boolean; wording: CaseResolution['wording'];
+}
+export interface OpenCase { id: number; title: string; status: string; owner: string | null; owner_id: number | null; days_open: number; window: CaseWindow; stale: boolean; idle_business_days: number; pending_approval: boolean }
+export interface OpenCases { cases: OpenCase[]; groups: { status: string; cases: OpenCase[] }[]; stale_after: number }
+export interface CaseDashboard {
+  from: string; to: string; cases: number; outside_window: number; outside_window_open: number; within_window: number; resolution_cost: number; cost_unknown: number;
+  by_month: { key: string; cost: number }[]; by_type: { key: string; cost: number }[]; by_cleaner: { key: string; cost: number }[]; by_window: { key: string; cost: number }[];
+}
+export interface CaseSettings {
+  guarantee_window_days: number; window_types: string[]; outside_window_tiers: { label: string; min: number; max: number }[];
+  stale_business_days: number; repeat_complaint_threshold: number; break_even_band: number; comp_hour_avg_wage: number; labour_burden_pct: number;
+  target_margin_pct: number | null; damage_escalation_amount: number; one_time_hourly_rate: number | null; office_manager_user_ids: number[]; agent_user_ids: number[];
+}
+
 export interface ComplaintComment { id: number; body: string; created_at: string; author_id: number | null; author: string | null }
 export interface ComplaintDetail { record: ComplaintRecord; comments: ComplaintComment[]; existing?: boolean }
 export interface ComplaintList { view: { slug: string; name: string }; sort: string; dir: 'asc' | 'desc'; rows: ComplaintRecord[] }
+// With Case tools on, each list row also carries its guarantee-window badge.
+export const windowOfRow = (r: ComplaintRecord) => (r as unknown as { window?: CaseWindow }).window;
 export type ComplaintPatch = Record<string, string | number | null>;
 export interface PositiveFeedback {
   conversation_id: number;
@@ -177,7 +250,7 @@ const qs = (p: Record<string, string | undefined>) => {
 export const tracker = {
   meta: () => call<TrackerMeta>('GET', '/tracker/meta'),
   counts: () => call<Record<string, number>>('GET', '/tracker/counts'),
-  list: (p: { view: string; sort?: string; dir?: string; q?: string }) => call<ComplaintList>('GET', `/tracker/complaints${qs(p)}`),
+  list: (p: { view: string; sort?: string; dir?: string; q?: string; window?: string }) => call<ComplaintList>('GET', `/tracker/complaints${qs(p)}`),
   get: (id: number) => call<ComplaintDetail>('GET', `/tracker/complaints/${id}`),
   customer: (id: number) => call<CustomerProfile>('GET', `/tracker/complaints/${id}/customer`),
   highComplainers: (include: 'high' | 'all') => call<{ include: string; customers: HighComplainer[] }>('GET', `/tracker/high-complainers${qs({ include })}`),
@@ -197,6 +270,23 @@ export const tracker = {
   loadStatus: () => call<LoadStatus>('GET', '/tracker/kustomer/load'),
   startLoad: () => call<LoadStatus>('POST', '/tracker/kustomer/load', {}),
   linkNames: () => call<{ users: number; cleaners: number }>('POST', '/tracker/link-names', {}),
+};
+
+export const cases = {
+  panel: (id: number) => call<CasePanelData>('GET', `/tracker/complaints/${id}/case`),
+  take: (id: number) => call<{ owner: number }>('POST', `/tracker/complaints/${id}/case/take`, {}),
+  escalate: (id: number, body: { reason: string; to_user_id?: number }) => call<{ owner: number }>('POST', `/tracker/complaints/${id}/case/escalate`, body),
+  reassign: (id: number, body: { reason: string; to_user_id: number }) => call<{ owner: number }>('POST', `/tracker/complaints/${id}/case/reassign`, body),
+  setWindow: (id: number, body: { complaint_received_at?: string | null; window_na?: boolean; window_na_reason?: string }) => call<{ ok: true }>('POST', `/tracker/complaints/${id}/case/window`, body),
+  whatIf: (id: number, options: ResolutionInput[]) => call<{ window: CaseWindow; options: WhatIfOption[] }>('POST', `/tracker/complaints/${id}/case/what-if`, { options }),
+  addResolution: (id: number, body: ResolutionInput) => call<{ id: number; approval: string | null }>('POST', `/tracker/complaints/${id}/case/resolutions`, body),
+  setResolution: (rid: number, body: { status?: ResolutionStatus; cleaner_id?: number | null }) => call<{ id: number }>('PATCH', `/tracker/resolutions/${rid}`, body),
+  approve: (rid: number, body: { decision: 'approve' | 'reject'; note?: string }) => call<{ id: number }>('POST', `/tracker/resolutions/${rid}/approval`, body),
+  mine: () => call<OpenCases>('GET', '/tracker/cases/mine'),
+  open: () => call<OpenCases>('GET', '/tracker/cases/open'),
+  dashboard: (p: { from?: string; to?: string }) => call<CaseDashboard>('GET', `/tracker/cases/dashboard${qs(p)}`),
+  settings: () => call<CaseSettings>('GET', '/tracker/cases/settings'),
+  saveSettings: (body: CaseSettings) => call<CaseSettings>('PUT', '/tracker/cases/settings', body),
 };
 
 export const adjustments = {

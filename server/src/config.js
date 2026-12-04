@@ -282,6 +282,9 @@ export function loadConfig(env = process.env) {
     kustomerComplaintKlass: env.KUSTOMER_COMPLAINT_KLASS || null,
     // Complaints tracker: days after a visit that its Launch27 rating link still works.
     trackerExtras: truthy(env.TRACKER_EXTRAS), // complaint tracker beyond Kustomer: playbook card, What we did, credits, closing rules
+    // Case tools on the tracker (late-complaint window, one owner per case, resolutions, profit after
+    // resolution; docs/complaint-tracker.md). On in dev and QA; production needs TRACKER_CASES=1.
+    trackerCases: env.TRACKER_CASES === undefined || env.TRACKER_CASES === '' ? !isProd : truthy(env.TRACKER_CASES),
     trackerSyncMinutes: env.TRACKER_SYNC_MINUTES === undefined || env.TRACKER_SYNC_MINUTES === '' ? 15 : Math.min(1440, Math.max(0, Number(env.TRACKER_SYNC_MINUTES) || 0)),
     ratingLinkDays: Math.min(60, Math.max(1, Number(env.RATING_LINK_DAYS) || 5)),
     // Kustomer migration (docs/kustomer-migration.md): exported records are encrypted with this.

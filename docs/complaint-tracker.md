@@ -147,6 +147,64 @@ admins have "Sync now". Limits:
 
 Dev and QA have no Kustomer: they start with eight invented complaints.
 
+## Case tools (from Dec 2026; `TRACKER_CASES`)
+
+Four upgrades that turn the tracker into case management. On in dev and QA; production needs
+`TRACKER_CASES=1`. Everything Kustomer had stays as it was. Nothing is written to Launch27.
+
+| Part | Where |
+| --- | --- |
+| Rules, costs, profit, service | `server/src/tracker/cases.js` |
+| Routes (`/api/tracker/cases/*`, `/api/tracker/complaints/:id/case*`, `/api/tracker/resolutions/*`) | `server/src/tracker/api.js` |
+| UI (case panel, My Cases, All Open Cases, Dashboard, Case settings) | `web/src/tracker/CaseTools.tsx` |
+| Tables | `server/migrations/0052_complaint_cases.sql` |
+| Tests | `server/test/tracker-cases.test.js` |
+
+**1. Guarantee window.** Service date = the linked Launch27 booking's day (stored on the case and
+logged when it changes), else the complaint's Original Service Date (marked as such). Complaint
+received = when the case was opened; the owner can backdate it (not before the service, not in the
+future). Days since service are Toronto calendar days. Over `guarantee_window_days` (7): red
+"Outside window" badge in lists and a banner on the case with the recommended tiers. Applies only
+to the Complaint Types ticked in Case settings (cleaning quality); others, and cases marked
+"Window N/A" with a reason, are not flagged. A case with no Complaint Type yet is treated as
+cleaning quality and says so. Outside the window, a reclean, comp hours or refund needs a
+justification and an office manager's approval; until approved the case can't become
+"Complaint Resolved", "Closed" or done. Lists filter with "Outside window only"; the Dashboard counts them.
+
+**2. One owner.** Whoever opens a case owns it until it is closed. Presence, logging off and status
+changes never touch it (going offline hands back conversations only, as before). Ownership changes
+only by **Escalate** (the owner, with a reason: goes to an office manager, the agent stays as a
+contributor) or **Reassign** (office manager or admin, with a reason). Cases copied from Kustomer
+have no owner until someone clicks **Take this case**. Only the owner, office managers and admins
+can log resolutions, change the window or approve; everyone can still edit Kustomer's fields and
+comment, as in Kustomer. The Escalate prompt shows (never acts) for: approval needed, a refund,
+damage over the threshold, a resolution that makes the booking lose money, repeat complainers.
+**My Cases** groups your open cases by status with days open and the window badge; **All Open
+Cases** (office managers, admins) adds the owner. A case with no activity for `stale_business_days`
+weekdays is marked stale for its owner; nothing is reassigned. "Assigned User" is Kustomer's field and is separate from the owner.
+
+**3. Resolutions.** Apology, credit, complimentary hours, reclean (hours and cleaner), partial
+refund ($ and % of the subtotal, either way), full refund (the subtotal). Several per case. Offered →
+Accepted / Declined → Fulfilled. Comp hours are offered to the client as "X-hour complimentary
+cleaning on us (a $___ value)" at the one-time hourly rate.
+
+**4. Profit after resolution.** Revenue = Launch27's booking `summary.revenue` (after discounts,
+before HST, no tip). Labour = each cleaner's pay on the booking (`earned`), else hours × their
+rate on the booking (`share`), plus the labour burden %. Resolution cost: reclean = hours × that
+cleaner's wage (their rate on this booking, else the median pay per hour on their recent Launch27
+visits); comp hours = hours × the average wage setting, then the real cleaner's once fulfilled;
+credits and refunds at face value. "Actual" counts accepted and fulfilled; "Projected" adds offered
+ones and what-if options. Any missing input shows "Incomplete: missing …"; nothing is guessed.
+Every number opens its inputs. The client line shows complaints, LTV, resolution cost to date and
+LTV net of it. The Dashboard totals accepted resolution cost by month, type, cleaner and window.
+
+**Timeline.** Every status, state, owner, window, resolution, approval and override change, with
+who and when (`complaint_case_events`, insert only: updates are ignored by a rule).
+
+**Case settings** (admins): window days and types, outside-window tiers, stale days, repeat
+threshold, break-even band, average wage for comp hours, labour burden %, target margin %, damage
+threshold, one-time hourly rate, office managers, complaint agents.
+
 ## Cleaner Adjustment (pay adjustments)
 
 A "Cleaner Adjustment" card beside a conversation and on customer and contact pages. Submit adds

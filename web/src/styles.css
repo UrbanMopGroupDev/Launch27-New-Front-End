@@ -2569,3 +2569,57 @@ a.rep-factor:hover b { text-decoration: underline; }
 /* "Client wants another day or time? Reschedule" on the next visit */
 .move-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 6px 10px; border: 1px dashed var(--line, #cbd5e1); border-radius: 8px; }
 .move-ask .button.small, .call-pop .button.small { padding: 4px 10px; font-size: 12px; }
+
+/* Complaint case tools (tracker/CaseTools.tsx) */
+.cs { display: grid; gap: 12px; margin-bottom: 12px; }
+.cs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; align-items: start; }
+.cs-banner { background: #fdecea; border: 1px solid #f5c2c0; color: #8a1c14; border-radius: 8px; padding: 10px 14px; font-size: 13px; line-height: 1.45; }
+.cs-alert { background: #eef4ff; border: 1px solid #cfdcf7; border-radius: 6px; padding: 8px 10px; }
+.cs-alert.warn { background: #fff4e5; border-color: #f3d19e; color: inherit; }
+.cs-alert ul { margin: 4px 0 0 18px; }
+.cs-owner .actions { align-items: center; }
+.cs-owner.prompt { border-color: #f3d19e; }
+.cs-owner .spacer { flex: 1; }
+.cs-form { display: grid; gap: 8px; }
+.cs-form label { display: grid; gap: 4px; }
+.cs-dl { display: grid; grid-template-columns: 140px 1fr; gap: 6px 10px; margin: 0 0 8px; }
+.cs-dl dt { color: var(--muted); }
+.cs-dl dd { margin: 0; }
+.cs-profit { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 6px; }
+.cs-profit.profitable { border-color: #b7dfc3; }
+.cs-profit.break_even { border-color: #f3d19e; }
+.cs-profit.losing { border-color: #f5c2c0; background: #fffafa; }
+.cs-profit-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cs-pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg); }
+.cs-pill.profitable { background: #e6f4ea; color: var(--ok); }
+.cs-pill.break_even { background: #fff4e5; color: var(--warn); }
+.cs-pill.losing { background: #fdecea; color: var(--danger); }
+.cs-missing { color: var(--warn); }
+.cs-calc { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cs-calc td { padding: 3px 4px; vertical-align: top; }
+.cs-calc td:nth-child(2), .cs-calc td:nth-child(3) { text-align: right; white-space: nowrap; }
+.cs-calc .cs-sub td, .cs-calc .cs-total td { border-top: 1px solid var(--border); font-weight: 600; }
+.cs-profit.compact .cs-calc { font-size: 12px; }
+.cs-drill .link { font: inherit; padding: 0; }
+.cs-inputs { list-style: none; margin: 4px 0 0; padding: 6px 8px; background: var(--bg); border-radius: 6px; text-align: left; white-space: normal; }
+.cs-client { margin-top: 8px; }
+.cs-res { width: 100%; font-size: 13px; }
+.cs-res td { vertical-align: top; padding: 6px 4px; }
+.cs-whatif { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; align-items: start; }
+.cs-option { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 6px; }
+.cs-option input[type='number'] { width: 90px; }
+.cs-add { align-self: center; justify-self: start; }
+.cs-timeline { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.cs-group { margin-bottom: 16px; }
+.cs-group h2 { font-size: 15px; margin-bottom: 6px; }
+.cs-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.cs-tiles b { font-size: 22px; }
+.cs-people { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.cs-narrow { width: 70px; }
+.cs-calc td, .cs-calc td:nth-child(3) { min-width: 0; border-bottom: none; }
+.cs-calc tbody tr, .cs-res tbody tr { cursor: default; }
+.cs-calc tbody tr:hover, .cs-res tbody tr:hover { background: none; }
+.cs-res td:nth-child(3) { min-width: 0; }
+.cs-res td:first-child { white-space: normal; }
+.cs-option, .cs-profit, .cs-grid > * { min-width: 0; }
+.cs-profit.compact .cs-calc td { padding: 2px; } .cs-profit.compact .cs-calc td:nth-child(3) { font-size: 11px; }
