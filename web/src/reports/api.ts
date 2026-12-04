@@ -139,6 +139,8 @@ export interface CleanerRow2 {
   hours_type: string | null;
   hours_per_week: number | null;
   hours_filled: number | null;
+  booked_next4: number | null;
+  capacity_next4: number | null;
   stars: number | null;
   ratings_count: number | null;
   reliability: RowReliability;
