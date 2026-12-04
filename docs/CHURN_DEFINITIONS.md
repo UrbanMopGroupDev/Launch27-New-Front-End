@@ -6,9 +6,15 @@ so they always add up.
 
 | Metric | What it answers | Who owns it | Target |
 | --- | --- | --- | --- |
-| **Total churn** (headline) | How many recurring clients did we lose? | Portfolio Operations | None (headline) |
-| **Service churn** | How many did we lose for reasons our service could have affected? | Portfolio Operations / office manager | Under 6.8% |
+| **Total churn** (headline) | How many recurring clients did we lose? | Portfolio Operations | Last 12 months to Nov 2026, less 1 pp |
+| **Service churn** | How many did we lose for reasons our service could have affected? | Portfolio Operations / office manager | Last 12 months to Nov 2026, less 1 pp |
+| Prepaid churn | Total churn, prepaid plans only | Portfolio Operations | 4.5% or lower |
+| Pay-as-you-go churn | Total churn, every other recurring plan | Portfolio Operations | 10% or lower (stretch 8.5%) |
 | **First-visit drop-off** | How many clients booked recurring and never got a first clean? | Sales | Not set yet |
+
+**Targets are judged on the last 12 months**, not the single month. The card's status compares
+its "Last 12 months" figure with the target (On track at or below, Warning within 5% above, Off
+track beyond). See `docs/kpi.md` › Churn targets.
 
 **The rule that always holds:** Total churn events = Service churn events + excluded events. Every
 event sits in exactly one bucket. If a month ever breaks this, the Service churn card shows a red
