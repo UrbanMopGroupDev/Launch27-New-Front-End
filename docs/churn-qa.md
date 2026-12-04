@@ -33,13 +33,18 @@ the last closed month).
 
 1. Cards in order: Operational Cost Ratio, **Total churn**, **Service churn**, Prepaid churn,
    Pay-as-you-go churn, **First-visit drop-off**, then the rest.
-2. Total churn: subtitle "All recurring clients lost (headline)"; target reads "Headline · no
-   target (6.8% is on Service churn)"; "Moved to LuxoClean (not churn)" is 2.
-3. Service churn: target "under 6.8%"; "Total churn events: N = service + excluded" adds up to
+2. Total churn: subtitle "All recurring clients lost (headline)"; target reads "N.N% or lower";
+   "How the target is set" reads "Last 12 months to Nov 2026 (X%) less 1 pp", and the target is X
+   less 1; "Moved to LuxoClean (not churn)" is 2.
+3. Service churn: target and "How the target is set" as on Total churn; "Total churn events: N =
+   service + excluded" adds up to
    Total churn's events; "Excluded" lists never served, signup mismatch, moved and non-payment;
    both base lines are shown; the by-plan table and the Reasons bars are there.
 4. Service churn "i": explains why never-served clients leave the base and the others stay.
-5. 12-month trend: a Service churn chart with the dashed 6.8% target line; Total churn has none.
+5. Prepaid churn target "4.5% or lower"; Pay-as-you-go "10% or lower". On all four churn cards the
+   status reads "On track / Warning / Off track (last 12 months)" and matches the Last 12 months
+   figure against the target (Warning = within 5% above).
+5a. 12-month trend: each churn chart has its dashed target line; dots above it are amber or red.
 6. Service churn › View rows: chips All · Service · Excluded · each reason code, with counts;
    Excluded shows only excluded rows; the columns include Class, Reason code, Completed visits
    before churn, Last completed visit, Matched rule.
@@ -52,8 +57,8 @@ the last closed month).
     drop-offs by reason (payment failed, couldn't staff, client cancelled, signup mismatch);
     View rows lists each sign-up, its result and "Booked by"; chips filter by reason.
 12. Nov 2026: First-visit drop-off says how many sign-ups are still inside the 30-day window.
-13. Trailing 12 and Last 30/60/90 days: all three cards show figures; on a date range the churn
-    cards say the bands and target do not apply to a partial period.
+13. Trailing 12 and Last 30/60/90 days: all churn cards show figures, and their status still comes
+    from the last 12 complete months.
 14. Phone width: cards stack, the chips wrap, no sideways scrolling on the page.
 
 ## After the production deploy
