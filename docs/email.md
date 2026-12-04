@@ -49,16 +49,18 @@ becomes a new contact. A new address for a known Launch27 customer is added to t
 contact. Opening a customer's page also copies any new email or phone from Launch27 onto their
 contact, except one an agent removed from it or one that is on another contact.
 
-Launch27 is the authority on a customer's details. Whenever a contact is linked to a Launch27
-customer (opening the customer's page, the **Link** button, the call card, or a message from a
-new address of theirs) and whenever their customer page is opened again, the contact takes from
-Launch27: their **name** (always replacing the contact's, when Launch27 has one), their emails
-and phone numbers, and Launch27's labels for those numbers (Mobile, Work, …). A linked
-customer's name can't be edited on their contact page; change it with **Edit customer** on
-their customer page, and the contact follows. Address, notes and tags aren't copied: the customer
-panel reads them from Launch27 each time. If Launch27 can't be reached while a contact is being
-linked, the link is still saved and the details come over the next time their page is opened.
-Each change is in the audit log as `contact.l27_synced`. Cleaners keep the name on their contact.
+Launch27 is the authority on a customer's or cleaner's details. Whenever a contact is linked to a
+Launch27 customer or cleaner (opening their page, the **Link** button, the call card, or a
+message from a new address of theirs) and whenever their customer page or cleaner page is opened
+again, the contact takes from Launch27: their **name** (always replacing the contact's, when
+Launch27 has one), their emails and phone numbers, and Launch27's labels for those numbers
+(Mobile, Work, …). Someone who is both a cleaner and a customer goes by their cleaner name. A
+linked customer's or cleaner's name can't be edited on their contact page: change a customer's
+with **Edit customer** on their customer page (the contact follows at once), and a cleaner's on
+their team in Launch27 (the contact follows the next time their page is opened). Address, notes
+and tags aren't copied: the panels read them from Launch27 each time. If Launch27 can't be
+reached while a contact is being linked, the link is still saved and the details come over the
+next time their page is opened. Each change is in the audit log as `contact.l27_synced`.
 
 Not changed in Gmail: nothing is deleted, labelled or marked as read, so the team can keep
 using Gmail alongside the inbox during the switch. Mail from our own addresses, drafts, spam

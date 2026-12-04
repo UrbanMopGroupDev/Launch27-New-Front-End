@@ -166,10 +166,11 @@ export function ContactPage() {
 
 // Name and notes. Saved with the Save button; the call card treats unsaved changes as work in
 // progress (data-unsaved), so answering a call doesn't navigate away from them. A Launch27
-// customer's name comes from Launch27 (the server keeps it in step), so it is shown, not edited.
+// customer's or cleaner's name comes from Launch27 (the server keeps it in step), so it is shown,
+// not edited.
 function DetailsEditor({ contact }: { contact: Contact }) {
   const queryClient = useQueryClient();
-  const fromL27 = !!contact.l27_customer_id;
+  const fromL27 = !!contact.l27_customer_id || !!contact.l27_team_id;
   const [name, setName] = useState(contact.name || '');
   const [notes, setNotes] = useState(contact.notes || '');
   const [busy, setBusy] = useState(false);
@@ -198,9 +199,13 @@ function DetailsEditor({ contact }: { contact: Contact }) {
         <div className="contact-readonly">
           Name
           <span className="contact-readonly-value">{contact.name || '—'}</span>
-          <span>
-            From Launch27. To change it, use Edit customer on <Link to={`/customers/${contact.l27_customer_id}`}>their customer page</Link>.
-          </span>
+          {contact.l27_team_id ? (
+            <span>From Launch27. To change it, edit their team in Launch27.</span>
+          ) : (
+            <span>
+              From Launch27. To change it, use Edit customer on <Link to={`/customers/${contact.l27_customer_id}`}>their customer page</Link>.
+            </span>
+          )}
         </div>
       ) : (
         <label>

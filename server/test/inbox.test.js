@@ -280,9 +280,12 @@ describe('/api end to end', () => {
   let cookie;
   const config = { l27BaseUrl: 'https://l27.invalid', sessionSecret: 's', allowWrites: false, production: false, adminEmails: 'boss@urbanmop.ca' };
   const mia = { id: 79, first_name: 'Mia', last_name: 'Martin', email: 'mia@example.com', phone: '613-555-0790' };
+  const riley = { id: 4761, title: 'R1 Riley Ng', first_name: 'Riley', last_name: 'Ng', email: 'riley.ng@example.com', phone: '613-555-0760' };
   // Fake Launch27: one login, one cleaner, one customer.
   const fetchImpl = async (url, _init = {}) => {
     if (url.endsWith('/latest/login')) return Response.json({ bearer: 'tok' });
+    // Riley: a cleaner read by id (their name can change: riley).
+    if (url.includes('/v1/staff/teams/4761')) return Response.json(riley);
     if (url.includes('/v1/staff/teams')) return Response.json(url.includes('offset=0') ? [{ id: 4760, title: 'Casey', first_name: 'Casey', last_name: 'C', phone: '613-555-0111' }] : []);
     if (url.includes('/v1/staff/customers/77/phones')) return Response.json([]);
     // Mia: a second number on Launch27's phone list, with its label. Her name can change (mia).
@@ -633,6 +636,27 @@ describe('/api end to end', () => {
     }
   });
 
+  test('contacts: linking to a Launch27 cleaner takes their name, email and phone; reopening them follows Launch27', async () => {
+    const c = (await api('/api/contacts', { name: 'riley?', roles: [], phone: '613-555-0761' })).body;
+    const linked = await api(`/api/contacts/${c.id}`, { l27_team_id: 4761, roles: ['cleaner'] }, 'PATCH');
+    assert.equal(linked.status, 200);
+    assert.equal(linked.body.name, 'Riley Ng');
+    const values = (await api(`/api/contacts/${c.id}`)).body.identities.map((i) => i.value).sort();
+    assert.deepEqual(values, ['+16135550760', '+16135550761', 'riley.ng@example.com']);
+    const rename = await api(`/api/contacts/${c.id}`, { name: 'Somebody' }, 'PATCH');
+    assert.equal(rename.status, 400);
+    assert.match(rename.body.error, /cleaner's name comes from Launch27/);
+    assert.equal((await api(`/api/contacts/${c.id}`, { notes: 'Prefers mornings' }, 'PATCH')).status, 200);
+    riley.last_name = 'Ng-Bouchard';
+    try {
+      const reopened = (await api('/api/contacts/from-l27', { team_id: 4761 })).body;
+      assert.equal(Number(reopened.id), Number(c.id));
+      assert.equal(reopened.name, 'Riley Ng-Bouchard');
+    } finally {
+      riley.last_name = 'Ng';
+    }
+  });
+
   test('contacts: a link is saved even when Launch27 is down; its details come over later', async () => {
     const c = (await api('/api/contacts', { name: 'Kept Name', roles: [], email: 'offline.link@example.com' })).body;
     const linked = await api(`/api/contacts/${c.id}`, { l27_customer_id: 80, roles: ['customer'] }, 'PATCH');
@@ -784,7 +808,7 @@ describe('contacts: one contact per person', () => {
     assert.equal(Number((await db.query('SELECT contact_id FROM contact_identities WHERE value = $1', ['rae@home.example.com'])).rows[0].contact_id), Number(v.id));
   });
 
-  test("a customer's contact takes Launch27's name and labels; with no name in Launch27 it keeps its own; a cleaner keeps its name", async () => {
+  test("a customer's or cleaner's contact takes Launch27's name and labels; with no name in Launch27 it keeps its own", async () => {
     const row = async (id) => (await db.query('SELECT * FROM contacts WHERE id = $1', [id])).rows[0];
     const cust = await db.tx((q) => svc.createContact(q, { name: 'typed by an agent', roles: ['customer'], l27_customer_id: 9400, identities: [{ kind: 'phone', value: '613-555-0940', label: 'home?' }] }));
     const after = await db.tx((q) => svc.refreshFromL27(q, cust, { name: 'Noor Haddad', l27_customer_id: 9400, identities: [{ kind: 'phone', value: '(613) 555-0940', label: 'Mobile' }] }, {}));
@@ -797,10 +821,26 @@ describe('contacts: one contact per person', () => {
     // Another customer's details never rename this contact.
     await db.tx((q) => svc.refreshFromL27(q, named, { name: 'Someone Else', l27_customer_id: 9401, identities: [] }, {}));
     assert.equal((await row(cust.id)).name, 'Noor Haddad');
-    // Cleaners keep the name on their contact.
-    const cleaner = await db.tx((q) => svc.createContact(q, { name: 'Sam (nights)', roles: ['cleaner'], l27_team_id: 9500, identities: [] }));
-    await db.tx((q) => svc.refreshFromL27(q, cleaner, { name: 'Samuel Ortiz', roles: ['cleaner'], l27_team_id: 9500, identities: [] }, {}));
-    assert.equal((await row(cleaner.id)).name, 'Sam (nights)');
+    // A cleaner's contact takes their Launch27 name too, and Launch27's labels.
+    const cleaner = await db.tx((q) => svc.createContact(q, { name: 'Sam (nights)', roles: ['cleaner'], l27_team_id: 9500, identities: [{ kind: 'phone', value: '613-555-0950' }] }));
+    const renamed = await db.tx((q) => svc.refreshFromL27(q, cleaner, { name: 'Samuel Ortiz', roles: ['cleaner'], l27_team_id: 9500, identities: [{ kind: 'phone', value: '613-555-0950', label: 'Work' }, { kind: 'email', value: 'sam.ortiz@example.com' }] }, {}));
+    assert.equal(renamed.name, 'Samuel Ortiz');
+    assert.equal((await db.query("SELECT label FROM contact_identities WHERE value = '+16135550950'")).rows[0].label, 'Work');
+    assert.equal((await db.query("SELECT contact_id FROM contact_identities WHERE value = 'sam.ortiz@example.com'")).rows[0].contact_id, renamed.id);
+    // Someone who is both a cleaner and a customer goes by their cleaner name.
+    await db.query('UPDATE contacts SET l27_customer_id = 9501 WHERE id = $1', [cleaner.id]);
+    await db.tx((q) => svc.refreshFromL27(q, renamed, { name: 'Sam O. (customer)', l27_customer_id: 9501, identities: [] }, {}));
+    assert.equal((await row(cleaner.id)).name, 'Samuel Ortiz');
+  });
+
+  test('a cleaner who becomes linked when they write in takes their Launch27 name', async () => {
+    const lead = await db.tx((q) => svc.createContact(q, { name: 'Applicant Jo', roles: ['applicant'], identities: [{ kind: 'email', value: 'jo.cleaner@example.com' }] }));
+    const lookup = { name: 'Jo Tremblay', roles: ['cleaner'], l27_team_id: 9700, identities: [{ kind: 'email', value: 'jo.cleaner@example.com' }, { kind: 'phone', value: '613-555-0970' }] };
+    const r = await ingest({ channel: 'sms', from: '613-555-0970', to: UM.smsOttawa, body: 'Running 10 min late', at: t0 }, { lookup });
+    assert.equal(await contactOf(r.conversationId), Number(lead.id));
+    const c = (await db.query('SELECT name, l27_team_id FROM contacts WHERE id = $1', [lead.id])).rows[0];
+    assert.equal(Number(c.l27_team_id), 9700);
+    assert.equal(c.name, 'Jo Tremblay');
   });
 
   test("a customer writing from a new address: it joins their contact, which takes Launch27's name", async () => {

@@ -716,9 +716,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   }));
 
   // Change a contact's details. Linking it to a Launch27 customer or cleaner who already has a
-  // contact merges the two (the linked one is kept; the response says merged_into). Linking to a
-  // customer also gives the contact Launch27's name, emails and phones (svc.refreshFromL27); a
-  // linked customer's name comes from Launch27 only, so it can't be changed here.
+  // contact merges the two (the linked one is kept; the response says merged_into). Linking also
+  // gives the contact Launch27's name, emails and phones (svc.refreshFromL27); a linked customer's
+  // or cleaner's name comes from Launch27 only, so it can't be changed here.
   r.patch('/contacts/:id', wrap(async (req, res) => {
     const b = req.body || {};
     if (b.caller_flag !== undefined && ![null, 'spam', 'wrong_number'].includes(b.caller_flag)) throw new svc.InboxError(400, 'caller_flag must be spam, wrong_number or null');
@@ -737,13 +737,15 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     if (!keys.length) throw new svc.InboxError(400, 'Nothing to change');
     if (patch.l27_customer_id != null && patch.l27_team_id != null) throw new svc.InboxError(400, 'Link a Launch27 customer or a cleaner, one at a time');
     const startId = idOf(req.params.id);
-    // What Launch27 has on the customer being linked, read before the transaction (best effort:
-    // if Launch27 can't be reached the link is still saved, and the details come over the next
-    // time someone opens the customer's page).
+    // What Launch27 has on the customer or cleaner being linked, read before the transaction (best
+    // effort: if Launch27 can't be reached the link is still saved, and the details come over the
+    // next time someone opens their page).
+    const linkCol = patch.l27_team_id != null ? 'l27_team_id' : patch.l27_customer_id != null ? 'l27_customer_id' : null;
     let l27Info = null;
-    if (patch.l27_customer_id != null) {
-      l27Info = await l27.customer(req.bearer, patch.l27_customer_id).catch((err) => {
-        log('warn', 'could not read the Launch27 customer being linked', { contact_id: startId, l27_customer_id: patch.l27_customer_id, error: err.message });
+    if (linkCol) {
+      const read = linkCol === 'l27_team_id' ? l27.team(req.bearer, patch.l27_team_id) : l27.customer(req.bearer, patch.l27_customer_id);
+      l27Info = await read.catch((err) => {
+        log('warn', `could not read the Launch27 ${linkCol === 'l27_team_id' ? 'cleaner' : 'customer'} being linked`, { contact_id: startId, [linkCol]: patch[linkCol], error: err.message });
         return null;
       });
     }
@@ -751,9 +753,10 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       let id = startId;
       const cur = await one(q, 'SELECT * FROM contacts WHERE id = $1', [id]);
       if (!cur) throw new svc.InboxError(404, 'Contact not found');
-      const staysCustomer = cur.l27_customer_id != null && (patch.l27_customer_id === undefined || String(patch.l27_customer_id) === String(cur.l27_customer_id));
-      if (staysCustomer && patch.name !== undefined && (patch.name ?? '') !== (cur.name ?? '').trim()) {
-        throw new svc.InboxError(400, "A Launch27 customer's name comes from Launch27: change it with Edit customer on their customer page.");
+      const stays = (col) => cur[col] != null && (patch[col] === undefined || String(patch[col]) === String(cur[col]));
+      if (patch.name !== undefined && (patch.name ?? '') !== (cur.name ?? '').trim()) {
+        if (stays('l27_team_id')) throw new svc.InboxError(400, "A cleaner's name comes from Launch27: change it on their team in Launch27.");
+        if (stays('l27_customer_id')) throw new svc.InboxError(400, "A Launch27 customer's name comes from Launch27: change it with Edit customer on their customer page.");
       }
       let mergedInto = null;
       for (const col of ['l27_customer_id', 'l27_team_id']) {
@@ -783,7 +786,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       let row = await one(q, `UPDATE contacts SET ${[...sets, 'updated_at = now()'].join(', ')} WHERE id = $1 RETURNING *`, params);
       if (patch.l27_customer_id != null || patch.l27_team_id != null) await svc.reclaimHistory(q, row);
       await svc.audit(q, req.user.id, 'contact.updated', 'contact', id, { ...Object.fromEntries(keys.map((k) => [k, patch[k]])), merged_from: mergedInto ? startId : undefined });
-      if (l27Info && String(row.l27_customer_id ?? '') === String(patch.l27_customer_id)) row = await svc.refreshFromL27(q, row, l27Info, { actorId: req.user.id });
+      if (l27Info && String(row[linkCol] ?? '') === String(patch[linkCol])) row = await svc.refreshFromL27(q, row, l27Info, { actorId: req.user.id });
       return { ...row, merged_into: mergedInto };
     });
     res.json(out);

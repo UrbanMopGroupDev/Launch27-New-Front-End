@@ -215,7 +215,7 @@ export async function contactForL27(q, info, { actorId = null } = {}) {
  * Keep a Launch27 person's contact current with Launch27: their emails and phones are added,
  * except ones an agent took off this contact; one that is on a contact with no Launch27 link
  * brings that contact in (one contact per person); one on another Launch27 person stays there.
- * A customer's contact also takes Launch27's name and phone labels (takeL27Details).
+ * The contact also takes Launch27's name and phone labels (takeL27Details).
  */
 export async function refreshFromL27(q, contact, info, { actorId = null } = {}) {
   let c = contact;
@@ -235,17 +235,20 @@ export async function refreshFromL27(q, contact, info, { actorId = null } = {}) 
 const cleanLabel = (label) => String(label ?? '').trim().slice(0, 60) || null;
 
 /**
- * Launch27 is the authority on who a customer is: the contact linked to them takes Launch27's
- * name (always, when Launch27 has one) and Launch27's labels for the emails and phones it has on
- * them (Mobile, Work, …). Cleaners keep the name on their contact. Address, notes and tags are not
- * copied: the customer panel reads them from Launch27 each time. Audited as contact.l27_synced.
+ * Launch27 is the authority on who a customer or cleaner is: the contact linked to them takes
+ * Launch27's name (always, when Launch27 has one) and Launch27's labels for the emails and phones
+ * it has on them (Mobile, Work, …). Someone who is both goes by their cleaner name (a cleaner
+ * wins, as in matching). Address, notes and tags are not copied: the panels read them from
+ * Launch27 each time. Audited as contact.l27_synced.
  */
 export async function takeL27Details(q, contact, info, actorId = null) {
   let c = contact;
-  if (!c || info?.l27_customer_id == null || String(c.l27_customer_id ?? '') !== String(info.l27_customer_id)) return c;
+  const col = info?.l27_team_id != null ? 'l27_team_id' : info?.l27_customer_id != null ? 'l27_customer_id' : null;
+  if (!c || !col || String(c[col] ?? '') !== String(info[col])) return c;
   const changes = {};
   const name = cleanName(info.name);
-  if (name && name !== c.name) {
+  const namesThem = col === 'l27_team_id' || c.l27_team_id == null;
+  if (name && namesThem && name !== c.name) {
     changes.name = { from: c.name || null, to: name };
     c = await one(q, 'UPDATE contacts SET name = $2, updated_at = now() WHERE id = $1 RETURNING *', [c.id, name]);
   }
@@ -258,7 +261,7 @@ export async function takeL27Details(q, contact, info, actorId = null) {
     if (row) labels.push({ kind: i.kind, value: v, label });
   }
   if (labels.length) changes.labels = labels;
-  if (Object.keys(changes).length) await audit(q, actorId, 'contact.l27_synced', 'contact', c.id, { l27_customer_id: Number(info.l27_customer_id), ...changes });
+  if (Object.keys(changes).length) await audit(q, actorId, 'contact.l27_synced', 'contact', c.id, { [col]: Number(info[col]), ...changes });
   return c;
 }
 
