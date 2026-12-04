@@ -581,19 +581,46 @@ export function fulfilmentStatus(pct, rules = KPI_RULES) {
   return { label: 'Off track', tone: 'critical' };
 }
 
+/** Churn against its target (lower is better), same 5% rule as OCR. Judged on the last 12 months. */
+export function churnStatus(pct, target, rules = KPI_RULES) {
+  if (pct == null || target == null) return null;
+  if (pct <= target) return { label: 'On track', tone: 'good' };
+  if (pct <= target * (1 + rules.ragTolerance)) return { label: 'Warning', tone: 'warning' };
+  return { label: 'Off track', tone: 'critical' };
+}
+
+/**
+ * A churn KPI's target: a fixed figure, or the last 12 months ending at a baseline month less a
+ * number of percentage points (rules.churnTargets). { value, text, basis } or null when none is set.
+ */
+export function churnTarget(ix, kpi, today, rules = KPI_RULES) {
+  const cfg = rules.churnTargets?.[kpi];
+  if (!cfg) return null;
+  if (cfg.max != null) return { value: cfg.max, text: `${cfg.max}% or lower`, basis: null };
+  // Churn does not wait for the books to close: the latest full month is last month.
+  const lastFull = addMonths(monthOf(today), -1);
+  const end = cfg.baselineMonth && cfg.baselineMonth < lastFull ? cfg.baselineMonth : lastFull;
+  const months = monthsBetween(addMonths(end, -11), end).filter((m) => m >= rules.firstMonth);
+  const b = months.length ? measure(ix, kpi, months, today, rules) : null;
+  if (b?.state !== 'ok') return { value: null, text: null, basis: `Last 12 months to ${monthLabel(end)} less ${cfg.below} pp: no data yet` };
+  const value = round(b.value - cfg.below, 1);
+  return { value, text: `${value.toFixed(1)}% or lower`, basis: `Last 12 months to ${monthLabel(end)} (${b.value.toFixed(1)}%) less ${cfg.below} pp` };
+}
+
 // ---------- scorecard ----------
 const pctOf = (n, d) => (d ? `${((n / d) * 100).toFixed(1)}%` : '—');
+const TARGET_NOTE = 'Status compares the last 12 months (not the single month) with the target: On track at or below it, Warning within 5% above it, Off track beyond. Details say how the target was set.';
 const FORMULAS = (rules) => ({
-  churn_service: `Service churn: the recurring clients we lost for reasons our service could have affected (quality, price, availability, policy, cleaner changes, pauses and plans not renewed: our pricing, capacity and flexibility are part of the service).\nService churn events ÷ starting recurring clients${rules.serviceChurnAdjustBase ? ', less the starting clients who were never served' : ''}.\nIt uses the same events as Total churn, less four exclusions: never served (no completed visit before leaving), signup mismatch (never meant to book recurring), moved away, and non-payment / blacklisted. Total churn = Service churn events + excluded events, always.\nWhy the base changes too: a client who never got a clean was never a real recurring service relationship, so they come out of the starting count as well as the events. Signup mismatches, moves and non-payment stay in the starting count, because those were real clients. Details show the rate on both bases.\nEach event's reason comes from its Launch27 cancellation reason (keyword rules, first match wins), except never served, which comes from completed visits and time-tracking check-ins. "View rows" shows the rule each event matched.\nLow confidence: over ${rules.serviceUnknownWarnPct}% of events have no clear reason ("unknown").\nBands: ≤7% Excellent · 7–10% Healthy · 10–12% Elevated · over 12% High. Target: under ${rules.churnTarget}%.`,
+  churn_service: `Service churn: the recurring clients we lost for reasons our service could have affected (quality, price, availability, policy, cleaner changes, pauses and plans not renewed: our pricing, capacity and flexibility are part of the service).\nService churn events ÷ starting recurring clients${rules.serviceChurnAdjustBase ? ', less the starting clients who were never served' : ''}.\nIt uses the same events as Total churn, less four exclusions: never served (no completed visit before leaving), signup mismatch (never meant to book recurring), moved away, and non-payment / blacklisted. Total churn = Service churn events + excluded events, always.\nWhy the base changes too: a client who never got a clean was never a real recurring service relationship, so they come out of the starting count as well as the events. Signup mismatches, moves and non-payment stay in the starting count, because those were real clients. Details show the rate on both bases.\nEach event's reason comes from its Launch27 cancellation reason (keyword rules, first match wins), except never served, which comes from completed visits and time-tracking check-ins. "View rows" shows the rule each event matched.\nLow confidence: over ${rules.serviceUnknownWarnPct}% of events have no clear reason ("unknown").\n${TARGET_NOTE}`,
   first_visit: `A Sales measure, not churn: recurring sign-ups in the period whose client never got a first clean (cancelled first, never scheduled, or every visit cancelled before service).\nJudged ${rules.firstVisitDays} days after sign-up, so new bookings have time to happen; until then a sign-up is pending and not in the rate.\nRate: drop-offs ÷ sign-ups whose ${rules.firstVisitDays} days have passed. A sign-up is the day a client's first recurring booking was made in Launch27 (New), or their first recurring booking after ${rules.temporaryReturnDays} days with no recurring visit (Returning, a win-back).\nBy reason: signup mismatch, payment failed, we couldn't staff it, client cancelled before the first visit, or no visit recorded.\n"Booked as recurring by mistake" counts this period's churn events whose reason says the client never meant to book recurring, whether or not they had a visit. Those clients are counted once in churn; this line does not add to any churn number.`,
   ocr: `Operational delivery cost ÷ revenue for the month, from QuickBooks Online.\nIncluded: ${Object.values(rules.ocrIncluded).join('; ')}.\nExcluded: ${Object.values(rules.ocrExcluded).join('; ')}.\nSyft's reported figure is shown beside it; ⚠ when the two differ by more than ${rules.ocrFlagPp.toFixed(1)} percentage points. Provisional until the ${rules.closeDay}th of the following month, then Final. Change is in percentage points.\nStatus against the ${rules.ocrTarget[0]}–${rules.ocrTarget[1]}% target (lower is better): On track at or under ${rules.ocrTarget[1]}%, Warning within 5% above it, Off track beyond that.`,
-  churn: `Headline: every recurring client we lost, whatever the reason. Service churn (beside it) takes out the losses service could not affect, and carries the target.\nPermanent churn events in the calendar month ÷ active recurring clients at the start of the month.\nRecurring: frequency contains weekly, biweekly, triweekly, monthly or prepaid (not one-time).\nLeft out of both sides: institutional clients and test entries.\nPermanent churn: the client cancels and has no recurring visit in the ${rules.temporaryReturnDays} days after. A cancellation inside the last ${rules.temporaryReturnDays} days counts now and is marked provisional; it drops out if the client returns.\nTemporary churn (shown, not in the rate): the client cancelled this and all future recurring bookings in Launch27, then came back within ${rules.temporaryReturnDays} days. A cancellation of one booking followed by a return is a skipped or moved visit and is neither. Where Launch27 gives no cancellation type, more than ${rules.temporaryGapDays} days between cleans stands in for it.\nPrepaid plan that runs out with no renewal: churn dated the last prepaid visit, with the same return test.\nNot counted as churn: transfers to LuxoClean (including "LC"; the client stays with the company, and the tile lists them) and admin errors.\nCancellations with a temporary reason (travel, hold/pause, renovation, Airbnb, postpartum) are not counted while still inside the ${rules.temporaryReturnDays}-day window, so recent months can rise. One event per client per month, dated by the cancellation date.\nPrepaid = the Launch27 frequency name contains 'prepaid'; everything else recurring is pay-as-you-go. A churned client is counted under the plan of the booking that ended; the starting count under the client's first recurring visit in the period.\nBands: ≤7% Excellent · 7–10% Healthy · 10–12% Elevated · over 12% High. No target on the headline: the ${rules.churnTarget}% target applies to Service churn. Last 12 months is the 12 months pooled (events ÷ the sum of monthly bases).\nThe CS dashboard uses a 30-day trailing window, so expect a 1–3 event difference.`,
+  churn: `Headline: every recurring client we lost, whatever the reason. Service churn (beside it) takes out the losses service could not affect.\nPermanent churn events in the calendar month ÷ active recurring clients at the start of the month.\nRecurring: frequency contains weekly, biweekly, triweekly, monthly or prepaid (not one-time).\nLeft out of both sides: institutional clients and test entries.\nPermanent churn: the client cancels and has no recurring visit in the ${rules.temporaryReturnDays} days after. A cancellation inside the last ${rules.temporaryReturnDays} days counts now and is marked provisional; it drops out if the client returns.\nTemporary churn (shown, not in the rate): the client cancelled this and all future recurring bookings in Launch27, then came back within ${rules.temporaryReturnDays} days. A cancellation of one booking followed by a return is a skipped or moved visit and is neither. Where Launch27 gives no cancellation type, more than ${rules.temporaryGapDays} days between cleans stands in for it.\nPrepaid plan that runs out with no renewal: churn dated the last prepaid visit, with the same return test.\nNot counted as churn: transfers to LuxoClean (including "LC"; the client stays with the company, and the tile lists them) and admin errors.\nCancellations with a temporary reason (travel, hold/pause, renovation, Airbnb, postpartum) are not counted while still inside the ${rules.temporaryReturnDays}-day window, so recent months can rise. One event per client per month, dated by the cancellation date.\nPrepaid = the Launch27 frequency name contains 'prepaid'; everything else recurring is pay-as-you-go. A churned client is counted under the plan of the booking that ended; the starting count under the client's first recurring visit in the period.\n${TARGET_NOTE} Last 12 months is the 12 months pooled (events ÷ the sum of monthly bases).\nThe CS dashboard uses a 30-day trailing window, so expect a 1–3 event difference.`,
   fulfilment: `Bookings completed ÷ bookings that were on the books ${rules.snapshotHours} hours before the visit: the ones we could have fulfilled.\nThe all-scheduled figure is the same ratio over every booking for the period, including those cancelled earlier than ${rules.snapshotHours} hours ahead. Bookings made inside ${rules.snapshotHours} hours are listed separately.\nIf we arrived and did the clean, it is fulfilled, even when late: arrivals more than ${rules.lateMinutes} minutes after the scheduled start (Launch27 check-in) are counted separately as late.\nStatus against the ${rules.fulfilmentTarget}% target: On track at or above it, Warning within 5% below, Off track beyond that.\nAnything not completed is not fulfilled, whoever caused it. The breakdown splits it into ours (cleaner no-show, cleaner cancelled, unable to staff, we rescheduled, no check-in), client-related (the client cancelled, or staff entered a client reason) and unclear (a staff cancellation with no recognizable reason).`,
   complaints: `Complaints ÷ completed visits × 100.\nA complaint is a Kustomer complaint object or a Launch27 bottom ("bad") rating. The same visit, or the same client within ${rules.dedupeDays} days, counts once.\nSaved: the client still has a booking ${rules.savedDays}+ days after the complaint; shown once ${rules.savedDays} days have passed.`,
   reviews: 'New Google reviews in the month, with the average rating for the month and all time, and reviews per 100 completed visits (Launch27).',
   billing: 'Not built yet.',
 });
-const SEGMENT_FORMULA = (rules, label, rule) => `${label} only: permanent churn events ÷ ${label.toLowerCase()} clients at the start of the period.\n${rule}\nSame rules as Recurring client churn (open its "i" for the full list): permanent = no recurring visit within ${rules.temporaryReturnDays} days of cancelling; temporary churn and skipped visits are not in the rate.\nA churned client is counted under the plan of the booking that ended; the starting count under the client's first recurring visit in the period.`;
+const SEGMENT_FORMULA = (rules, label, rule) => `${label} only: permanent churn events ÷ ${label.toLowerCase()} clients at the start of the period.\n${rule}\n${TARGET_NOTE}\nSame rules as Recurring client churn (open its "i" for the full list): permanent = no recurring visit within ${rules.temporaryReturnDays} days of cancelling; temporary churn and skipped visits are not in the rate.\nA churned client is counted under the plan of the booking that ended; the starting count under the client's first recurring visit in the period.`;
 const SOURCES_FOR = { ocr: ['qbo', 'syft'], churn: ['launch27'], churn_service: ['launch27'], first_visit: ['launch27'], churn_prepaid: ['launch27'], churn_payg: ['launch27'], fulfilment: ['launch27'], complaints: ['kustomer', 'launch27'], reviews: ['google', 'launch27'] };
 const UNIT = { ocr: 'pct', churn: 'pct', churn_service: 'pct', first_visit: 'pct', churn_prepaid: 'pct', churn_payg: 'pct', fulfilment: 'pct', complaints: 'per100', reviews: 'count' };
 const LOWER_IS_BETTER = { ocr: true, churn: true, churn_service: true, first_visit: true, churn_prepaid: true, churn_payg: true, fulfilment: false, complaints: true, reviews: false };
@@ -635,10 +662,7 @@ function ranged(ix, kpi, w, today, rules) {
 
 const EXCLUSION_SHORT = { never_served: 'never served', signup_mismatch: 'signup mismatch', moved_away: 'moved', nonpayment_blacklist: 'non-payment' };
 /** The Service churn tile's details, by-plan table, reasons and the two guardrails. */
-function serviceTile(tile, cur, { isRange, inProgress, rules }) {
-  const band = churnBand(cur.value, rules);
-  if (isRange || inProgress) tile.badges.push({ tone: 'neutral', text: 'Monthly bands and target do not apply to a partial period' });
-  else tile.status = { label: band.label, tone: band.tone };
+function serviceTile(tile, cur, { rules }) {
   const svc = cur.parts.map((p) => p.service);
   const sum = (pick) => svc.reduce((t, s) => t + (pick(s) || 0), 0);
   const total = cur.parts.reduce((t, p) => t + p.total, 0);
@@ -694,6 +718,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
   const prevMonths = monthsBetween(addMonths(month, 1 - 2 * span), addMonths(month, -span)).filter((m) => m >= rules.firstMonth);
   const period = isRange ? (range.from === range.to ? dayLabel(range.from) : `${dayLabel(range.from)} – ${dayLabel(range.to)}`) : span === 1 ? `${monthLabel(month)}${inProgress ? ' to date' : ''}` : `${monthLabel(months[0])} – ${monthLabel(month)}`;
   const formulas = { ...FORMULAS(rules), churn_prepaid: SEGMENT_FORMULA(rules, 'Prepaid', "Prepaid = the Launch27 frequency name contains 'prepaid'. A plan that runs out with no renewal counts, dated the last prepaid visit."), churn_payg: SEGMENT_FORMULA(rules, 'Pay-as-you-go', "Pay-as-you-go = every recurring frequency that is not prepaid.") };
+  const targets = Object.fromEntries(brand.kpis.filter(isChurn).map((k) => [k, churnTarget(ix, k, today, rules)]));
   const tiles = brand.kpis.map((kpi) => {
     const tile = { kpi, label: KPI_LABELS[kpi], subtitle: KPI_SUBTITLES[kpi] || null, period, formula: formulas[kpi], unit: UNIT[kpi] || null, value: null, delta: null, status: null, badges: [], details: [], sources: [], refreshed_at: null, target: null, last12: null };
     if (kpi === 'billing') return { ...tile, state: 'disabled', note: 'Coming later' };
@@ -724,8 +749,16 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
     const base12 = span === 1 ? measure(ix, kpi, monthsBetween(addMonths(lastFull, -11), lastFull).filter((m) => m >= rules.firstMonth), today, rules) : null;
     const baseline = base12?.state === 'ok' ? base12.value : null;
     // The same two reference lines on every tile, in the same words: Target and Last 12 months.
-    tile.target = kpi === 'ocr' ? `${rules.ocrTarget[0]}–${rules.ocrTarget[1]}%` : kpi === 'churn' ? `Headline · no target (${rules.churnTarget}% is on Service churn)` : kpi === 'churn_service' ? `under ${rules.churnTarget}%` : kpi === 'fulfilment' ? `${rules.fulfilmentTarget}% or higher` : null;
+    tile.target = kpi === 'ocr' ? `${rules.ocrTarget[0]}–${rules.ocrTarget[1]}%` : isChurn(kpi) ? targets[kpi]?.text || null : kpi === 'fulfilment' ? `${rules.fulfilmentTarget}% or higher` : null;
     tile.last12 = baseline == null ? null : kpi === 'reviews' ? `${(baseline / 12).toFixed(0)} a month` : kpi === 'complaints' ? `${baseline.toFixed(2)} per 100 visits` : `${baseline.toFixed(1)}%`;
+    if (isChurn(kpi)) {
+      // Churn is judged on the last 12 months: one month swings too much to manage to.
+      const t = targets[kpi];
+      const judged = span === 1 ? baseline : cur.value;
+      const st = churnStatus(judged, t?.value, rules);
+      if (st) tile.status = { label: `${st.label} (last 12 months)`, tone: st.tone };
+      if (t?.basis) tile.details.push({ label: 'How the target is set', value: t.basis });
+    }
     if (kpi === 'ocr') {
       tile.status = ocrStatus(cur.value, rules);
       const fromSyft = cur.parts.filter((p) => p.state === 'ok' && p.basis === 'syft').length;
@@ -747,9 +780,6 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       }
     }
     if (kpi in CHURN_SEGMENT) {
-      const band = churnBand(cur.value, rules);
-      if (isRange || inProgress) tile.badges.push({ tone: 'neutral', text: 'Monthly bands do not apply to a partial period' });
-      else tile.status = { label: band.label, tone: band.tone };
       const sumP = (k) => cur.parts.reduce((t, p) => t + (p[k] || 0), 0);
       // A small starting count swings the rate: say how much one client is worth.
       if (cur.den < 100) tile.badges.push({ tone: 'neutral', text: `Small base: one client is ${(100 / cur.den).toFixed(1)} pp` });
@@ -759,10 +789,6 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       if (sumP('pending')) tile.details.push({ label: `Temporary reason, inside ${rules.temporaryReturnDays}-day window`, value: `${sumP('pending')} (not counted yet)` });
     }
     if (kpi === 'churn') {
-      const band = churnBand(cur.value, rules);
-      // The bands and target are monthly rates: they do not apply to a custom range or a month in progress.
-      if (isRange || inProgress) tile.badges.push({ tone: 'neutral', text: 'Monthly bands and target do not apply to a partial period' });
-      else tile.status = { label: band.label, tone: band.tone };
       const sumP = (pick) => cur.parts.reduce((t, p) => t + (pick(p) || 0), 0);
       const segRow = (key, label) => {
         const g = (k) => sumP((p) => (key ? p.segments[key][k] : p.segments.prepaid[k] + p.segments.payg[k]));
@@ -789,7 +815,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       if (pending) tile.details.push({ label: `Temporary, inside ${rules.temporaryReturnDays}-day window`, value: `${pending} (not counted yet)` });
       tile.details.push({ label: 'Admin over-cancellation flags', value: String(flags), drill: 'over_cancel' });
     }
-    if (kpi === 'churn_service') serviceTile(tile, cur, { isRange, inProgress, rules });
+    if (kpi === 'churn_service') serviceTile(tile, cur, { rules });
     if (kpi === 'first_visit') firstVisitTile(tile, cur, rules);
     if (kpi === 'fulfilment') {
       tile.status = fulfilmentStatus(cur.value, rules);
@@ -855,10 +881,10 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
     if (tile.state !== 'ok') continue;
     trends[tile.kpi] = trendMonths.map((m) => {
       const r = monthly(ix, tile.kpi, m, today, rules);
-      return { month: m, value: r.state === 'ok' ? round(r.value, tile.kpi === 'complaints' ? 2 : 1) : null, num: r.num, den: r.den ?? null, tone: isChurn(tile.kpi) && r.band ? r.band.tone : null, flag: tile.kpi === 'ocr' ? (r.flagged ? 'QBO and Syft differ' : r.status === 'Provisional' ? 'Provisional' : null) : null };
+      return { month: m, value: r.state === 'ok' ? round(r.value, tile.kpi === 'complaints' ? 2 : 1) : null, num: r.num, den: r.den ?? null, tone: isChurn(tile.kpi) && r.state === 'ok' ? churnStatus(round(r.value, 1), targets[tile.kpi]?.value, rules)?.tone || null : null, flag: tile.kpi === 'ocr' ? (r.flagged ? 'QBO and Syft differ' : r.status === 'Provisional' ? 'Provisional' : null) : null };
     });
   }
-  const references = { churn_service: { line: rules.churnTarget, label: `target ${rules.churnTarget}%` }, fulfilment: { line: rules.fulfilmentTarget, label: `target ${rules.fulfilmentTarget}%` }, ocr: { band: rules.ocrTarget, label: `target ${rules.ocrTarget[0]}–${rules.ocrTarget[1]}%` } };
+  const references = { ...Object.fromEntries(Object.entries(targets).filter(([, t]) => t?.value != null).map(([k, t]) => [k, { line: t.value, label: `target ${t.value.toFixed(1)}%` }])), fulfilment: { line: rules.fulfilmentTarget, label: `target ${rules.fulfilmentTarget}%` }, ocr: { band: rules.ocrTarget, label: `target ${rules.ocrTarget[0]}–${rules.ocrTarget[1]}%` } };
   return { brand: { key: brand.key, name: brand.name, detail: brand.detail }, month, mode: isRange ? 'range' : mode, range: isRange ? range : null, period, tiles, trends, references };
 }
 
