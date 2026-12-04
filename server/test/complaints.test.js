@@ -13,7 +13,7 @@ import { formatThread, offerToResolution, normalizeSolution } from '../src/compl
 import { recordedResponse, TRACKER_RESOLUTION, caseRows, rankResponses, threatOf, valueTier } from '../src/complaints/rank.js';
 import { parseTakeout, matchCase, nameKey } from '../src/complaints/reviews.js';
 import { mapStatus, toCase, discover, createKustomerClient, findListing } from '../src/complaints/sources/kustomer.js';
-import { createComplaints, buildReviewStats } from '../src/complaints/service.js';
+import { createComplaints, buildReviewStats, suggestBrand } from '../src/complaints/service.js';
 import { createReports } from '../src/reports/service.js';
 import { createSchedule } from '../src/schedule/service.js';
 import { createMockLaunch27 } from '../src/mock/launch27.js';
@@ -1353,15 +1353,28 @@ describe('complaints: tying unmatched cases to clients', () => {
     const from = new Date(Date.parse(to) - 182 * 86_400_000).toISOString().slice(0, 10);
     const complaints = createComplaints({ db, config, reports, fetchImpl, log: quiet });
     await complaints.run({ from, to });
-    // Three Residential clients whose full name nobody else has, with visits a year back.
+    // Three Residential clients whose full name nobody else has, with paid visits before the
+    // complaints added below. Picked from the visits, the way the matcher indexes clients, not
+    // from the synthetic complaints: which clients those land on changes with today's date.
     const cov0 = await complaints.coverage();
-    const names = new Map();
-    for (const v of snap.visits) names.set(v.customer, (names.get(v.customer) || new Set()).add(v.customer_id));
-    const all = await complaints.listCases({ from: '2000-01-01', to: '2999-12-31' });
-    const known = all.filter((c) => c.l27_customer_id && /\S+\s+\S+/.test(c.customer_name || '') && names.get(c.customer_name)?.size === 1);
-    assert.ok(known.length >= 3, 'needs three matched clients with unique full names');
-    const [A, B, C] = known;
     const opened = new Date(Date.parse(to) - 100 * 86_400_000).toISOString();
+    const names = new Map();
+    const byClient = new Map();
+    for (const v of snap.visits) {
+      names.set(v.customer, (names.get(v.customer) || new Set()).add(v.customer_id));
+      byClient.set(v.customer_id, [...(byClient.get(v.customer_id) || []), v]);
+    }
+    const known = [...byClient]
+      .map(([id, visits]) => ({ id, visits: visits.sort((a, b) => a.at - b.at) }))
+      .filter(({ visits }) => {
+        const name = visits[visits.length - 1].customer;
+        return /\S+\s+\S+/.test(name || '') && names.get(name)?.size === 1
+          && visits.every((v) => suggestBrand(v.location_name) === 'residential' && !v.partner_kind)
+          && visits.some((v) => v.at < Date.parse(opened) && !v.reclean && v.revenue > 0);
+      })
+      .map(({ id, visits }) => ({ l27_customer_id: id, customer_name: visits[visits.length - 1].customer }));
+    assert.ok(known.length >= 3, 'needs three Residential clients with unique full names');
+    const [A, B, C] = known;
     const add = async (key, name, email) => Number((await db.query(
       `INSERT INTO complaint_cases (brand, source, source_id, opened_at, status, category, customer_name, customer_email, classified_by) VALUES ('residential', 'gmail', $1, $2, 'resolved', 'quality_missed', $3, $4, 'rules') RETURNING id`,
       [`test:${key}`, opened, name, email],
