@@ -4,7 +4,7 @@
 // lately keeps its figures; one notice at the top of the page says so.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { kpiApi, type Drill, type DrillRow, type Kpi, type ManualReviews, type Mode, type Query, type Reference, type Scorecard, type Tile, type Tone, type TrendPoint } from '../kpi/api';
+import { kpiApi, type Drill, type DrillChip, type DrillRow, type Kpi, type ManualReviews, type Mode, type Query, type Reference, type Scorecard, type Tile, type Tone, type TrendPoint } from '../kpi/api';
 
 const fmtValue = (t: { unit: Tile['unit'] }, v: number) => (t.unit === 'pct' ? `${v.toFixed(1)}%` : t.unit === 'per100' ? v.toFixed(2) : v.toLocaleString('en-CA'));
 const signed = (v: number, digits: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}`;
@@ -130,7 +130,7 @@ function TileCard({ tile: t, detailed, onDrill }: { tile: Tile; detailed: boolea
   return (
     <article className={`card sc-tile sc-${t.state}${t.status ? ` sc-tone-${t.status.tone}` : ''}`}>
       <header className="sc-tile-head">
-        <h2>{t.label}</h2>
+        <h2>{t.label}{t.subtitle && <span className="sc-subtitle">{t.subtitle}</span>}</h2>
         {t.state !== 'disabled' && (
           <button className="sc-info" aria-expanded={info} aria-label={`How ${t.label} is calculated`} title="How this is calculated" onClick={() => setInfo(!info)}>i</button>
         )}
@@ -189,6 +189,35 @@ function TileCard({ tile: t, detailed, onDrill }: { tile: Tile; detailed: boolea
                   </table>
                   <p className="small muted">Start = clients at the start of the period. Temp. = back within 90 days (not in the rate). Perm. = permanent churn; in brackets, how many are provisional (cancelled inside the last 90 days, so they can still return).</p>
                   {(t.segment_notes || []).map((n) => <p key={n} className="small sc-status-warning">⚠ {n}</p>)}
+                </div>
+              )}
+              {t.table && (
+                <div className="sc-segments">
+                  <span className="small muted">{t.table.caption}</span>
+                  <table>
+                    <thead><tr>{t.table.columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+                    <tbody>
+                      {t.table.rows.map((r, i) => (
+                        <tr key={r[0]} className={t.table!.total_row && i === t.table!.rows.length - 1 ? 'sc-seg-total' : ''}>
+                          <th scope="row">{r[0]}</th>
+                          {r.slice(1).map((v, j) => <td key={j}>{v}</td>)}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {t.table.note && <p className="small muted">{t.table.note}</p>}
+                </div>
+              )}
+              {t.reasons && t.reasons.items.length > 0 && (
+                <div className="sc-breakdown">
+                  <span className="small muted">{t.reasons.title}</span>
+                  {t.reasons.items.map((m) => (
+                    <div key={m.key} className="sc-miss">
+                      <span>{m.label}{m.group !== 'dropoff' && <i className="muted"> · {m.group === 'service' ? 'service' : 'excluded'}</i>}</span>
+                      <span className="sc-miss-bar"><span style={{ width: `${(m.n / Math.max(...t.reasons!.items.map((x) => x.n))) * 100}%` }} /></span>
+                      <span className="sc-num">{m.n}</span>
+                    </div>
+                  ))}
                 </div>
               )}
               {t.breakdown && t.breakdown.length > 0 && (
@@ -449,18 +478,32 @@ function DrillTabs({ data }: { data: Drill }) {
   const tab = data.tabs.find((t) => t.key === tabKey) || data.tabs[0];
   const hasExcluded = tab.rows.some((r) => r.counted === false);
   const [filter, setFilter] = useState<Filter>((tab.defaultFilter as Filter) || 'all');
+  const [chip, setChip] = useState<DrillChip | null>(null);
   const [text, setText] = useState('');
   const [limit, setLimit] = useState(200);
-  useEffect(() => { setFilter((tab.defaultFilter as Filter) || 'all'); setLimit(200); }, [tab]);
+  useEffect(() => { setFilter((tab.defaultFilter as Filter) || 'all'); setChip(null); setLimit(200); }, [tab]);
   const rows = useMemo(() => {
     const needle = text.trim().toLowerCase();
     return tab.rows.filter((r: DrillRow) => {
+      if (chip?.key === 'counted' && r.counted === false) return false;
+      if (chip?.field && String(r[chip.field] ?? '') !== chip.value) return false;
       if (filter === 'counted' && r.counted === false) return false;
       if (filter === 'excluded' && r.counted !== false) return false;
       if (filter === 'issues' && r.issue === false) return false;
       return !needle || tab.columns.some((c) => String(r[c.key] ?? '').toLowerCase().includes(needle));
     });
-  }, [tab, filter, text]);
+  }, [tab, filter, chip, text]);
+  // The rows as shown (filters and search applied), as a CSV file.
+  const exportCsv = () => {
+    const esc = (v: unknown) => { const x = v == null ? '' : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+    const lines = [tab.columns.map((c) => esc(c.label)).join(','), ...rows.map((r) => tab.columns.map((c) => esc(r[c.key])).join(','))];
+    const url = URL.createObjectURL(new Blob([`${lines.join('\n')}\n`], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${data.title.replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase()}-${tab.key}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   const cell = (r: DrillRow, c: Drill['tabs'][number]['columns'][number]) => {
     const v = r[c.key];
     if (v == null || v === '') return '';
@@ -473,7 +516,7 @@ function DrillTabs({ data }: { data: Drill }) {
     return String(v);
   };
   const num = (c: Drill['tabs'][number]['columns'][number]) => (c.kind && c.kind !== 'text' ? 'sc-num' : c.kind === 'text' ? 'sc-text' : '');
-  const filters: [Filter, string][] = tab.defaultFilter === 'issues' ? [['issues', 'Not fulfilled or late'], ['all', 'All bookings']] : hasExcluded ? [['all', 'All'], ['counted', 'Counted'], ['excluded', 'Excluded']] : [];
+  const filters: [Filter, string][] = tab.chips ? [] : tab.defaultFilter === 'issues' ? [['issues', 'Not fulfilled or late'], ['all', 'All bookings']] : hasExcluded ? [['all', 'All'], ['counted', 'Counted'], ['excluded', 'Excluded']] : [];
   return (
     <>
       {data.tabs.length > 1 && (
@@ -489,7 +532,17 @@ function DrillTabs({ data }: { data: Drill }) {
         )}
         <input type="search" placeholder="Search these rows" aria-label="Search these rows" value={text} onChange={(e) => setText(e.target.value)} />
         <span className="small muted">{rows.length.toLocaleString('en-CA')} row{rows.length === 1 ? '' : 's'}</span>
+        <button className="link" disabled={!rows.length} onClick={exportCsv}>Export CSV</button>
       </div>
+      {tab.chips && (
+        <div className="sc-chips" role="group" aria-label="Filter">
+          {tab.chips.map((c) => {
+            const on = (chip?.key || 'all') === c.key;
+            const n = c.field ? tab.rows.filter((r) => String(r[c.field!] ?? '') === c.value).length : c.key === 'counted' ? tab.rows.filter((r) => r.counted !== false).length : tab.rows.length;
+            return <button key={c.key} className={on ? 'sc-chip active' : 'sc-chip'} aria-pressed={on} onClick={() => setChip(c.key === 'all' ? null : c)}>{c.label} <span className="muted">{n}</span></button>;
+          })}
+        </div>
+      )}
       <div className="table-wrap sc-drill-table">
         <table>
           <thead><tr>{tab.columns.map((c) => <th key={c.key} className={num(c)}>{c.label}</th>)}</tr></thead>

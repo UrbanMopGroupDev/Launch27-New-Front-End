@@ -4,19 +4,28 @@
 // Brands shown on the scorecard. To add a brand: add an entry here, give its connectors data
 // (connectors.js) and list which KPIs apply. No UI change is needed.
 export const KPI_BRANDS = [
-  { key: 'urbanmop', name: 'UrbanMop', detail: 'Ottawa Residential', locations: /^ottawa$/i, complaintBrand: 'residential', googleExport: 'google-reviews-urbanmop.json', googleLocation: /ottawa/i, googlePlaceQuery: 'UrbanMop Cleaning Services Ottawa', syftReport: /(urban ?mop|um canada).*(management|monthly|syft) report/i, syftNotReport: /luxo|clean ?bee|\b(urban ?mop|um) us\b/i, syftEntity: /urban ?mop|um canada/i, syftQuery: 'from:indep.so has:attachment filename:pdf ("Management Report" OR "Management Reports" OR "Monthly Report") newer_than:1100d', syftScope: 'Whole company (UM Canada: Residential and Commercial)', kpis: ['ocr', 'churn', 'churn_prepaid', 'churn_payg', 'fulfilment', 'complaints', 'reviews', 'billing'] },
+  { key: 'urbanmop', name: 'UrbanMop', detail: 'Ottawa Residential', locations: /^ottawa$/i, complaintBrand: 'residential', googleExport: 'google-reviews-urbanmop.json', googleLocation: /ottawa/i, googlePlaceQuery: 'UrbanMop Cleaning Services Ottawa', syftReport: /(urban ?mop|um canada).*(management|monthly|syft) report/i, syftNotReport: /luxo|clean ?bee|\b(urban ?mop|um) us\b/i, syftEntity: /urban ?mop|um canada/i, syftQuery: 'from:indep.so has:attachment filename:pdf ("Management Report" OR "Management Reports" OR "Monthly Report") newer_than:1100d', syftScope: 'Whole company (UM Canada: Residential and Commercial)', kpis: ['ocr', 'churn', 'churn_service', 'churn_prepaid', 'churn_payg', 'first_visit', 'fulfilment', 'complaints', 'reviews', 'billing'] },
   // { key: 'cleanbee', name: 'Clean Bee', detail: 'Spokane', kpis: ['ocr', 'churn', 'complaints', 'reviews', 'billing'] },
 ];
 
 export const KPI_LABELS = {
   ocr: 'Operational Cost Ratio',
-  churn: 'Recurring client churn',
+  churn: 'Total churn',
+  churn_service: 'Service churn',
   churn_prepaid: 'Prepaid churn',
   churn_payg: 'Pay-as-you-go churn',
+  first_visit: 'First-visit drop-off',
   fulfilment: 'Service fulfilment',
   complaints: 'Complaint rate',
   reviews: 'Google reviews',
   billing: 'Billing cash conversion',
+};
+
+// A line under the tile's name.
+export const KPI_SUBTITLES = {
+  churn: 'All recurring clients lost (headline)',
+  churn_service: 'Losses our service could have affected',
+  first_visit: 'Sales · recurring sign-ups with no first clean',
 };
 
 export const KPI_RULES = {
@@ -32,7 +41,7 @@ export const KPI_RULES = {
   testNames: ['leslie t', 'leslie tam', 'leslietest', 'simon test', 'les tee'],
   // Cancellation reason -> category (first match wins). Out of the numerator.
   reasonCategories: [
-    { key: 'luxo_transfer', label: 'Transfer to LuxoClean', pattern: /luxo|kitchener|waterloo|\bk-?w\b/i },
+    { key: 'luxo_transfer', label: 'Transfer to LuxoClean', pattern: /luxo|kitchener|waterloo|\bk-?w\b|\blc\b/i },
     { key: 'temporary', label: 'Temporary (travel, hold, renovation, Airbnb, postpartum)', pattern: /travel|vacation|out of (town|the country)|snowbird|on hold|\bhold\b|pause|renovat|air\s?bnb|post\s?partum/i },
     { key: 'admin_error', label: 'Admin error', pattern: /admin(istrative|istration)? error|duplicate|by mistake|in error/i },
   ],
@@ -52,7 +61,14 @@ export const KPI_RULES = {
     { max: 12, label: 'Elevated', tone: 'warning' },
     { max: Infinity, label: 'High', tone: 'critical' },
   ],
-  churnTarget: 6.8, // %; the tile also shows the last 12 months beside it
+  churnTarget: 6.8, // %, on Service churn; Total churn is the headline, with no target
+  // Service churn (reasons in churn-reason-rules.js). Adjust the starting base: never-served
+  // clients come out of the starting count as well as the events. The tile shows both rates.
+  serviceChurnAdjustBase: true,
+  serviceUnknownWarnPct: 20, // over this share of events with no clear reason: "Low confidence"
+  ruleHitDays: 90, // the Rule hits tab counts each rule's matches over this many days
+  // First-visit drop-off: a sign-up is judged this many days after it was made.
+  firstVisitDays: 30,
   // Admin over-cancellation: a staff cancellation whose reason contains one of these.
   overCancelWords: ['vacation', 'travel', 'away', 'reschedule', 'on hold', 'pause', 'no show', 'cleaner cancel', 'preferred cleaner', 'last minute'],
 
