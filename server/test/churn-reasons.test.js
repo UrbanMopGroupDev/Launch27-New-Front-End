@@ -1,7 +1,7 @@
 // Service churn, its reason codes and First-visit drop-off (docs/kpi.md, CHURN_DEFINITIONS.md).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { indexDataset, churnMonth, serviceChurn, firstVisitMonth, scorecard, drill, reasonCategory, monthsBetween, addMonths } from '../src/kpi/calc.js';
+import { indexDataset, churnMonth, serviceChurn, firstVisitMonth, scorecard, drill, reasonCategory, monthsBetween, addMonths, churnTarget, churnStatus } from '../src/kpi/calc.js';
 import { KPI_BRANDS, KPI_RULES } from '../src/kpi/config.js';
 import { classifyChurn, matchReason } from '../src/kpi/churn-reason-rules.js';
 import { buildSyntheticDataset } from '../src/kpi/synthetic.js';
@@ -100,15 +100,13 @@ describe('service churn on the scorecard', () => {
       assert.equal(res.events.filter((e) => e.counted).every((e) => e.churn_reason_code && e.matched_rule), true, m);
     }
   });
-  test('tiles: Total is the headline with no target; Service carries the target, the split and the trend', () => {
+  test('tiles: Total is the headline; Service carries the split and the trend', () => {
     const c = scorecard(data, { brand, month: '2026-10', now: NOW, today: TODAY });
     const t = (k) => c.tiles.find((x) => x.kpi === k);
     assert.equal(t('churn').label, 'Total churn');
     assert.equal(t('churn').subtitle, 'All recurring clients lost (headline)');
-    assert.equal(t('churn_service').target, 'under 6.8%');
     assert.ok(t('churn_service').table.rows.length === 3 && t('churn_service').details.some((d) => /^Excluded: \d+$/.test(d.label)));
     assert.equal(c.trends.churn_service.length, 12);
-    assert.equal(c.references.churn_service.line, 6.8);
     assert.ok(t('churn').details.some((d) => d.label === 'Moved to LuxoClean (not churn)' && d.value === '2'));
   });
   test('drill: chips for Service, Excluded and each code; rule hits; clients link to their profile', () => {
@@ -117,6 +115,52 @@ describe('service churn on the scorecard', () => {
     assert.ok(['All', 'Service', 'Excluded', 'Never served', 'Signup mismatch'].every((x) => chips.includes(x)));
     assert.ok(d.tabs[0].rows.every((r) => r.customer_href?.startsWith('/customers/')));
     assert.ok(d.tabs[0].columns.some((col) => col.key === 'matched_rule') && d.tabs[1].key === 'rule_hits');
+  });
+});
+
+describe('churn targets (judged on the last 12 months)', () => {
+  const data = indexDataset(buildSyntheticDataset({ today: TODAY, now: NOW, outage: null }));
+  const brand = KPI_BRANDS[0];
+  const last12 = (kpi, end) => {
+    const months = monthsBetween(addMonths(end, -11), end).map((m) => churnMonth(data, m, TODAY));
+    const pick = kpi === 'churn_service' ? (r) => [r.service.num, KPI_RULES.serviceChurnAdjustBase ? r.service.den_adjusted : r.den] : (r) => [r.num, r.den];
+    const [n, d] = months.map(pick).reduce(([a, b], [x, y]) => [a + x, b + y], [0, 0]);
+    return (n / d) * 100;
+  };
+  test('Prepaid 4.5% and Pay-as-you-go 10%, fixed', () => {
+    assert.deepEqual(churnTarget(data, 'churn_prepaid', TODAY), { value: 4.5, text: '4.5% or lower', basis: null });
+    assert.deepEqual(churnTarget(data, 'churn_payg', TODAY), { value: 10, text: '10% or lower', basis: null });
+  });
+  test('Total and Service churn: the last 12 months to Nov 2026, less 1 pp, fixed once the 90-day windows close', () => {
+    for (const kpi of ['churn', 'churn_service']) {
+      const t = churnTarget(data, kpi, TODAY);
+      const want = Math.round((last12(kpi, '2026-11') - 1) * 10) / 10;
+      assert.equal(t.value, want, kpi);
+      assert.match(t.basis, /^Last 12 months to Nov 2026 \(\d+\.\d%\) less 1 pp$/);
+      // Once the baseline's 90-day return windows have closed, the target no longer moves.
+      assert.equal(churnTarget(data, kpi, '2027-03-15').value, churnTarget(data, kpi, '2027-09-01').value, kpi);
+    }
+  });
+  test('a baseline month not closed yet uses the last closed month', () => {
+    const rules = { ...KPI_RULES, churnTargets: { churn: { below: 1, baselineMonth: '2027-06' } } };
+    assert.match(churnTarget(data, 'churn', TODAY, rules).basis, /to Nov 2026/);
+    assert.equal(churnTarget(data, 'churn_payg', TODAY, rules), null);
+  });
+  test('status: at or below the target On track, within 5% Warning, beyond Off track', () => {
+    assert.deepEqual([4.5, 4.7, 4.8, null].map((v) => churnStatus(v, 4.5)?.label ?? null), ['On track', 'Warning', 'Off track', null]);
+    assert.equal(churnStatus(3, null), null);
+  });
+  test('the cards: target, status from the last 12 months, how the target is set, a target line on each trend', () => {
+    const c = scorecard(data, { brand, month: '2026-11', now: NOW, today: TODAY });
+    for (const kpi of ['churn', 'churn_service', 'churn_prepaid', 'churn_payg']) {
+      const tile = c.tiles.find((x) => x.kpi === kpi);
+      const t = churnTarget(data, kpi, TODAY);
+      assert.equal(tile.target, t.text, kpi);
+      assert.equal(tile.status.label, `${churnStatus(parseFloat(tile.last12), t.value).label} (last 12 months)`, kpi);
+      assert.equal(c.references[kpi].line, t.value, kpi);
+      assert.equal(tile.details.some((d) => d.label === 'How the target is set'), t.basis != null, kpi);
+      for (const p of c.trends[kpi].filter((x) => x.value != null)) assert.equal(p.tone, churnStatus(p.value, t.value).tone, kpi);
+    }
   });
 });
 
