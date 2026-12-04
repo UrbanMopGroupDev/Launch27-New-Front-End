@@ -2,6 +2,7 @@
 // Writes (assigning a cleaner) go to Launch27 with the signed-in user's own login.
 import { SAMPLE_VERSION } from '../mock/launch27.js';
 import { torontoInstant } from '../reports/raise.js';
+import { UTILIZATION } from '../reports/utilization-config.js';
 import { clientId, clientLabel, harmonizePartners, noteHints, partnerOf } from '../commercial/partners.js';
 import {
   FREQ_LABEL, STATUS_LABEL, addDays, areaOf, customerPrefs, cycleWeek, cycleWeeks, daysBetween, fitsDay, frequencyKind,
@@ -227,15 +228,18 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
 
   const windowFor = (c, d) => workingWindow(c.availability, d, unavailable.get(c.id));
   const busyFor = (s) => (id, d) => (s.busy.get(`${id}|${d}`) || []).map((v) => ({ start: v.start, end: v.end, lat: v.lat, lng: v.lng, key: v.key }));
-  function bookedHours(s, id, from, to) {
+  // `days` (a Set of weekdays, 0 = Sunday) limits both to those weekdays; left out, every day counts.
+  const OPERATING_DAYS = new Set(UTILIZATION.operatingDays);
+  function bookedHours(s, id, from, to, days = null) {
     let min = 0;
     // Each cleaner on a booking is there for its full scheduled Duration (not their share, not time on site).
-    for (const v of s.visits) if (v.date >= from && v.date <= to && v.team_ids.includes(id)) min += v.duration;
+    for (const v of s.visits) if (v.date >= from && v.date <= to && v.team_ids.includes(id) && (!days || days.has(weekday(v.date)))) min += v.duration;
     return min / 60;
   }
-  function capacityHours(c, from, to) {
+  function capacityHours(c, from, to, days = null) {
     let min = 0;
     for (let d = from; d <= to; d = addDays(d, 1)) {
+      if (days && !days.has(weekday(d))) continue;
       const w = windowFor(c, d);
       if (w) min += capacityMinutes(w);
     }
@@ -673,7 +677,12 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         const booked = bookedHours(s, c.id, w.from < s.today ? s.today : w.from, w.to);
         const capacity = capacityHours(c, w.from < s.today ? s.today : w.from, w.to);
         const off = [...(unavailable.get(c.id) || [])].filter((d) => d >= w.from && d <= w.to).length;
-        return { booked: Math.round(booked * 10) / 10, capacity: Math.round(capacity * 10) / 10, days_off: off };
+        // The same on the days the business operates only (Monday to Saturday), for the reports'
+        // "Hours filled": a Sunday left open in Launch27 doesn't lower it.
+        const start = w.from < s.today ? s.today : w.from;
+        const bookedOps = bookedHours(s, c.id, start, w.to, OPERATING_DAYS);
+        const capacityOps = capacityHours(c, start, w.to, OPERATING_DAYS);
+        return { booked: Math.round(booked * 10) / 10, capacity: Math.round(capacity * 10) / 10, booked_ops: Math.round(bookedOps * 10) / 10, capacity_ops: Math.round(capacityOps * 10) / 10, days_off: off };
       }),
     }));
     const unassigned = weeks.map((w) => Math.round(s.future.filter((v) => inLoc(v) && !v.team_ids.length && v.date >= w.from && v.date <= w.to).reduce((h, v) => h + v.duration / 60, 0) * 10) / 10);
