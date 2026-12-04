@@ -61,7 +61,15 @@ export const KPI_RULES = {
     { max: 12, label: 'Elevated', tone: 'warning' },
     { max: Infinity, label: 'High', tone: 'critical' },
   ],
-  churnTarget: 6.8, // %, on Service churn; Total churn is the headline, with no target
+  // Churn targets, judged on the last 12 months (the card's status compares that figure with the
+  // target). `max`: a fixed target. `below` + `baselineMonth`: the last 12 months ending at that
+  // month, less `below` percentage points (fixed once worked out; move baselineMonth to reset it).
+  churnTargets: {
+    churn: { below: 1, baselineMonth: '2026-11' },
+    churn_service: { below: 1, baselineMonth: '2026-11' },
+    churn_prepaid: { max: 4.5 },
+    churn_payg: { max: 10 },
+  },
   // Service churn (reasons in churn-reason-rules.js). Adjust the starting base: never-served
   // clients come out of the starting count as well as the events. The tile shows both rates.
   serviceChurnAdjustBase: true,

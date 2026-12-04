@@ -435,7 +435,10 @@ describe('scorecard', () => {
       assert.equal(c.trends[t.kpi].length, 12);
     }
     // The same two reference lines, in the same words, on every tile.
-    assert.deepEqual(c.tiles.map((t) => t.target), ['63–68%', 'Headline · no target (6.8% is on Service churn)', 'under 6.8%', null, null, null, '98.5% or higher', null, null, null]);
+    const targets = c.tiles.map((t) => t.target);
+    assert.deepEqual([targets[0], ...targets.slice(3)], ['63–68%', '4.5% or lower', '10% or lower', null, '98.5% or higher', null, null, null]);
+    assert.match(targets[1], /^\d+\.\d% or lower$/);
+    assert.match(targets[2], /^\d+\.\d% or lower$/);
     for (const t of c.tiles.filter((y) => y.kpi !== 'billing')) assert.ok(t.last12, t.kpi);
     assert.ok(!c.tiles.some((t) => t.details.some((d) => /north star|baseline|^target$/i.test(d.label))));
     assert.deepEqual([tile(c, 'billing').state, tile(c, 'billing').note, tile(c, 'billing').value], ['disabled', 'Coming later', null]);
@@ -547,7 +550,7 @@ describe('custom date range and month in progress', () => {
     const r = reviewsMonth(data, '2026-10', KPI_RULES, w);
     assert.deepEqual([r.value, r.avg, r.alltime_count], [2, 4, 102]);
   });
-  test('scorecard in range mode: label, comparison with the days before, OCR by month only, no churn band', () => {
+  test('scorecard in range mode: label, comparison with the days before, OCR by month only, churn judged on 12 months', () => {
     const data = indexDataset(buildSyntheticDataset({ today: TODAY, now: NOW }));
     const c = scorecard(data, { brand, mode: 'range', range: { from: '2026-11-01', to: '2026-11-18' }, now: NOW, today: TODAY });
     const tile = (k) => c.tiles.find((t) => t.kpi === k);
@@ -556,8 +559,8 @@ describe('custom date range and month in progress', () => {
     assert.deepEqual([tile('ocr').state, tile('ocr').value], ['no_data', null]);
     assert.match(tile('ocr').note, /by month only/);
     assert.equal(tile('churn').state, 'ok');
-    assert.equal(tile('churn').status, null);
-    assert.ok(tile('churn').badges.some((x) => /do not apply to a partial period/.test(x.text)));
+    // Churn status is judged on the last 12 complete months, so a date range still has one.
+    assert.match(tile('churn').status.label, /\(last 12 months\)$/);
     assert.equal(tile('fulfilment').delta.versus, 'the 18 days before');
     assert.equal(fulfilmentRange(data, '2026-11-01', '2026-11-18', TODAY).num, Number(tile('fulfilment').details[0].value.split(' ÷ ')[0].replace(/,/g, '')));
     const d = drill(data, { kpi: 'churn', mode: 'range', range: { from: '2026-11-01', to: '2026-11-18' }, today: TODAY });
@@ -570,7 +573,7 @@ describe('custom date range and month in progress', () => {
     assert.equal(c.period, 'Nov 2026 to date');
     const churn = c.tiles.find((t) => t.kpi === 'churn');
     assert.ok(churn.badges.some((x) => /Month in progress/.test(x.text)));
-    assert.equal(churn.status, null);
+    assert.deepEqual(churn.status, scorecard(data, { brand, month: '2026-10', now: NOW, today: TODAY }).tiles.find((t) => t.kpi === 'churn').status);
     assert.equal(churn.last12, scorecard(data, { brand, month: '2026-10', now: NOW, today: TODAY }).tiles.find((t) => t.kpi === 'churn').last12);
   });
 });
