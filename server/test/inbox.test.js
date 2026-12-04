@@ -279,11 +279,17 @@ describe('/api end to end', () => {
   let base;
   let cookie;
   const config = { l27BaseUrl: 'https://l27.invalid', sessionSecret: 's', allowWrites: false, production: false, adminEmails: 'boss@urbanmop.ca' };
+  const mia = { id: 79, first_name: 'Mia', last_name: 'Martin', email: 'mia@example.com', phone: '613-555-0790' };
   // Fake Launch27: one login, one cleaner, one customer.
   const fetchImpl = async (url, _init = {}) => {
     if (url.endsWith('/latest/login')) return Response.json({ bearer: 'tok' });
     if (url.includes('/v1/staff/teams')) return Response.json(url.includes('offset=0') ? [{ id: 4760, title: 'Casey', first_name: 'Casey', last_name: 'C', phone: '613-555-0111' }] : []);
     if (url.includes('/v1/staff/customers/77/phones')) return Response.json([]);
+    // Mia: a second number on Launch27's phone list, with its label. Her name can change (mia).
+    if (url.includes('/v1/staff/customers/79/phones')) return Response.json([{ id: 1, phone: '613-555-0791', label: 'Mobile', preferred: false }]);
+    if (url.includes('/v1/staff/customers/79')) return Response.json(mia);
+    // Launch27 failing while a contact is linked to customer 80.
+    if (url.includes('/v1/staff/customers/80')) return new Response('unavailable', { status: 503 });
     if (url.includes('/v1/staff/customers/77')) return Response.json({ id: 77, first_name: 'Jane', last_name: 'Doe', email: 'jane@example.com', phone: '613-555-0122' });
     // A customer whose Launch27 phone isn't the number they call from: found by email only.
     if (url.includes('/v1/staff/customers') && url.includes('ada.example%40example.com')) return Response.json([{ id: 78, first_name: 'Ada', last_name: 'Example', email: 'ada.example@example.com', phone: '' }]);
@@ -594,6 +600,47 @@ describe('/api end to end', () => {
     assert.equal((await api('/api/contacts/from-l27', { customer_id: 77 })).body.id, jane.id);
   });
 
+  test('contacts: linking to a Launch27 customer takes their name, emails, phones and labels at once', async () => {
+    // Saved from a text, named after an email header; then linked with the Link button.
+    const c = (await api('/api/contacts', { name: 'msmartin', roles: [], phone: '613-555-0791' })).body;
+    const linked = await api(`/api/contacts/${c.id}`, { l27_customer_id: 79, roles: ['customer'] }, 'PATCH');
+    assert.equal(linked.status, 200);
+    assert.equal(linked.body.name, 'Mia Martin');
+    const full = (await api(`/api/contacts/${c.id}`)).body;
+    const ids = Object.fromEntries(full.identities.map((i) => [i.value, i.label]));
+    assert.deepEqual(Object.keys(ids).sort(), ['+16135550790', '+16135550791', 'mia@example.com']);
+    assert.equal(ids['+16135550791'], 'Mobile'); // Launch27's label for the number she texted from
+    const audit = (await api(`/api/audit?object_type=contact&object_id=${c.id}`)).body;
+    const synced = audit.find((a) => a.action === 'contact.l27_synced');
+    assert.deepEqual(synced.detail.name, { from: 'msmartin', to: 'Mia Martin' });
+
+    // Her name is Launch27's: it can't be changed here; notes still can (sent with the same name too).
+    const rename = await api(`/api/contacts/${c.id}`, { name: 'Someone Else' }, 'PATCH');
+    assert.equal(rename.status, 400);
+    assert.match(rename.body.error, /comes from Launch27/);
+    assert.equal((await api(`/api/contacts/${c.id}`, { notes: 'Gate code 1234' }, 'PATCH')).status, 200);
+    assert.equal((await api(`/api/contacts/${c.id}`, { name: 'Mia Martin', notes: 'Gate code 4321' }, 'PATCH')).status, 200);
+
+    // Renamed in Launch27: opening her customer page brings the new name over.
+    mia.last_name = 'Martin-Roy';
+    try {
+      const reopened = (await api('/api/contacts/from-l27', { customer_id: 79 })).body;
+      assert.equal(Number(reopened.id), Number(c.id));
+      assert.equal(reopened.name, 'Mia Martin-Roy');
+      assert.equal((await api(`/api/contacts/${c.id}`)).body.name, 'Mia Martin-Roy');
+    } finally {
+      mia.last_name = 'Martin';
+    }
+  });
+
+  test('contacts: a link is saved even when Launch27 is down; its details come over later', async () => {
+    const c = (await api('/api/contacts', { name: 'Kept Name', roles: [], email: 'offline.link@example.com' })).body;
+    const linked = await api(`/api/contacts/${c.id}`, { l27_customer_id: 80, roles: ['customer'] }, 'PATCH');
+    assert.equal(linked.status, 200);
+    assert.equal(Number(linked.body.l27_customer_id), 80);
+    assert.equal(linked.body.name, 'Kept Name');
+  });
+
   test('contacts: deleting one keeps their conversations and a STOP on their number', async () => {
     const sim = (await api('/api/simulate/inbound', { channel: 'sms', from: '613-555-0721', to: UM.smsOttawa, body: 'Hi there' })).body;
     await api('/api/simulate/inbound', { channel: 'sms', from: '613-555-0721', to: UM.smsOttawa, body: 'STOP' });
@@ -716,7 +763,7 @@ describe('contacts: one contact per person', () => {
     assert.equal(await contactOf(r.conversationId), Number(lead.id));
     const c = (await db.query('SELECT * FROM contacts WHERE id = $1', [lead.id])).rows[0];
     assert.equal(Number(c.l27_customer_id), 9200);
-    assert.equal(c.name, 'Lee Lead');
+    assert.equal(c.name, 'Lee Customer'); // Launch27's name replaces the lead's
     assert.deepEqual(c.roles, ['customer']);
   });
 
@@ -735,5 +782,35 @@ describe('contacts: one contact per person', () => {
     const v = await db.tx((q) => svc.createContact(q, { name: 'Not Rae', identities: [{ kind: 'email', value: 'rae@home.example.com' }] }));
     await db.tx((q) => svc.refreshFromL27(q, x, info, {}));
     assert.equal(Number((await db.query('SELECT contact_id FROM contact_identities WHERE value = $1', ['rae@home.example.com'])).rows[0].contact_id), Number(v.id));
+  });
+
+  test("a customer's contact takes Launch27's name and labels; with no name in Launch27 it keeps its own; a cleaner keeps its name", async () => {
+    const row = async (id) => (await db.query('SELECT * FROM contacts WHERE id = $1', [id])).rows[0];
+    const cust = await db.tx((q) => svc.createContact(q, { name: 'typed by an agent', roles: ['customer'], l27_customer_id: 9400, identities: [{ kind: 'phone', value: '613-555-0940', label: 'home?' }] }));
+    const after = await db.tx((q) => svc.refreshFromL27(q, cust, { name: 'Noor Haddad', l27_customer_id: 9400, identities: [{ kind: 'phone', value: '(613) 555-0940', label: 'Mobile' }] }, {}));
+    assert.equal(after.name, 'Noor Haddad');
+    assert.equal((await db.query("SELECT label FROM contact_identities WHERE value = '+16135550940'")).rows[0].label, 'Mobile');
+    // Launch27 has no name for them: the contact keeps the one it has.
+    const named = await row(cust.id);
+    await db.tx((q) => svc.refreshFromL27(q, named, { name: null, l27_customer_id: 9400, identities: [] }, {}));
+    assert.equal((await row(cust.id)).name, 'Noor Haddad');
+    // Another customer's details never rename this contact.
+    await db.tx((q) => svc.refreshFromL27(q, named, { name: 'Someone Else', l27_customer_id: 9401, identities: [] }, {}));
+    assert.equal((await row(cust.id)).name, 'Noor Haddad');
+    // Cleaners keep the name on their contact.
+    const cleaner = await db.tx((q) => svc.createContact(q, { name: 'Sam (nights)', roles: ['cleaner'], l27_team_id: 9500, identities: [] }));
+    await db.tx((q) => svc.refreshFromL27(q, cleaner, { name: 'Samuel Ortiz', roles: ['cleaner'], l27_team_id: 9500, identities: [] }, {}));
+    assert.equal((await row(cleaner.id)).name, 'Sam (nights)');
+  });
+
+  test("a customer writing from a new address: it joins their contact, which takes Launch27's name", async () => {
+    const c = await db.tx((q) => svc.createContact(q, { name: 'old name', roles: ['customer'], l27_customer_id: 9600, identities: [{ kind: 'phone', value: '613-555-0960' }] }));
+    const lookup = { name: 'Priya Shah', roles: ['customer'], l27_customer_id: 9600, identities: [{ kind: 'email', value: 'priya@example.com' }, { kind: 'phone', value: '613-555-0960' }] };
+    const r = await ingest({ channel: 'email', from: 'priya.work@example.com', to: UM.info, subject: 'Invoice', body: 'Can you resend it?', at: t0 }, { lookup });
+    assert.equal(await contactOf(r.conversationId), Number(c.id));
+    const after = (await db.query('SELECT name FROM contacts WHERE id = $1', [c.id])).rows[0];
+    assert.equal(after.name, 'Priya Shah');
+    const values = (await db.query('SELECT value FROM contact_identities WHERE contact_id = $1 ORDER BY value', [c.id])).rows.map((x) => x.value);
+    assert.deepEqual(values, ['+16135550960', 'priya.work@example.com', 'priya@example.com']);
   });
 });

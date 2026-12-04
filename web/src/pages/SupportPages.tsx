@@ -165,19 +165,21 @@ export function ContactPage() {
 }
 
 // Name and notes. Saved with the Save button; the call card treats unsaved changes as work in
-// progress (data-unsaved), so answering a call doesn't navigate away from them.
+// progress (data-unsaved), so answering a call doesn't navigate away from them. A Launch27
+// customer's name comes from Launch27 (the server keeps it in step), so it is shown, not edited.
 function DetailsEditor({ contact }: { contact: Contact }) {
   const queryClient = useQueryClient();
+  const fromL27 = !!contact.l27_customer_id;
   const [name, setName] = useState(contact.name || '');
   const [notes, setNotes] = useState(contact.notes || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dirty = name.trim() !== (contact.name || '').trim() || notes.trim() !== (contact.notes || '').trim();
+  const dirty = (!fromL27 && name.trim() !== (contact.name || '').trim()) || notes.trim() !== (contact.notes || '').trim();
   const save = async () => {
     setBusy(true);
     setError(null);
     try {
-      await inbox.updateContact(contact.id, { name: name.trim() || null, notes: notes.trim() || null });
+      await inbox.updateContact(contact.id, fromL27 ? { notes: notes.trim() || null } : { name: name.trim() || null, notes: notes.trim() || null });
       await queryClient.invalidateQueries({ queryKey: ['inbox'] });
     } catch (err) {
       setError((err as Error).message);
@@ -192,10 +194,20 @@ function DetailsEditor({ contact }: { contact: Contact }) {
   };
   return (
     <div className="contact-details" data-unsaved={dirty ? 'true' : undefined}>
-      <label>
-        Name
-        <input className="full" value={name} onChange={(e) => setName(e.target.value)} placeholder="First and last name" />
-      </label>
+      {fromL27 ? (
+        <div className="contact-readonly">
+          Name
+          <span className="contact-readonly-value">{contact.name || '—'}</span>
+          <span>
+            From Launch27. To change it, use Edit customer on <Link to={`/customers/${contact.l27_customer_id}`}>their customer page</Link>.
+          </span>
+        </div>
+      ) : (
+        <label>
+          Name
+          <input className="full" value={name} onChange={(e) => setName(e.target.value)} placeholder="First and last name" />
+        </label>
+      )}
       <label>
         Notes
         <textarea className="full" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Address or postal code, what they need, anything the team should know" />

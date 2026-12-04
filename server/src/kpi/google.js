@@ -9,7 +9,7 @@
 // Google approved for the Business Profile API: any other project gets a quota of 0.
 //
 // Kept per review: its id, date, stars, the reviewer's public name, the comment and our reply,
-// for the KPI drill-down (the page is limited to KPI_EMAILS in production).
+// for the KPI drill-down (shown to everyone signed in; the reviews are public on Google).
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { localDate } from '../schedule/rules.js';
 import { KPI_SOURCES } from './config.js';

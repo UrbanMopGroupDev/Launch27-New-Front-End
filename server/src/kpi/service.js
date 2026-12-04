@@ -10,11 +10,10 @@ export const KPI_OUTAGES = { launch27_stale: 'Launch27 stale (61 h)', kustomer_m
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-// Who sees the scorecard. Dev and QA (synthetic data): everyone. Production: only the
-// logins in KPI_EMAILS, because it carries financial figures.
-export function canSeeKpi(config, email) {
-  if (!config.production) return true;
-  return (config.kpiEmails || []).includes(String(email || '').toLowerCase());
+// Who sees the scorecard: everyone who can sign in, in every environment (the owner opened it
+// to the whole team on 2026-12-01). KPI_EMAILS is no longer read.
+export function canSeeKpi() {
+  return true;
 }
 
 export function createKpi({ db, config, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), fetchImpl = fetch, syncBearer = null, gmail = null, connectors = null, onGoogleReviews = null }) {

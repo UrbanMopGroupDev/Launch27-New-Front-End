@@ -32,6 +32,9 @@ export function CustomerEditor({ customer, onDone }: { customer: Customer; onDon
       const body = Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim() || null]));
       await l27Write('PUT', `/v1/staff/customers/${customer.id}`, body);
       await queryClient.invalidateQueries({ queryKey: ['customer', String(customer.id)] });
+      // Their contact takes the new name, email and phone from Launch27: the customer page reopens
+      // it through /contacts/from-l27, and inbox lists reload with it.
+      await queryClient.invalidateQueries({ queryKey: ['inbox'] });
       onDone();
     } catch (err) {
       setError((err as Error).message);
