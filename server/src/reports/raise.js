@@ -200,7 +200,7 @@ export function gradeFactors(m, T = RAISE_THRESHOLDS) {
   add('short_notice', 'Short-notice drops + missing check-ins', snGrade, `${r.known ? r.short_notice : '—'} + ${r.missing_checks}${r.pattern ? ` · pattern: ${r.pattern}` : ''}`, `At most ${T.shortNotice.ready} short-notice drop or missing check-in${r.pattern ? ', and no pattern of drops' : ''}`, 'reliability');
 
   add('finished_early', 'Finished early', m.residential ? grade3(m.early_share, T.finishedEarly.ready, T.finishedEarly.watch, false) : 'neutral', m.residential ? `${fmtPct(m.early_share)} of ${m.residential} residential` : 'no residential visits', `Finishes early on < ${fmtPct(T.finishedEarly.ready)} of visits`, 'time-tracking');
-  add('complaints', 'Complaints / re-cleans', m.complaints == null ? 'neutral' : grade3(m.complaints, T.complaints.ready, T.complaints.watch, false), m.complaints == null ? '—' : String(m.complaints), 'No complaints for 13 weeks', 'inbox');
+  add('complaints', 'Complaints', m.complaints == null ? 'neutral' : grade3(m.complaints, T.complaints.ready, T.complaints.watch, false), m.complaints == null ? '—' : String(m.complaints), 'No complaints for 13 weeks', 'inbox');
   add('keeps', 'Keeps clients', m.clients_started ? grade3(m.keeps, T.keeps.ready, T.keeps.watch) : 'neutral', m.clients_started ? `${fmtPct(m.keeps)} of ${m.clients_started}` : 'no regular clients', `Keeps ≥ ${fmtPct(T.keeps.ready)} of regular clients`);
   add('hours', 'Hours', grade3(m.hours_per_week, T.hoursPerWeek.ready, T.hoursPerWeek.watch), m.hours_per_week == null ? '—' : `${Math.round(m.hours_per_week)}/wk`, `${T.hoursPerWeek.ready}+ hours a week`);
   const nTags = m.restrictive.length;
