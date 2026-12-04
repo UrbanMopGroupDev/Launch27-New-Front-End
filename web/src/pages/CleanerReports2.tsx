@@ -16,8 +16,8 @@ type SortKey = 'name' | 'visits' | 'hours_per_week' | 'hours_filled' | 'on_time'
 const COLS: [SortKey, string, string][] = [
   ['name', 'Cleaner', ''],
   ['visits', 'Visits', 'Bookings they were on.'],
-  ['hours_per_week', 'Hours / wk', 'Average hours a week on site.'],
-  ['hours_filled', 'Hours filled', 'Next 4 weeks, Monday to Saturday: booked hours ÷ the hours they are open in Launch27. Sundays are left out.'],
+  ['hours_per_week', 'Worked / wk', 'Looks back: average hours a week on site (check-in to check-out) over the dates picked above.'],
+  ['hours_filled', 'Booked ahead', 'Looks ahead: booked hours a week ÷ the hours they are open in Launch27, next 4 weeks, Monday to Saturday. Sundays are left out. Later weeks fill up as one-time cleans come in.'],
   ['on_time', 'On time', 'Checked in by the end of the arrival window (a 9–10am window: by 10am).'],
   ['happy', 'Happy', 'Share of rated visits rated Happy. Click for the ratings.'],
   ['unhappy', 'Unhappy', 'Unhappy ratings. Click to read them.'],
@@ -89,7 +89,12 @@ function Cell({ k, c, admin, onDrill }: { k: SortKey; c: CleanerRow; admin: bool
       );
     case 'visits': return <td className="num">{c.visits}</td>;
     case 'hours_per_week': return <td className="num">{c.hours_per_week ?? '—'}</td>;
-    case 'hours_filled': return <td className={`num${c.hours_filled != null && c.hours_filled < 0.5 ? ' warn' : ''}`}>{pct(c.hours_filled)}</td>;
+    case 'hours_filled':
+      return (
+        <td className={`num${c.hours_filled != null && c.hours_filled < 0.5 ? ' warn' : ''}`}>
+          {c.booked_next4 != null && c.capacity_next4 ? <>{Math.round(c.booked_next4)} of {Math.round(c.capacity_next4)} h<div className="muted small">{pct(c.hours_filled)}</div></> : pct(c.hours_filled)}
+        </td>
+      );
     case 'on_time': return <td className={`num${c.on_time != null && c.on_time < 0.9 ? ' warn' : ''}`}>{pct(c.on_time)}</td>;
     case 'happy':
       return (
@@ -133,6 +138,7 @@ function Cell({ k, c, admin, onDrill }: { k: SortKey; c: CleanerRow; admin: bool
 
 const DRILL_TITLE: Record<DrillKind, string> = { churn: 'Clients who stopped', ratings: 'Ratings', happy: 'Happy ratings', unhappy: 'Unhappy ratings', recleans: 'Re-cleans their clean caused', recleans_done: 'Re-cleans they did', late_cancels: 'Late cancels', no_shows: 'No-shows', reviews: 'Google reviews' };
 const RATING = ['Unhappy', 'OK', 'Happy'];
+const PERIOD_NOTE: Record<Period, string> = { '4w': 'last 4 weeks', '13w': 'last 13 weeks', '12m': 'last 12 months' };
 
 const RECLEAN_NOTE = {
   recleans: 'Launch27 Reclean visits after their clean, with no other clean in between. Each counts against whoever did that clean (every cleaner on the team), not whoever went back.',
@@ -347,6 +353,8 @@ export function CleanerReports2Page() {
                         <button className="rep-sort" onClick={() => { setDir(sort === k ? -dir : k === 'name' ? 1 : -1); setSort(k); }}>{l}{sort === k ? (dir < 0 ? ' ↓' : ' ↑') : ''}</button>
                         {def && <span className="rep-tip" tabIndex={0} role="note" aria-label={def} data-tip={def}>ⓘ</span>}
                         {k === 'churned' && <span className="rep-th-note">· at risk</span>}
+                        {k === 'hours_per_week' && <span className="rep-th-note">{PERIOD_NOTE[period]}</span>}
+                        {k === 'hours_filled' && <span className="rep-th-note">next 4 weeks</span>}
                         {k === 'reliability' && <button className="rep-expand" aria-expanded={relOpen} onClick={() => setRelOpen(!relOpen)}>{relOpen ? '− hide detail' : '+ detail'}</button>}
                       </th>
                     ))}
@@ -635,8 +643,8 @@ export function CleanerReport2Page() {
         <div className="rep-note"><b className="warn">Worth a conversation:</b> {r.flags.map((f) => f.detail).join(' · ')}.</div>
       )}
       <div className="seg-stats">
-        <div className="card seg-stat"><span className="muted small">Visits</span><span className="seg-stat-value">{s.visits}</span><Spark values={(() => { const m = Math.max(...r.series.map((w) => w.visits), 1); return r.series.map((w) => w.visits / m); })()} /><span className="small">{s.hours_per_week ?? '—'} hours a week</span></div>
-        <div className="card seg-stat"><span className="muted small">Hours filled</span><span className="seg-stat-value">{pct(s.hours_filled)}</span><span className="small">{s.booked_next4 != null ? `${s.booked_next4}h of ${s.capacity_next4}h a week, next 4 weeks, Mon–Sat` : 'not in the planner'}</span></div>
+        <div className="card seg-stat"><span className="muted small">Visits</span><span className="seg-stat-value">{s.visits}</span><Spark values={(() => { const m = Math.max(...r.series.map((w) => w.visits), 1); return r.series.map((w) => w.visits / m); })()} /><span className="small">worked {s.hours_per_week ?? '—'} h a week, {PERIOD_NOTE[period]}</span></div>
+        <div className="card seg-stat"><span className="muted small">Booked ahead</span><span className="seg-stat-value">{pct(s.hours_filled)}</span><span className="small">{s.booked_next4 != null ? `${s.booked_next4}h of ${s.capacity_next4}h a week, next 4 weeks, Mon–Sat` : 'not in the planner'}</span></div>
         <div className="card seg-stat"><span className="muted small">On time</span><span className={s.on_time != null && s.on_time < 0.9 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{pct(s.on_time)}</span><Spark values={r.series.map((w) => w.on_time)} warn={s.on_time != null && s.on_time < 0.9} /><span className="small">within the arrival window{s.late_avg ? ` · late ones by ${s.late_avg} min after it` : ''}</span></div>
         <div className="card seg-stat"><span className="muted small">Happy ratings</span><span className="seg-stat-value">{pct(s.happy)}</span><Spark values={r.series.map((w) => w.happy)} /><span className="small">{s.rated} rated · {s.unhappy} unhappy{starText ? <><br />Launch27 stars: {starText}</> : null}</span></div>
         <div className="card seg-stat"><span className="muted small">Finished early</span><span className={s.finished_early != null && s.finished_early > 0.2 ? 'seg-stat-value rep-warn' : 'seg-stat-value'}>{s.residential ? pct(s.finished_early) : '—'}</span><span className="small">{s.residential ? `${s.early_n} of ${s.residential} residential cleans, 30+ min under` : 'no residential solo cleans'}</span></div>

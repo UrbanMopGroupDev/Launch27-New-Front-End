@@ -705,6 +705,7 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
         status: i?.status || 'unknown', status_label: i?.status_label || 'Not in the active list', assignable: !!i?.assignable, area: i?.area || null, color: i?.color || '#94A3B8', is_new: !!i?.is_new, hours_type: i?.hours_type || null,
         hours_per_week: round1((row.onsite_hours || row.booked_hours) / (days / 7)),
         hours_filled: u && u.capacity ? pct(u.booked, u.capacity) : null,
+        booked_next4: u ? round1(u.booked) : null, capacity_next4: u ? round1(u.capacity) : null,
         stars: i?.stars ?? null, ratings_count: i?.ratings_count ?? null,
         reliability: { issues: rel.issues, no_shows: rel.no_shows, last_minute: rel.last_minute, short_notice: rel.short_notice, missing_checks: rel.missing_checks, partial: rel.partial, covers_from: rel.covers_from, uncoded: rel.uncoded },
         flags: [...flagsFor(st, u, team, V2), ...churnFlag(extra)],
