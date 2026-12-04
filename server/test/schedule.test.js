@@ -210,6 +210,24 @@ function world() {
   return { teams, avail, dated, bookings, posts, profiles, fetchImpl, opts };
 }
 
+describe('schedule: hours filled leaves Sundays out', () => {
+  test('a Sunday open in Launch27 counts in capacity but not in the Monday-to-Saturday figures', async () => {
+    const w = world();
+    const id = String(w.teams[0].id);
+    w.avail[id].push({ weekday: 0, date: null, dayoff: false, start_time: '08:00', end_time: '17:00' });
+    const db = await openDb();
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' });
+    const s = createSchedule({ db, config, fetchImpl: w.fetchImpl, log: quiet, now: () => NOW, writes: createWriteLog({ db }) });
+    await s.sync();
+    const ov = await s.overview();
+    const row = ov.rows.find((r) => String(r.id) === id);
+    const wk = row.weeks[1]; // a full week ahead
+    assert.equal(wk.capacity, 54, 'Monday to Friday 9 h + Sunday 9 h');
+    assert.equal(wk.capacity_ops, 45, 'Sunday left out');
+    assert.ok(wk.booked_ops <= wk.booked);
+  });
+});
+
 describe('schedule: sync, plan, assign, changes', () => {
   test('end to end on a small schedule', async () => {
     const w = world();
