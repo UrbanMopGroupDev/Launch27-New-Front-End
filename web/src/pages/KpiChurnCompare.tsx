@@ -154,6 +154,9 @@ function MonthDetail({ d }: { d: ChurnCompare }) {
         <b>Bridge (new rules):</b> {b.start} at the start + {b.new} new + {b.reactivated} reactivated − {b.lost} lost − {b.transferred} transferred = {b.end} at the end.
         {' '}Base {x.den} ({x.no_booking_in_month} with no booking this month, not lost yet). Reversed (back within 90 days): {x.reversed}.
       </p>
+      {x.bridge_check && (x.bridge_check.ok
+        ? <p className="small">✓ The end ({x.bridge_check.end}) equals {longMonth(x.bridge_check.next)}'s start.</p>
+        : <p className="small sc-status-critical">🔴 The bridge does not balance: {longMonth(x.month)} ends with {x.bridge_check.end} clients but {longMonth(x.bridge_check.next)} starts with {x.bridge_check.next_start}.</p>)}
       <p className="small"><b>How lost:</b> {Object.entries(x.by_kind).map(([k, n]) => `${d.kinds[k] || k} ${n}`).join(' · ')}</p>
       {reasons.length > 0 && <p className="small"><b>Service churn reasons:</b> {reasons.map((r) => `${r.label} ${r.n}`).join(' · ')}</p>}
       <div className="sc-compare-lists">
