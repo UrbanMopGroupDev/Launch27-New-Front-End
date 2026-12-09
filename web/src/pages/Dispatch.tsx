@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27, l27All, l27Write } from '../api';
 import { useBrand } from '../brands/useBrand';
 import { CustomerTags } from '../components/CustomerTags';
+import { PinnedNotes } from '../components/PinnedNotes';
 import { useActiveTeams, useCanWrite, useLocations } from '../hooks';
 import { fmtMoney, todayISO } from '../format';
 import {
@@ -705,6 +706,7 @@ function BookingDrawer({
           <Link to={`/bookings/${b.forecasted_from_booking!.id}`}>series' current booking</Link>.
         </p>
       )}
+      {b.user?.id && <PinnedNotes customerId={b.user.id} compact who={b.user.name?.split(' ')[0]} />}
       <CustomerTags customerId={b.user?.id} fallback={b.user?.tags_info} />
 
       <h3>Cleaners on this job</h3>

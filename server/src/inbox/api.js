@@ -5,6 +5,7 @@ import { canSeeUtilization } from '../config.js';
 import { canSeeKpi } from '../kpi/service.js';
 import { registerComplaintRoutes } from '../complaints/api.js';
 import { registerKustomerRoutes } from '../kustomer-migration/api.js';
+import { registerContactNoteRoutes } from './contact-notes.js';
 import { registerTrackerRoutes } from '../tracker/api.js';
 import express from 'express';
 import { json as toJson } from '../db/index.js';
@@ -1627,6 +1628,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   if (complaints) registerComplaintRoutes(r, { complaints, needRole, wrap });
   if (kustomerMigration) registerKustomerRoutes(r, { migration: kustomerMigration, needRole, wrap });
+  // Pinned notes on customers and cleaners (everyone signed in).
+  registerContactNoteRoutes(r, { db, wrap });
   if (tracker || adjustments) registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap, l27 });
 
   // ---------- KPI scorecard (read-only; docs/kpi.md) ----------
