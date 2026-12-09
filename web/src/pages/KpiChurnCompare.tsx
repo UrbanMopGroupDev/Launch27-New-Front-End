@@ -46,7 +46,7 @@ export function KpiChurnComparePage() {
   const rows = useMemo(() => (d ? [...d.rows].reverse() : []), [d]);
   const found = useMemo(() => {
     if (!d) return [];
-    // Spaces don't count: Launch27 names can carry double spaces ("Kathleen  Eagen").
+    // Spaces don't count: Launch27 names can carry double spaces ("Ada  Example").
     const norm = (x: string) => x.toLowerCase().replace(/\s+/g, ' ').trim();
     const names = search.split(/[\n,;]+/).map(norm).filter((x) => x.length >= 2);
     if (!names.length) return [];

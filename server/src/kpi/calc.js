@@ -58,7 +58,8 @@ export function isInstitutional(name, rules = KPI_RULES) {
  * Used by churn (new rules), fulfilment, complaints and reviews visit counts (Phase 4, finding d).
  */
 export function inResidentialScope(b, rules = KPI_RULES) {
-  if (isTest(b.customer, b.cancellation?.reason, rules) || isInstitutional(b.customer, rules)) return false;
+  // A reason picked on the portal is ours, not a test marker: read Launch27's own text for that.
+  if (isTest(b.customer, b.cancellation?.picked ? b.cancellation.original_reason : b.cancellation?.reason, rules) || isInstitutional(b.customer, rules)) return false;
   if (b.service && rules.nonResidentialService.test(b.service)) return false;
   return true;
 }
@@ -281,7 +282,7 @@ function churnCalc(ix, month, today, rules, win) {
     const row = { scope: SCOPE_LABEL[scope] || '', segment: isRecurring(b.frequency, rules) ? SEGMENT_LABEL[churnSegment(b.frequency)] : '', booking_id: b.id, customer_id: b.customer_id, customer: b.customer, customer_href: customerHref(b), cancelled_on: dayOf(c.at), service_date: b.date, frequency: b.frequency, reason: c.reason || '', cancelled_by: c.by === 'staff' ? `Staff${c.by_name ? ` (${c.by_name})` : ''}` : 'Client', last_cleaner: lastCleaner(ix, b), over_cancel: isOverCancel(c, rules) };
     const cat = reasonCategory(c.reason, rules);
     let outcome = null;
-    if (isTest(b.customer, c.reason, rules)) outcome = 'Excluded: test entry';
+    if (isTest(b.customer, c.picked ? c.original_reason : c.reason, rules)) outcome = 'Excluded: test entry';
     else if (isInstitutional(b.customer, rules)) outcome = 'Excluded: institutional client';
     else if (!isRecurring(b.frequency, rules)) outcome = 'Excluded: one-time booking';
     else if (cat?.key === 'temporary') {
@@ -814,7 +815,7 @@ function churnTileV2(tile, cur, kpi, { ix, today, rules, isRange, span, months }
   }
 }
 
-export function scorecard(ix, { brand, month, mode = 'month', range = null, now, today, rules = KPI_RULES, calculatedAt = null, trendAll = false }) {
+export function scorecard(ix, { brand, month, mode = 'month', range = null, now, today, rules = KPI_RULES, calculatedAt = null, trendAll = false, pauses = [] }) {
   // mode 'range': exact dates (range.from..range.to), compared with the same number of days before.
   const isRange = mode === 'range' && !!range;
   if (isRange) month = monthOf(range.to);
@@ -828,7 +829,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
   const formulas = { ...FORMULAS(rules), ...(isV2(rules) ? FORMULAS_V2(rules) : {}), churn_prepaid: SEGMENT_FORMULA(rules, 'Prepaid', "Prepaid = the Launch27 frequency name contains 'prepaid'. A plan that runs out with no renewal counts, dated the last prepaid visit."), churn_payg: SEGMENT_FORMULA(rules, 'Pay-as-you-go', "Pay-as-you-go = every recurring frequency that is not prepaid.") };
   if (isV2(rules)) Object.assign(formulas, { churn_prepaid: FORMULAS_V2(rules).churn_prepaid, churn_payg: FORMULAS_V2(rules).churn_payg });
   // The call list: clients still on the books who look like leaving (never part of a rate).
-  const atRisk = brand.kpis.includes('churn') ? atRiskClients(ix, today, rules) : [];
+  const atRisk = brand.kpis.includes('churn') ? atRiskClients(ix, today, rules, pauses) : [];
   const targets = Object.fromEntries(brand.kpis.filter(isChurn).map((k) => [k, churnTarget(ix, k, today, rules)]));
   const tiles = brand.kpis.map((kpi) => {
     const tile = { kpi, label: KPI_LABELS[kpi], subtitle: KPI_SUBTITLES[kpi] || null, period, formula: formulas[kpi], unit: UNIT[kpi] || null, value: null, delta: null, status: null, badges: [], details: [], sources: [], refreshed_at: null, calculated_at: calculatedAt, target: null, last12: null };
@@ -1028,21 +1029,21 @@ function ruleHits(ix, today, rules) {
   const events = churnMonth(ix, monthOf(from), today, rules, { from, to: today }).events.filter((e) => e.counted);
   const rows = ALL_RULES.map((r) => {
     const hit = events.filter((e) => e.matched_rule === r.key);
-    return { rule: r.key, code: REASON_LABELS[r.code], class_label: r.code in EXCLUSION_CODES ? 'Excluded' : 'Service', how: r.data ? (r.key === 'never_served' ? 'No completed visit (data)' : 'Nothing matched') : 'Keyword', hits: hit.length, share: events.length ? (hit.length / events.length) * 100 : null, example: hit[0]?.reason || '', counted: true, outcome: '' };
+    return { rule: r.key, code: r.picked ? 'Each its own' : REASON_LABELS[r.code], class_label: r.picked ? 'Either' : r.code in EXCLUSION_CODES ? 'Excluded' : 'Service', how: r.picked ? 'Picked from the list' : r.data ? (r.key === 'never_served' ? 'No completed visit (data)' : 'Nothing matched') : 'Keyword', hits: hit.length, share: events.length ? (hit.length / events.length) * 100 : null, example: hit[0]?.reason || '', counted: true, outcome: '' };
   });
   return { key: 'rule_hits', label: `Rule hits (last ${rules.ruleHitDays} days)`, columns: [col('rule', 'Rule'), col('code', 'Reason code'), col('class_label', 'Class'), col('how', 'How'), col('hits', 'Events', 'num'), col('share', 'Share', 'pct'), { key: 'example', label: 'Example reason', kind: 'text' }], rows };
 }
 
 /** The rows behind one tile, each with whether and why it was counted. */
-export function drill(ix, { kpi, month, mode = 'month', range = null, today, rules = KPI_RULES }) {
+export function drill(ix, { kpi, month, mode = 'month', range = null, today, rules = KPI_RULES, pauses = [] }) {
   const isRange = mode === 'range' && !!range;
   if (isRange) month = monthOf(range.to);
   const span = mode === 't12' ? 12 : 1;
   const months = monthsBetween(addMonths(month, 1 - span), month).filter((m) => m >= rules.firstMonth);
   if (kpi === 'at_risk') {
     // Today's call list; the period does not change it.
-    const WHY = { no_clean: `No clean in ${rules.atRiskDays}+ days`, last_cancelled: 'Last visit cancelled', both: 'Both' };
-    const rows = atRiskClients(ix, today, rules).map((r) => ({ ...r, customer_href: customerHref(r), why_label: WHY[r.why], plan: r.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', last_visit_label: r.last_visit ? `${r.last_visit}${r.last_visit_cancelled ? ` · cancelled ${r.cancelled_on}` : ''}` : '', counted: true, outcome: WHY[r.why] }));
+    const WHY = { no_clean: `No clean in ${rules.atRiskDays}+ days`, last_cancelled: 'Last visit cancelled', both: 'Both', pause_ending: 'Pause ending' };
+    const rows = atRiskClients(ix, today, rules, pauses).map((r) => ({ ...r, customer_href: customerHref(r), why_label: r.why === 'pause_ending' ? `Pause ends ${r.return_date}` : WHY[r.why], plan: r.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', last_visit_label: r.last_visit ? `${r.last_visit}${r.last_visit_cancelled ? ` · cancelled ${r.cancelled_on}` : ''}` : '', counted: true, outcome: WHY[r.why] }));
     const chips = [{ key: 'all', label: 'All' }, ...Object.entries(WHY).map(([k, label]) => ({ key: `why:${k}`, label, field: 'why', value: k }))];
     return { title: `At risk · ${dayLabel(today)} · a call list, not part of the churn rate`, tabs: [{ key: 'at_risk', label: `At risk (${rows.length})`, chips, columns: [{ key: 'customer', label: 'Client', link: 'customer_href' }, col('why_label', 'Why'), col('plan', 'Plan'), col('frequency', 'Frequency'), col('last_clean', 'Last completed clean'), col('days_since_clean', 'Days since', 'num'), col('last_visit_label', 'Last visit'), { key: 'cancel_reason', label: 'Cancellation reason', kind: 'text' }, col('next_booking', 'Next booking')], rows }] };
   }

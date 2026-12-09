@@ -1,20 +1,27 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27Write } from '../api';
+import { cancellationsApi, pickProblem, reasonText, todayLocal, type Pick, type Scope } from '../cancellations/api';
+import { ReasonPicker } from '../cancellations/ReasonPicker';
 import { useCanWrite } from '../hooks';
 import type { Booking } from '../types';
 
 // Edit / cancel / restore buttons for a booking.
 //   POST /v1/staff/bookings/:id/cancel  { confirmed_recurring: { cancel_future }, reason }
+// The reason is required and comes from the list (docs/cancellation-reasons.md): the plan list
+// when the series is cancelled, the short visit list otherwise. Launch27 gets "<label>: <details>";
+// the portal keeps the pick too, so reports read it.
 //   POST /v1/staff/bookings/:id/restore
 // onDone lets the support workspace log what happened on the conversation's timeline.
 export function BookingActions({ booking, onDone, editLink }: { booking: Booking; onDone?: (summary: string) => void; editLink?: string }) {
   const canWrite = useCanWrite();
   const queryClient = useQueryClient();
   const [cancelling, setCancelling] = useState(false);
-  const [reason, setReason] = useState('');
+  const [pick, setPick] = useState<Pick>({ scope: 'visit', code: '' });
   const [cancelFuture, setCancelFuture] = useState(false);
+  const [warning, setWarning] = useState<string | null>(null);
+  const reasons = useQuery({ queryKey: ['cancellation-reasons'], queryFn: cancellationsApi.reasons, staleTime: 3600_000, enabled: cancelling });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,6 +51,24 @@ export function BookingActions({ booking, onDone, editLink }: { booking: Booking
     }
   };
 
+  const scope: Scope = cancelFuture ? 'plan' : 'visit';
+  const list = reasons.data ? reasons.data[scope] : [];
+  const today = todayLocal();
+  const problem = reasons.data ? pickProblem(list, { ...pick, scope }, today) : 'Loading the reasons…';
+  const cancel = () => {
+    const p = { ...pick, scope };
+    const text = reasonText(list, p);
+    const label = list.find((x) => x.code === p.code)?.label || '';
+    setWarning(null);
+    return run(async () => {
+      await l27Write('POST', `/v1/staff/bookings/${booking.id}/cancel`, { confirmed_recurring: { cancel_future: cancelFuture }, reason: text });
+      // Launch27 has it; keep the pick for reports. If this fails the reason is still in Launch27's text.
+      await cancellationsApi
+        .pick({ ...p, cancel_day: today, booking_id: booking.id, customer_id: booking.user?.id ?? null, customer: booking.user?.name || null, source: 'portal' })
+        .catch((err) => setWarning(`Cancelled in Launch27, but the portal could not save the reason (${(err as Error).message}). It will show on Needs a reason.`));
+    }, `Cancelled booking #${booking.id}${cancelFuture ? ' and future visits' : ''} (${label})`);
+  };
+
   return (
     <div className="actions">
       {actions.edit && (
@@ -57,7 +82,7 @@ export function BookingActions({ booking, onDone, editLink }: { booking: Booking
         </Link>
       )}
       {(actions.cancel || actions.late_cancel || actions.recurring_cancel) && (
-        <button type="button" className="danger" onClick={() => setCancelling(true)}>
+        <button type="button" className="danger" onClick={() => { setPick({ scope: 'visit', code: '' }); setCancelFuture(false); setCancelling(true); }}>
           Cancel booking
         </button>
       )}
@@ -67,21 +92,29 @@ export function BookingActions({ booking, onDone, editLink }: { booking: Booking
         </button>
       )}
       {error && !cancelling && <div className="error pre">{error}</div>}
+      {warning && !cancelling && <div className="warn small">{warning}</div>}
 
       {cancelling && (
         <div className="modal-backdrop" onClick={() => !busy && setCancelling(false)}>
           <div className="card modal" onClick={(e) => e.stopPropagation()}>
             <h2>Cancel booking #{booking.id}?</h2>
             {actions.late_cancel && !actions.cancel && <p className="warn small">This is inside the late-cancellation window; Launch27's cancellation policy applies.</p>}
-            <label className="block">
-              Reason
-              <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
-            </label>
             {actions.recurring_cancel && (
               <label className="check">
-                <input type="checkbox" checked={cancelFuture} onChange={(e) => setCancelFuture(e.target.checked)} /> Also cancel all future bookings in this series
+                <input
+                  type="checkbox"
+                  checked={cancelFuture}
+                  onChange={(e) => {
+                    setCancelFuture(e.target.checked);
+                    setPick((p) => ({ ...p, code: '' }));
+                  }}
+                />{' '}
+                Also cancel all future bookings in this series
               </label>
             )}
+            <p className="muted small">{cancelFuture ? 'Why is the client stopping their plan?' : 'Why is this visit cancelled? The plan carries on.'}</p>
+            {reasons.isError && <div className="error">Could not load the reasons: {(reasons.error as Error).message}</div>}
+            {reasons.data && <ReasonPicker list={list} value={{ ...pick, scope }} onChange={setPick} minReturn={today} remindDays={reasons.data.remind_days_before} />}
             {error && <div className="error pre">{error}</div>}
             <div className="actions end">
               <button type="button" className="secondary" disabled={busy} onClick={() => setCancelling(false)}>
@@ -90,8 +123,9 @@ export function BookingActions({ booking, onDone, editLink }: { booking: Booking
               <button
                 type="button"
                 className="danger"
-                disabled={busy}
-                onClick={() => run(() => l27Write('POST', `/v1/staff/bookings/${booking.id}/cancel`, { confirmed_recurring: { cancel_future: cancelFuture }, reason: reason || null }), `Cancelled booking #${booking.id}${cancelFuture ? ' and future visits' : ''}${reason ? ` (${reason})` : ''}`)}
+                disabled={busy || !!problem}
+                title={problem || undefined}
+                onClick={cancel}
               >
                 {busy ? 'Cancelling…' : 'Cancel booking'}
               </button>
