@@ -29,6 +29,10 @@ export const KPI_SUBTITLES = {
   first_visit: 'Sales · recurring sign-ups with no first clean',
   reactivations: 'Lost clients who came back after 90 days',
 };
+// Under the new churn rules (Phase 7): Service churn is every client lost after a completed clean.
+export const KPI_SUBTITLES_V2 = {
+  churn_service: 'Clients lost after at least one clean',
+};
 
 export const KPI_RULES = {
   // First month the dashboard covers.
