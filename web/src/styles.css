@@ -2108,6 +2108,13 @@ a.rep-factor:hover b { text-decoration: underline; }
 .sc-range input[type='date'] { height: 44px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); font: inherit; color: var(--text); }
 .sc-synthetic { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn-ink); font-size: 12px; font-weight: 600; }
 .sc-section { margin: 4px 0 10px; }
+.sc-section-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+/* Total churn's client bridge: start + new + back − lost = end, and the next month's start. */
+.sc-bridge { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px 10px; background: var(--bg); border-radius: 8px; padding: 8px 10px; font-feature-settings: 'tnum'; }
+.sc-bridge span { display: inline-flex; flex-direction: column; align-items: flex-start; font-size: 13px; line-height: 1.2; }
+.sc-bridge span b { font-size: 14px; }
+.sc-bridge span i { font-style: normal; font-size: 11px; color: var(--muted); }
+.sc-bridge-off { outline: 2px solid var(--danger, #c0392b); }
 .sc-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; align-items: start; }
 .sc-tile { display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius-lg); border-top: 4px solid var(--border-strong); min-width: 0; }
 .sc-tile.sc-tone-good { border-top-color: var(--ok); }
@@ -2165,9 +2172,10 @@ a.rep-factor:hover b { text-decoration: underline; }
 .sc-refs dt { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .sc-refs dd { margin: 0; font-size: 14px; font-weight: 600; font-feature-settings: 'tnum'; }
 .sc-more { display: flex; flex-direction: column; gap: 10px; }
-.sc-foot-actions { display: flex; gap: 14px; flex: none; }
+.sc-foot-actions { display: flex; gap: 14px; flex: none; margin-left: auto; }
+.sc-foot > span:first-child { flex: 1 1 220px; }
 .sc-sources summary { font-size: 15px; font-weight: 600; cursor: pointer; }
-.sc-foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); }
+.sc-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 6px 10px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); }
 .sc-foot button, .sc-details button, .sc-dev button.link, .sc-drill button.link { min-height: 28px; white-space: nowrap; }
 
 .sc-trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }

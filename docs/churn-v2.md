@@ -1,7 +1,8 @@
 # Churn: new definitions (behind a flag)
 
-Built beside the current churn rules so the two can be compared month by month. **The scorecard still
-shows the current rules.** Nothing switches until the owner approves it (Phase 7).
+Built beside the current churn rules so the two can be compared month by month. **Production still
+shows the current rules** until the owner approves the switch (Phase 7); dev and QA preview the new
+rules on the scorecard (`KPI_CHURN_MODEL=new`).
 
 Code: `server/src/kpi/churn-v2.js`. Tests: `server/test/churn-v2.test.js`.
 
@@ -11,7 +12,10 @@ Code: `server/src/kpi/churn-v2.js`. Tests: `server/test/churn-v2.test.js`.
 
 - `current` (production default): the comparison is off; `GET /api/kpi/churn-compare` answers 404.
 - `compare` (dev and QA default): `GET /api/kpi/churn-compare` serves the comparison, read-only.
-  `?month=YYYY-MM` adds that month's detail under the new rules: lost clients, reasons, bridge.
+  `?month=YYYY-MM` adds that month's detail under the new rules: lost clients, reasons, bridge, and
+  whether the month's end equals the next month's start.
+- `new` (dev and QA default from Phase 5; production at Phase 7): the four churn tiles use these rules,
+  with the client bridge on Total churn; the comparison page stays on.
 
 Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
 
@@ -72,6 +76,20 @@ Launch27 syncs; older rows without it are kept unless the client is institutiona
   churn and stays tagged.
 - **Bridge**: clients at the start + new + reactivated − lost − transferred = clients at the end; the
   end is the next month's start.
+
+## On the scorecard (Phase 5)
+
+- **Client bridge** on Total churn (new rules): start + new + back − lost − to LuxoClean = end, then the
+  next month's start beside it with ✓. If any month in the period does not end where the next one starts,
+  the tile shows a red badge naming the months.
+- **Reactivations**: its own card, below the main ones. Lost clients whose first completed recurring clean
+  after the window falls in the period (`reactivated` in `churnMonthV2`). Shown under every model.
+- **At risk** (`atRiskClients`): a call list, never in a rate. Recurring clients still on the books today
+  (not lost) with no completed clean in 45 days (from the later of their last clean and the day they
+  started or came back; `atRiskDays`), or whose last visit was cancelled. Total churn › Details › At risk.
+- **Provisional**: a churn or reactivations month can still move for 90 days after it ends (a loss reversed,
+  a return counted). Tiles say "Provisional until <date>"; trend dots for those months are hollow.
+- A custom date range works the same way over its own days (`churnMonthV2(..., win)`).
 
 ## Comparison page
 
