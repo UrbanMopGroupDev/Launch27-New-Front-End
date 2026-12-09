@@ -15,6 +15,7 @@ import { CleanerPlanPage } from './pages/CleanerPlan';
 import { SchedulingInsightsPage } from './pages/SchedulingInsights';
 import { UtilizationPage } from './pages/Utilization';
 import { KpiScorecardPage } from './pages/KpiScorecard';
+import { KpiChurnComparePage } from './pages/KpiChurnCompare';
 import { ComplaintsPage } from './pages/Complaints';
 import { ComplaintTrackerPage } from './pages/ComplaintTracker';
 import { CleanerReportsPage, CleanerReportPage } from './pages/CleanerReports';
@@ -96,6 +97,7 @@ export function App() {
         <Route path="reports/scheduling" element={<SchedulingInsightsPage />} />
         <Route path="reports/utilization" element={<UtilizationPage />} />
         <Route path="reports/kpi" element={<KpiScorecardPage />} />
+        <Route path="reports/kpi/churn-compare" element={<KpiChurnComparePage />} />
         <Route path="complaints" element={<ComplaintsPage />} />
         <Route path="complaint-tracking" element={<ComplaintTrackerPage />} />
         <Route path="complaint-tracking/:id" element={<ComplaintTrackerPage />} />
