@@ -5,6 +5,7 @@ import { l27, l27All, l27Write } from '../api';
 import { useBrand } from '../brands/useBrand';
 import { CustomerTags } from '../components/CustomerTags';
 import { useActiveTeams, useCanWrite, useLocations } from '../hooks';
+import { NO_AREA, elsewhereNote, noArea } from '../lib/dispatchArea';
 import { fmtMoney, todayISO } from '../format';
 import {
   blockMinutes,
@@ -596,6 +597,8 @@ function BookingDrawer({
   const suggestable = useMemo(() => teams.filter((t) => !/hiring|do not archive|\btest\b|on hold/i.test(t.title)), [teams]);
   const candidates = useMemo(() => rankCandidates(b, suggestable, board, availability, date), [b, suggestable, board, availability, date]);
   const shown = showAll ? candidates : candidates.slice(0, 6);
+  // Nobody is dropped silently: say how many work in another area.
+  const elsewhere = useMemo(() => elsewhereNote(b, suggestable), [b, suggestable]);
   const hasTeam = (b.teams?.length || 0) > 0;
   const projected = isProjected(b);
   canWrite = canWrite && !projected;
@@ -756,6 +759,7 @@ function BookingDrawer({
               <div key={c.team.id} className={`candidate fit-${c.fit}`}>
                 <div>
                   <strong>{cleanName(c.team.title)}</strong>
+                  {noArea(c.team) && <span className="chip warn cand-chip">{NO_AREA}</span>}
                   <div className="small muted">
                     <span className={`fit fit-${c.fit}`}>{c.note}</span>
                     {c.km != null && ` · ${c.km.toFixed(1)} km ${originText(c.origin)}`}
@@ -782,6 +786,7 @@ function BookingDrawer({
               {showAll ? 'Show fewer' : `Show all ${candidates.length} cleaners`}
             </button>
           )}
+          {elsewhere && <p className="muted small">{elsewhere}</p>}
           <p className="muted small">{canWrite ? 'Changes only this visit. Launch27 notifies the cleaner.' : 'Editing is off, so these are suggestions only.'}</p>
         </>
       )}
