@@ -3,6 +3,7 @@
 
 import { TIMEZONE } from '../format';
 import { overTravelLimit, parseTravelLimits } from './travelLimits';
+import { cleanerAvoids, homeClash, homeFacts, petsAnswer } from './cleanerPrefs';
 import { noArea } from './dispatchArea';
 
 type BookedItem = { id?: number; name?: string; quantity?: number };
@@ -193,6 +194,8 @@ export interface Candidate {
   // "Over Ada's 10 km limit": the trip is further than their Launch27 tags say they will go. They
   // stay on the list (below the cleaners within their limit) with this as a red chip.
   overLimit: string | null;
+  /** Their own pet or smoking rule against what this home is known to have ("Pet allergy: the home has a dog"). */
+  homeClash: string | null;
 }
 
 /** Where a cleaner comes from for a booking: the nearest job before it that day, else home. */
@@ -230,7 +233,10 @@ export function rankCandidates(
   const already = new Set((booking.teams || []).map((t) => t.id));
   const order = { free: 0, tight: 1, outside: 2, unknown: 3, busy: 4, off: 5 } as const;
   // Free but over their own travel limit: after everyone free or tight, before those not working then.
-  const rank = (c: Candidate) => (c.overLimit && order[c.fit] < 2 ? 1.5 : order[c.fit]);
+  // The same place for a cleaner whose own pet or smoking rule clashes with this home.
+  // Flagged and not free: after the others in the same group.
+  const rank = (c: Candidate) => (c.overLimit || c.homeClash ? (order[c.fit] < 2 ? 1.5 : order[c.fit] + 0.5) : order[c.fit]);
+  const home = homeFacts(petsAnswer(booking.custom_fields), booking.user?.tags_info || []);
   const cleanTitle = (title = '') => title.replace(/^(\s*(\([^)]*\)|ON HOLD))+\s*/i, '') || title;
   return teams
     .filter((t) => !already.has(t.id))
@@ -276,7 +282,7 @@ export function rankCandidates(
       // How far they will go, from their tags, measured over the same trip as the distance shown.
       const limits = parseTravelLimits((team.tags_info || []).map((t) => t?.name));
       const overLimit = overTravelLimit({ name: cleanTitle(team.title), limits, transit }, km);
-      return { team, fit, note, km, origin, travelMin, bookedMin, overLimit };
+      return { team, fit, note, km, origin, travelMin, bookedMin, overLimit, homeClash: homeClash(cleanerAvoids(team.tags_info || []), home) };
     })
     .sort((a, b) => rank(a) - rank(b) || Number(noArea(a.team)) - Number(noArea(b.team)) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
 }

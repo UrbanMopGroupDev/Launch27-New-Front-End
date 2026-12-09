@@ -558,6 +558,7 @@ function Stat({ label, value, sub, tone }: { label: string; value: number | stri
 
 function ConflictNote({ booking, team, board, availability, date }: { booking: DispatchBooking; team: DispatchTeam; board: Map<number | null, Block[]>; availability: Map<number, AvailabilityRow[]>; date: string }) {
   const c = rankCandidates({ ...booking, teams: [] }, [team], board, availability, date)[0];
+  if (c?.homeClash) return <p className="warn small">⚠ {c.homeClash} (from {cleanName(team.title)}'s tags in Launch27).</p>;
   if (c?.overLimit && c.fit === 'free') return <p className="warn small">⚠ {c.overLimit}{c.km != null ? ` · ${c.km.toFixed(1)} km ${originText(c.origin)}` : ''}.</p>;
   if (!c || c.fit === 'free') return <p className="ok small">✓ {cleanName(team.title)} is free then{c?.km != null ? ` · ${c.km.toFixed(1)} km ${originText(c.origin)}` : ''}.</p>;
   return <p className="warn small">⚠ {c.note}{c.km != null ? ` · ${c.km.toFixed(1)} km ${originText(c.origin)}` : ''}.</p>;
@@ -764,6 +765,7 @@ function BookingDrawer({
                     <span className={`fit fit-${c.fit}`}>{c.note}</span>
                     {c.km != null && ` · ${c.km.toFixed(1)} km ${originText(c.origin)}`}
                     {c.overLimit && <span className="chip cand-limit" title="From this cleaner's tags in Launch27">{c.overLimit}</span>}
+                    {c.homeClash && <span className="chip cand-limit" title="From this cleaner's tags in Launch27, and the booking's Any Pets? answer or the client's tags">{c.homeClash}</span>}
                   </div>
                 </div>
                 <div className="actions">
