@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerTest, type KustomerScope } from './api';
+import { inbox, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope } from './api';
 import { ago } from './util';
 
 const n = (v: number | null | undefined) => (v ?? 0).toLocaleString('en-CA');
@@ -172,6 +172,8 @@ export function KustomerMigrationPanel() {
 
       <Imports imports={d.imports} enabled={d.import_enabled} canStart={!!r && r.plan_version === 2 && !busy && d.available && !open} busy={busy} act={act} newConversations={r?.new_conversations ?? 0} newProfiles={r?.new_profiles ?? 0} dryRunId={run?.id ?? null} />
 
+      <PinnedNotesStep runs={d.pinned_note_runs || []} enabled={d.import_enabled} ready={!!d.stored.conversation && !open && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
+
       <section className="channel-block">
         <h3>Exported data</h3>
         <p className="muted small">The copy is encrypted and visible only to the team, signed in. Delete it when the migration is finished (Kustomer itself is untouched).</p>
@@ -241,6 +243,71 @@ function Imports({ imports, enabled, canStart, busy, act, newConversations, newP
           </div>
         );
       })}
+    </section>
+  );
+}
+
+// Step 5: the notes pinned in Kustomer go onto the person's profile as pinned notes. Read from
+// the export already stored here; Check counts and changes nothing.
+function PinnedNotesStep({ runs, enabled, ready, busy, act }: { runs: KustomerNoteRun[]; enabled: boolean; ready: boolean; busy: boolean; act: <T>(fn: () => Promise<T>, after?: (v: T) => void) => Promise<void> }) {
+  const [check, setCheck] = useState<KustomerPinnedCheck | null>(null);
+  const running = runs.some((x) => x.status === 'running');
+  return (
+    <section className="channel-block">
+      <h3>5. Pinned notes</h3>
+      <p className="small">
+        Notes pinned in Kustomer become pinned notes here, on the customer's or cleaner's profile, with Kustomer's date. They show at the top of the profile, the booking page, the inbox side panel and Dispatch. Check first: it only counts. Importing twice adds nothing twice, and a note someone has edited or deleted here is left alone.
+      </p>
+      {!enabled && <p className="error small">Importing is switched off in this version.</p>}
+      <div className="backfill-actions">
+        <button type="button" className="secondary" disabled={busy || !ready} onClick={() => act(inbox.kustomerPinnedCheck, setCheck)}>Check</button>
+        <button
+          type="button"
+          disabled={!enabled || busy || !ready || running || !check || !check.to_import}
+          onClick={() => check && window.confirm(`Add ${n(check.to_import)} pinned notes from Kustomer to their profiles? Nothing is sent to anyone, and the import can be rolled back.`) && act(inbox.kustomerPinnedImport, () => setCheck(null))}
+        >
+          Import {check ? n(check.to_import) : ''} pinned notes
+        </button>
+        {!ready && <span className="muted small">Needs the export, with no export or import running.</span>}
+        {ready && !check && <span className="muted small">Run the check first.</span>}
+      </div>
+      {check && (
+        <div className="backfill-job">
+          <p className="small">
+            <b>{n(check.to_import)} to import</b> ({n(check.by_target.customer)} on customers, {n(check.by_target.cleaner)} on cleaners, {n(check.by_target.contact)} on other contacts) · {n(check.already_imported)} already here · {n(check.waiting)} waiting for their profile
+          </p>
+          <p className="muted small">
+            {n(check.pinned_conversations)} pinned of {n(check.exported_conversations)} exported conversations · {n(check.notes)} pinned notes found
+            {check.without_note ? ` · ${n(check.without_note)} pinned conversations have no note in them (nothing to bring over)` : ''}
+            {check.empty ? ` · ${n(check.empty)} empty` : ''}
+            {check.unreadable ? ` · ${n(check.unreadable)} could not be read` : ''}
+          </p>
+          {check.waiting > 0 && <p className="muted small">Waiting notes belong to people with no profile here yet: import the conversations (step 4), then run this again.</p>}
+          {!check.pinned_conversations && <p className="warn small">Nothing in the export is marked as pinned. If the team has pinned notes in Kustomer, the export doesn't carry the mark: tell whoever looks after the platform before going further.</p>}
+        </div>
+      )}
+      {runs.map((x) => (
+        <div className="backfill-job" key={x.id}>
+          <div className="backfill-job-head">
+            <b>Pinned notes #{x.id}</b>
+            <span className={`wl-pill ${x.status === 'completed' ? 'wl-done' : x.status === 'failed' ? 'wl-on' : x.status === 'rolled_back' ? 'wl-blocked' : 'wl-refused'}`}>{IMPORT_STATUS[x.status]}</span>
+            <span className="muted small">{x.created_by_name ? `by ${x.created_by_name} · ` : ''}started {ago(x.created_at)}</span>
+            <span className="grow" />
+            {['failed', 'completed'].includes(x.status) && (
+              <button type="button" className="secondary" disabled={busy || running} onClick={() => window.confirm(`Roll back pinned notes #${x.id}? The notes it added are removed, except any that someone has since edited, unpinned or deleted. Kustomer and the exported copy are not changed.`) && act(() => inbox.kustomerPinnedRollback(x.id))}>
+                Roll back
+              </button>
+            )}
+          </div>
+          {x.counts && x.status !== 'rolled_back' && (
+            <p className="small">
+              {n(x.counts.imported)} added · {n(x.counts.already_imported)} already here · {n(x.counts.waiting)} waiting for their profile
+            </p>
+          )}
+          {x.last_error && <div className="error small">{x.last_error}</div>}
+          {x.status === 'rolled_back' && <p className="muted small">Rolled back {ago(x.rolled_back_at!)}: {n(x.rolled_back_notes)} notes removed{x.kept_notes ? `, ${n(x.kept_notes)} kept because someone changed them` : ''}.</p>}
+        </div>
+      ))}
     </section>
   );
 }
