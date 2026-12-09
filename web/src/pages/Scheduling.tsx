@@ -658,6 +658,7 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
                   : ` ${slots.data.customer.main} (usual cleaner) isn't free at those times: try other days or times to keep them.`)}
               </>
             )}
+            {travelNote((slots.data as { travel_left_out?: LeftOut[] }).travel_left_out)}
           </p>
           {slots.data.cleaner === 'same' && !slots.data.slots.length && !!slots.data.any_count && (
             <button className="secondary sch-any-instead" onClick={anyInstead}>Show slots with any cleaner</button>
@@ -679,6 +680,10 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
   );
 }
 
+
+// Cleaners with nothing offered because the visit is further than they will go (their Launch27 tags).
+type LeftOut = { id: number; name: string; reason: string };
+const travelNote = (list?: LeftOut[]) => (list?.length ? ` Not offered: ${list.map((x) => `${x.name} (${x.reason})`).join('; ')}.` : null);
 
 // A change belongs to the brand of its visit's location, or of the cleaner when there is no visit.
 function changeInView(brand: ReturnType<typeof useBrand>, c: Change) {

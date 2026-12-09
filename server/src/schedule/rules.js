@@ -75,7 +75,7 @@ export function parseCleaner(t) {
   const has = (re) => lc.some((x) => re.test(x));
   const status = onHold ? 'on_hold' : codes.includes('X') ? 'off_schedule' : level === '1' ? 'active' : level === '2' ? 'new' : level === '3' ? 'not_ready' : 'no_code';
   const name = title.replace(/^\s*(on\s*hold\s*)?(\s*\([^)]*\))*\s*/i, '').trim() || [t.first_name, t.last_name].filter(Boolean).join(' ') || `Cleaner ${t.id}`;
-  const maxTravel = lc.map((x) => x.match(/max(?:imum)?\s*(?:of\s*)?(\d+)\s*min/)).find(Boolean);
+  const travel = parseTravelLimits(tags);
   const transit = has(/public\s*trans/) && !has(/^vehicle$|company vehicle/);
   return {
     id: Number(t.id),
@@ -95,7 +95,12 @@ export function parseCleaner(t) {
     tags,
     rules: {
       transit,
-      maxTravelMin: maxTravel ? Number(maxTravel[1]) : null,
+      // How far they will go, from their tags ("within 5-10 km", "10 minute drive", "max 45 min").
+      // Both can be set; a trip over either is too far. travelUnread: tags about km or minutes
+      // that couldn't be read, so they are not applied (listed in the Data check to fix).
+      maxTravelKm: travel.km,
+      maxTravelMin: travel.min,
+      travelUnread: travel.unread,
       lastMinute: has(/last\s*minute/),
       noShort: has(/no\s*2\s*-?\s*hour/),
       confirmFirst: has(/without (the )?cleaner'?s confirmation/),
@@ -264,6 +269,43 @@ export function weeklyHours(rows = []) {
   return min / 60;
 }
 
+// ---------- how far a cleaner will go (from their Launch27 tags) ----------
+// Read: "within 5 km", "5-10 km" (the larger number), "max 10 km", "10 km radius",
+// "10 minute drive", "10 min drive", "max 45 min", "Maximum of 45 mins travel time to a booking".
+// A tag is read only when nothing else is left in it once the travel words are taken out, so
+// "15 km on weekends" or "80,000 km on the car" is never applied by guesswork: it goes to `unread`.
+// web/src/lib/travelLimits.ts reads tags the same way; both are tested on one list
+// (web/src/lib/travelLimits.fixtures.json).
+const KM_WORD = 'km|kms|kilometers?|kilometres?';
+const MIN_WORD = 'min|mins|minutes?';
+const TRAVEL_FILLER = /\b(?:only|within|up to|max(?:imum)?|no more than|not more than|under|less than|of|a|an|the|travels?|travell?ing|drives?|driving|commutes?|distance|time|radius|limit|away|from home|of home|to (?:a |the )?(?:booking|job|client)s?|per (?:booking|job)|bookings?|jobs?)\b/g;
+const MENTIONS_TRAVEL = new RegExp(`\\b(?:${KM_WORD})\\b|\\d\\s*-?\\s*(?:${MIN_WORD})\\b`);
+const LIMIT_SHAPE = new RegExp(`^(?:(\\d+(?:\\.\\d+)?)\\s*(?:-|to)\\s*)?(\\d+(?:\\.\\d+)?)\\s*-?\\s*(${KM_WORD}|${MIN_WORD})$`);
+const MINUTES_ARE_TRAVEL = /max|driv|travel|commut|within|radius|away|from home|up to|no more than|not more than/;
+const OLD_MAX_MIN = /max(?:imum)?\s*(?:of\s*)?(\d+)\s*min/; // the form read before km limits: kept as it was
+export function parseTravelLimits(tags = []) {
+  let kmMax = null;
+  let minMax = null;
+  const unread = [];
+  const tighter = (cur, n) => (cur == null ? n : Math.min(cur, n));
+  for (const raw of tags) {
+    const t = String(raw || '').toLowerCase().replace(/[–—]/g, '-').trim();
+    if (!MENTIONS_TRAVEL.test(t)) continue;
+    const rest = t.replace(/[,:;()!]|\.(?!\d)/g, ' ').replace(TRAVEL_FILLER, ' ').replace(/\s+/g, ' ').trim();
+    const m = rest.match(LIMIT_SHAPE);
+    const n = m ? Math.max(Number(m[2]), m[1] ? Number(m[1]) : 0) : 0;
+    const isKm = m ? /^k/.test(m[3]) : false;
+    if (m && n > 0 && isKm) kmMax = tighter(kmMax, n);
+    else if (m && n > 0 && MINUTES_ARE_TRAVEL.test(t)) minMax = tighter(minMax, n);
+    else {
+      const old = t.match(OLD_MAX_MIN);
+      if (old && Number(old[1]) > 0) minMax = tighter(minMax, Number(old[1]));
+      else unread.push(String(raw).trim());
+    }
+  }
+  return { km: kmMax, min: minMax, unread };
+}
+
 // ---------- travel ----------
 export function km(a, b) {
   if (!a || !b || a.lat == null || b.lat == null || a.lng == null || b.lng == null) return null;
@@ -277,6 +319,24 @@ export function km(a, b) {
 export function travelMinutes(distanceKm, transit = false) {
   if (distanceKm == null) return 20;
   return Math.round(transit ? 10 + distanceKm * 4 : 6 + distanceKm * 2);
+}
+// A trip of unknown length (an address not on the map yet) counts as 20 minutes, about 7 km.
+export const UNKNOWN_TRIP_KM = 7;
+/**
+ * Is this trip further than the cleaner will go? null when it is fine or they have no limit.
+ * distanceKm is from where they will be: the job before it that day, else their home.
+ * With both a km and a minutes limit, a trip over either one is too far (the stricter wins).
+ */
+export function overTravelLimit(c, distanceKm) {
+  const maxKm = c.rules?.maxTravelKm ?? null;
+  const maxMin = c.rules?.maxTravelMin ?? null;
+  if (maxKm == null && maxMin == null) return null;
+  const first = String(c.name || '').trim().split(/\s+/)[0] || 'this cleaner';
+  const estimated = distanceKm == null;
+  const tail = estimated ? ' (address not on the map: counted as a 20 min trip)' : '';
+  if (maxKm != null && (estimated ? UNKNOWN_TRIP_KM : distanceKm) > maxKm) return { unit: 'km', limit: maxKm, estimated, text: `Over ${first}'s ${maxKm} km limit${tail}` };
+  if (maxMin != null && travelMinutes(distanceKm, c.rules?.transit) > maxMin) return { unit: 'min', limit: maxMin, estimated, text: `Over ${first}'s ${maxMin} min limit${tail}` };
+  return null;
 }
 // Area from the home base, relative to downtown Ottawa.
 const CENTRE = { lat: 45.4215, lng: -75.6972 };
@@ -328,6 +388,7 @@ export function openGaps(window, busy = [], min = 120) {
 // job: { dates: [YYYY-MM-DD], start, duration, place: {lat,lng}, customerId, kind, services: [names],
 //        prefs (customerPrefs), mainCleanerId, history: Map(cleanerId -> visits), firstDate }
 // ctx: { windowFor(cleaner, date), busyFor(cleanerId, date), weekLoad(cleanerId, date) -> { booked, capacity }, today }
+//        onTravelLimit?(cleaner, reason): told when a cleaner is left out, on any date, by their own travel limit }
 export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null } = {}) {
   const out = [];
   for (const c of cleaners) {
@@ -336,12 +397,23 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
     if (job.prefs?.femaleOnly && c.gender !== 'F') continue;
     if (c.rules.noShort && job.duration <= 120) continue;
     const homeKm = km(c, job.place);
-    if (c.rules.maxTravelMin && travelMinutes(homeKm, c.rules.transit) > c.rules.maxTravelMin) continue;
+    const limited = c.rules.maxTravelKm != null || c.rules.maxTravelMin != null;
+    let tooFar = null;
     let fits = 0;
     let travelSum = 0;
     let travelN = 0;
     const misses = {};
     for (const d of job.dates) {
+      if (limited) {
+        // Their limit is measured from where they will be: the job before this one that day, else home.
+        const before = ctx.busyFor(c.id, d).filter((v) => !ignoreKeys?.has(v.key) && v.end <= job.start).sort((a, b) => b.end - a.end)[0];
+        const over = overTravelLimit(c, before ? km(before, job.place) : homeKm);
+        if (over) {
+          tooFar ||= over;
+          misses['over their travel limit'] = (misses['over their travel limit'] || 0) + 1;
+          continue;
+        }
+      }
       const f = fitsDay({ window: ctx.windowFor(c, d), busy: ctx.busyFor(c.id, d), start: job.start, duration: job.duration, place: job.place, transit: c.rules.transit, ignoreKeys });
       if (f.ok) {
         fits++;
@@ -350,6 +422,7 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
         travelN++;
       } else misses[f.reason] = (misses[f.reason] || 0) + 1;
     }
+    if (tooFar) ctx.onTravelLimit?.(c, tooFar.text);
     if (!fits) continue;
     const reasons = [];
     let score = 0;
@@ -371,6 +444,7 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
     score += ratio * 30;
     if (ratio === 1) reasons.push({ text: job.dates.length > 1 ? `Free all ${job.dates.length} dates` : 'Free then', tone: 'good' });
     else reasons.push({ text: `Free ${fits} of ${job.dates.length} dates`, tone: 'warn' });
+    if (tooFar) reasons.push({ text: `${tooFar.text} on some dates`, tone: 'warn' });
     const travel = travelN ? Math.round(travelSum / travelN) : null;
     if (travel != null) {
       score += Math.max(0, 20 - travel / 2);

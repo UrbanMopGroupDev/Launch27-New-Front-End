@@ -2,6 +2,7 @@
 // visits outside a cleaner's hours, and ranks cleaners for a booking (free → working → nearest).
 
 import { TIMEZONE } from '../format';
+import { overTravelLimit, parseTravelLimits } from './travelLimits';
 
 type BookedItem = { id?: number; name?: string; quantity?: number };
 
@@ -188,6 +189,9 @@ export interface Candidate {
   origin: Origin;
   travelMin: number | null;
   bookedMin: number;
+  // "Over Ada's 10 km limit": the trip is further than their Launch27 tags say they will go. They
+  // stay on the list (below the cleaners within their limit) with this as a red chip.
+  overLimit: string | null;
 }
 
 /** Where a cleaner comes from for a booking: the nearest job before it that day, else home. */
@@ -224,6 +228,9 @@ export function rankCandidates(
   const span = { start, end: start + blockMinutes(booking, null) };
   const already = new Set((booking.teams || []).map((t) => t.id));
   const order = { free: 0, tight: 1, outside: 2, unknown: 3, busy: 4, off: 5 } as const;
+  // Free but over their own travel limit: after everyone free or tight, before those not working then.
+  const rank = (c: Candidate) => (c.overLimit && order[c.fit] < 2 ? 1.5 : order[c.fit]);
+  const cleanTitle = (title = '') => title.replace(/^(\s*(\([^)]*\)|ON HOLD))+\s*/i, '') || title;
   return teams
     .filter((t) => !already.has(t.id))
     .filter((t) => !booking.location?.id || !t.locations?.length || t.locations.some((l) => l.id === booking.location!.id))
@@ -265,7 +272,10 @@ export function rankCandidates(
         fit = 'free';
         note = blocks.length ? `Free · ${blocks.length} other job${blocks.length > 1 ? 's' : ''} today` : 'Free all day';
       }
-      return { team, fit, note, km, origin, travelMin, bookedMin };
+      // How far they will go, from their tags, measured over the same trip as the distance shown.
+      const limits = parseTravelLimits((team.tags_info || []).map((t) => t?.name));
+      const overLimit = overTravelLimit({ name: cleanTitle(team.title), limits, transit }, km);
+      return { team, fit, note, km, origin, travelMin, bookedMin, overLimit };
     })
-    .sort((a, b) => order[a.fit] - order[b.fit] || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
+    .sort((a, b) => rank(a) - rank(b) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
 }
