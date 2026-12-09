@@ -334,6 +334,8 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
   const out = [];
   for (const c of cleaners) {
     if (!c.assignable) continue;
+    // Excluded from schedule in Launch27: not suggested for anything until put back.
+    if (c.excluded) continue;
     if (rulesOut(job.prefs, c)) continue;
     if (job.prefs?.femaleOnly && c.gender !== 'F') continue;
     if (c.rules.noShort && job.duration <= 120) continue;

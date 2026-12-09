@@ -7,8 +7,9 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCanWrite } from '../hooks';
-import { saveAvailability, saveWeekly, scheduleApi, setExcluded, type AffectedVisit, type AvailabilityChange, type AvailabilityDay, type AvailabilityHistoryRow, type WeekDayInput, type WeeklyRow } from './api';
+import { saveAvailability, saveWeekly, scheduleApi, setExcluded, type AffectedVisit, type AvailabilityChange, type AvailabilityDay, type AvailabilityHistoryRow, type WeekDayInput } from './api';
 import { niceDate } from './ui';
+import { MON_FRI, WEEK_ORDER, copyDay, dayText, weekFormOf, weekInputOf, type WeekForm } from '../lib/weekHours';
 
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAYNAME = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -38,15 +39,6 @@ const NOTE = pill('#fde68a', '#713f12');
 type View = 'month' | 'week' | 'day';
 type Panel = 'day' | 'timeoff' | 'weekly' | 'history' | null;
 type Pending = { changes?: AvailabilityChange[]; from?: string; to?: string; note?: string; what: string };
-type WeekForm = { weekday: number; off: boolean; blocks: { start_time: string; end_time: string }[] }[];
-
-/** The form for the usual weekly hours, from Launch27's weekly rows (Monday first, as people read a week). */
-function weekFormOf(weekly: WeeklyRow[]): WeekForm {
-  return [1, 2, 3, 4, 5, 6, 0].map((wd) => {
-    const blocks = weekly.filter((r) => r.weekday === wd && !r.dayoff && r.start_time && r.end_time).map((r) => ({ start_time: r.start_time!, end_time: r.end_time! }));
-    return { weekday: wd, off: !blocks.length, blocks: blocks.length ? blocks : [{ start_time: '09:00', end_time: '17:00' }] };
-  });
-}
 
 function HistoryText({ h }: { h: AvailabilityHistoryRow }) {
   if (h.after.weekly) return <>Usual weekly hours changed</>;
@@ -76,6 +68,8 @@ export function AvailabilityCalendar({ cleanerId, today }: { cleanerId: number; 
   const [hours, setHours] = useState({ start: '09:00', end: '13:00' });
   const [off, setOff] = useState({ from: '', to: '', note: '' });
   const [week, setWeek] = useState<WeekForm>([]);
+  // "Same hours on several days": the day copied from, and the days ticked to take its hours.
+  const [copy, setCopy] = useState<{ from: number; to: number[] }>({ from: 1, to: [] });
 
   const done = async (text: string) => {
     setConfirm(null);
@@ -102,7 +96,7 @@ export function AvailabilityCalendar({ cleanerId, today }: { cleanerId: number; 
     await done(`Saved in Launch27: ${p.what}.${needs(out.affected.length)}`);
   });
   const sendWeekly = (sure = false): Promise<void> => attempt(async () => {
-    const body: WeekDayInput[] = week.map((d) => (d.off ? { weekday: d.weekday, dayoff: true } : { weekday: d.weekday, blocks: d.blocks }));
+    const body: WeekDayInput[] = weekInputOf(week);
     const out = await saveWeekly(cleanerId, body, sure);
     if (out.needs_confirm) return setConfirm({ what: 'new usual weekly hours', affected: out.affected, go: () => sendWeekly(true) });
     await done(`Saved in Launch27: usual weekly hours.${needs(out.affected.length)}`);
@@ -255,6 +249,25 @@ export function AvailabilityCalendar({ cleanerId, today }: { cleanerId: number; 
           <div style={{ display: 'flex', justifyContent: 'space-between' }}><strong>Default availability</strong><button type="button" className="link small" onClick={() => setPanel(null)}>Close</button></div>
           <p className="muted small" style={{ margin: '4px 0 8px' }}>Their usual hours every week, saved in Launch27. Dates changed one by one (Specific date, time off) keep their own hours.</p>
           {!q.data?.can.weekly && <p className="small warn">Not switched on for the live Launch27 yet: it waits for a recording of Launch27's own save. Change it in Launch27 for now.</p>}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', padding: '6px 8px', margin: '0 0 8px', background: 'var(--bg, #f6f7f9)', borderRadius: 6 }}>
+            <b className="small">Same hours on several days:</b>
+            <label className="small" style={{ display: 'inline-flex', flexDirection: 'row', gap: 6, alignItems: 'center', margin: 0 }}>
+              copy
+              <select aria-label="Day to copy" style={{ width: 'auto' }} value={copy.from} onChange={(e) => setCopy({ from: Number(e.target.value), to: copy.to.filter((wd) => wd !== Number(e.target.value)) })}>
+                {WEEK_ORDER.map((wd) => <option key={wd} value={wd}>{DAYNAME[wd]}</option>)}
+              </select>
+            </label>
+            <span className="small muted">({dayText(week.find((d) => d.weekday === copy.from))})</span>
+            <button type="button" className="secondary" onClick={() => setWeek(copyDay(week, copy.from, MON_FRI))}>Apply to Mon–Fri</button>
+            <span className="small muted">or to</span>
+            {WEEK_ORDER.filter((wd) => wd !== copy.from).map((wd) => (
+              <label key={wd} className="check small" style={{ margin: 0 }}>
+                <input type="checkbox" aria-label={`Copy to ${DAYNAME[wd]}`} checked={copy.to.includes(wd)} onChange={(e) => setCopy({ ...copy, to: e.target.checked ? [...copy.to, wd] : copy.to.filter((x) => x !== wd) })} /> {DAYNAME[wd].slice(0, 3)}
+              </label>
+            ))}
+            <button type="button" className="secondary" disabled={!copy.to.length} onClick={() => { setWeek(copyDay(week, copy.from, copy.to)); setCopy({ ...copy, to: [] }); }}>Apply to ticked days</button>
+            <span className="small muted">Nothing is saved until "Save usual hours".</span>
+          </div>
           <div style={{ display: 'grid', gap: 6 }}>
             {week.map((d, i) => (
               <div key={d.weekday} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', padding: '4px 0', borderBottom: '1px solid var(--border, #e5e7eb)' }}>
