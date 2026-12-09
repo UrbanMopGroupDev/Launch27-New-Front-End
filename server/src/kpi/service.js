@@ -140,6 +140,7 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
         months: monthsBetween(KPI_RULES.firstMonth, m.last).reverse().map((x) => ({ value: x, label: x === m.last ? `${monthLabel(x)} (to date)` : monthLabel(x) })),
         first_day: `${KPI_RULES.firstMonth}-01`,
         default_month: m.def,
+        churn_compare: (config.kpiChurnModel || 'current') === 'compare',
         sources: connectors.map((x) => ({ key: x.key, label: x.label, mode: x.mode, ...c.ds.sources[x.key], state: sourceState(c.ds.sources[x.key], x.key, now()) })),
         outage: o,
         outages: synthetic ? KPI_OUTAGES : null,
@@ -167,8 +168,10 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       if (!b.kpis.includes('churn')) throw fail(400, 'Unknown KPI');
       const c = await load(b.key, cleanOutage(outage));
       const cmp = churnCompare(c.ix, c.today, { churnMonth, serviceChurn, churnForSegment });
-      const m = month ? pickMonth(month, c.today).month : null;
-      return { model: 'compare', today: c.today, kinds: LOSS_KINDS, reasons: V2_REASONS, ...cmp, detail: m ? churnMonthV2(c.ix, m, c.today) : null };
+      const m = month ? pickMonth(month, c.today).month : cmp.rows.at(-1)?.month || null; // default: the last full month
+      // The month's lost clients under the current rules too, for side-by-side lists.
+      const oldLost = m ? churnMonth(c.ix, m, c.today).events.filter((e) => e.counted).map((e) => ({ customer_id: e.customer_id, customer: e.customer, day: e.cancelled_on, segment: e.segment, scope: e.scope || (e.completion ? 'Prepaid plan ended' : ''), reason: e.reason, outcome: e.outcome })) : null;
+      return { model: 'compare', today: c.today, kinds: LOSS_KINDS, reasons: V2_REASONS, ...cmp, detail: m ? { ...churnMonthV2(c.ix, m, c.today), old_lost: oldLost } : null };
     },
     // Daily read-only refresh of the live sources (worker tick), and "Refresh now".
     async maybeRun() {

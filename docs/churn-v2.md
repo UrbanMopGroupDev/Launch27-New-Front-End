@@ -69,6 +69,15 @@ Launch27 syncs; older rows without it are kept unless the client is institutiona
 - **Bridge**: clients at the start + new + reactivated − lost − transferred = clients at the end; the
   end is the next month's start.
 
+## Comparison page
+
+KPI scorecard › "Churn: current rules vs new rules" (`/reports/kpi/churn-compare`), shown while the
+comparison is on: the month-by-month table (rate, lost and base under each rule), data checks, a name
+search (every month a client was counted lost under each rule), clients counted lost in more than one
+month under the current rules, and a month's detail (bridge, how lost, reasons, both lost lists). Two
+CSV downloads. Jan–Mar 2024 read low under the new rules: the data starts in Jan 2024, so the 90-day
+rule can't fire before April 2024.
+
 ## Data flags
 
 The comparison reports:
