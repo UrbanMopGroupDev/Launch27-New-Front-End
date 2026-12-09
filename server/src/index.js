@@ -15,6 +15,7 @@ import { createSegments } from './segments/service.js';
 import { createSchedule } from './schedule/service.js';
 import { createReports } from './reports/service.js';
 import { createKpi } from './kpi/service.js';
+import { localDate } from './schedule/rules.js';
 import { createWriteLog } from './writes.js';
 import { createCommercial } from './commercial/service.js';
 import { createWorkforce } from './commercial/workforce.js';
@@ -195,6 +196,7 @@ const worker = setInterval(async () => {
     await schedule.maybeRun();
     await reports.maybeRun();
     await kpi.maybeRun();
+    await kpi.cancellations.pauseTick(localDate(Date.now())).catch((err) => log.error('pause reminders failed', { error: err.message }));
     complaints.maybeRun().catch((err) => log.error('complaints automatic update failed', { error: err.message }));
     tracker.maybeSync({ teams: trackerTeams });
     await reports.raiseDigest().catch((err) => log.error('monthly raise check failed', { error: err.message }));

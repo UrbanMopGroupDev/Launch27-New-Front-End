@@ -14,10 +14,15 @@
 //   3. the service reasons, in the order listed in SERVICE_RULES
 //   4. unknown        nothing matched (blank, ".", "Client canceled.", no clear reason)
 //
+// 0. a reason picked from the portal's list (cancellations/reasons.js): its label comes first in
+//    the text, and it decides the code (never_served still beats it). "Other" is read from its note.
+//
 // Transfers to LuxoClean are not here: they are not churn at all, so the Total churn rules
 // leave them out (KPI_RULES.reasonCategories, `luxo_transfer`) and the tile lists them apart.
 
 /** Non-service exclusions: out of Service churn, still in Total churn. */
+import { parseReason } from '../cancellations/reasons.js';
+
 export const EXCLUSION_CODES = {
   never_served: 'Never served',
   signup_mismatch: 'Signup mismatch',
@@ -34,6 +39,7 @@ export const SERVICE_CODES = {
   cleaner_change: 'Cleaner change',
   paused_no_need: 'Paused / no need',
   plan_ended: 'Not renewing (from the reason)',
+  switched_provider: 'Switched provider',
   unknown: 'Unknown',
 };
 
@@ -71,7 +77,7 @@ export const SERVICE_RULES = [
   { key: 'quality_competitor', code: 'quality', pattern: /(another|other|new|different) (cleaning )?(service|company|provider|cleaners?)\b|try another/i },
 ];
 
-export const ALL_RULES = [{ key: 'never_served', code: 'never_served', data: true }, ...EXCLUSION_RULES, ...SERVICE_RULES, { key: 'none', code: 'unknown', data: true }];
+export const ALL_RULES = [{ key: 'never_served', code: 'never_served', data: true }, { key: 'picked', code: null, data: true, picked: true }, ...EXCLUSION_RULES, ...SERVICE_RULES, { key: 'none', code: 'unknown', data: true }];
 
 // First-visit drop-off: why a recurring sign-up never got a first clean. First match wins.
 export const DROPOFF_REASONS = {
@@ -89,6 +95,14 @@ const hits = (rule, text) => (Array.isArray(rule.pattern) ? rule.pattern : [rule
 
 /** The text rule a cancellation reason matches, or null. Exclusions first, then service. */
 export function matchReason(reason) {
+  // Picked from the list: the label decides. "Other" (and labels with no churn code) fall
+  // through to the note, or to nothing.
+  const picked = parseReason(reason);
+  if (picked) {
+    if (picked.rule) return { key: 'picked', code: picked.rule, picked: picked.code };
+    if (picked.code !== 'other') return null;
+    reason = picked.note;
+  }
   const text = clean(reason);
   if (!text.trim()) return null;
   return EXCLUSION_RULES.find((r) => hits(r, text)) || SERVICE_RULES.find((r) => hits(r, text)) || null;

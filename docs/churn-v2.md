@@ -91,6 +91,12 @@ Launch27 syncs; older rows without it are kept unless the client is institutiona
   a return counted). Tiles say "Provisional until <date>"; trend dots for those months are hollow.
 - A custom date range works the same way over its own days (`churnMonthV2(..., win)`).
 
+## Cancellation reasons (Phase 6)
+
+See `docs/cancellation-reasons.md`. Picked reasons replace Launch27's text before the rules run, so a
+pick moves a loss between service and excluded codes. New code `switched_provider` (service). Temporary
+pauses picked with a return date appear first on At risk from 7 days before that date.
+
 ## Comparison page
 
 KPI scorecard › "Churn: current rules vs new rules" (`/reports/kpi/churn-compare`), shown while the
