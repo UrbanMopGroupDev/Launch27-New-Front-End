@@ -7,6 +7,7 @@ import { segmentsApi } from '../segments/api';
 import { assignAsking, scheduleApi, type Candidate, type Change, type ChangeKind, type ClientPrefs, type Overview, type Series, type Slot, type Visit } from '../schedule/api';
 import { FreqPill, Reasons, ScheduleStatus, niceDate, CleanerDot } from '../schedule/ui';
 import { DROP_REASONS, reportsApi } from '../reports/api';
+import type { PairLeftOut } from '../lib/pairs';
 
 type Tab = 'changes' | 'capacity' | 'continuity' | 'find';
 const TABS: [Tab, string][] = [['changes', 'Changes to handle'], ['capacity', 'Capacity'], ['continuity', 'Same cleaner'], ['find', 'Find a slot']];
@@ -643,6 +644,11 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
               </div>
             );
           })()}
+          {((slots.data as { pair_left_out?: PairLeftOut[] }).pair_left_out || []).length > 0 && (
+            <p className="small pair-warn">
+              Not offered for this visit: {((slots.data as { pair_left_out?: PairLeftOut[] }).pair_left_out || []).map((x) => `${x.name} (${x.reason.toLowerCase()}, who is on it)`).join('; ')}.
+            </p>
+          )}
           <p className="muted small">
             {slots.data.cleaner === 'same' ? (
               slots.data.slots.length

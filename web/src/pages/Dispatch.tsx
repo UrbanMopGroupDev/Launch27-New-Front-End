@@ -22,6 +22,8 @@ import {
   type DispatchTeam,
 } from '../lib/dispatch';
 import { buildRoutes, fmtKm, fmtMin, type CleanerRoute } from '../lib/routes';
+import { pairChip, pairClash, pairIndex, pairNote, pairsOn, type PairIndex } from '../lib/pairs';
+import { scheduleApi } from '../schedule/api';
 import { DROP_REASONS, reportsApi } from '../reports/api';
 
 // Dispatch board: one row per cleaner, the day's bookings as blocks on a timeline.
@@ -117,6 +119,11 @@ export function DispatchPage() {
     const t = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // Cleaners tagged "Do not pair with …" in Launch27, matched to each other by the planner.
+  const pairsQ = useQuery({ queryKey: ['schedule', 'pairs'], queryFn: scheduleApi.pairs, staleTime: 5 * 60_000, retry: 1 });
+  const pairs = useMemo(() => pairIndex(pairsQ.data?.pairs), [pairsQ.data]);
+  const [pairAsk, setPairAsk] = useState<{ who: string; names: string[]; go: () => void } | null>(null);
 
   const allLocations = useLocations();
   const brand = useBrand();
@@ -255,7 +262,7 @@ export function DispatchPage() {
     }
   }
 
-  const assign = (b: DispatchBooking, to: DispatchTeam, mode: 'replace' | 'add', fromTeamId: number | null) => {
+  const assign = (b: DispatchBooking, to: DispatchTeam, mode: 'replace' | 'add', fromTeamId: number | null, pairOk = false) => {
     const current = teamPayload(b);
     let next: TeamPayload[];
     if (mode === 'add' || !current.length) {
@@ -263,6 +270,12 @@ export function DispatchPage() {
     } else {
       const from = fromTeamId ?? current[0]?.id;
       next = current.map((t) => (t.id === from ? { id: to.id, hours: t.hours || perCleanerHours(b, current.length), share: t.share || to.share || 0 } : t));
+    }
+    // Would this put two cleaners tagged "do not pair" on the same visit? Ask first.
+    const clash = pairOk ? [] : pairClash(pairs, to.id, next.map((t) => t.id));
+    if (clash.length) {
+      setPending(null);
+      return setPairAsk({ who: cleanName(to.title), names: clash, go: () => assign(b, to, mode, fromTeamId, true) });
     }
     const verb = mode === 'add' ? 'added to' : 'assigned to';
     const run = () => saveTeams(b, next, `${cleanName(to.title)} ${verb} ${b.user?.name || `booking #${b.id}`} at ${fmtClock(localStart(b))}`);
@@ -343,6 +356,7 @@ export function DispatchPage() {
       </div>
 
       {!canWrite && <div className="muted small">Read-only: editing is turned off on the server, so assignments can't be changed here.</div>}
+      {pairsQ.isError && <div className="warn small">"Do not pair" tags couldn't be checked just now, so pairs aren't flagged on this page. Check the cleaners' tags before putting two on one visit.</div>}
       {loading && <div className="muted">Loading the day…</div>}
       {bookingsQ.error && <div className="error">{(bookingsQ.error as Error).message}</div>}
 
@@ -454,6 +468,10 @@ export function DispatchPage() {
                         {bl.booking.address?.city} · {bl.booking.services?.[0]?.name}
                         {(bl.booking.teams?.length || 0) > 1 ? ` · +${(bl.booking.teams?.length || 1) - 1}` : ''}
                       </span>
+                      {(() => {
+                        const bad = pairsOn(pairs, (bl.booking.teams || []).map((t) => t.id));
+                        return bad.length ? <span className="tl-pair" title={`Tagged do not pair: ${pairNote(bad)}`}>Don't pair</span> : null;
+                      })()}
                     </button>
                   ))}
                 </div>
@@ -472,6 +490,7 @@ export function DispatchPage() {
           board={board}
           availability={availability}
           date={date}
+          pairs={pairs}
           canWrite={canWrite}
           busy={busy}
           onClose={() => setSelected(null)}
@@ -506,6 +525,30 @@ export function DispatchPage() {
               )}
               <button disabled={busy} onClick={() => assign(pending.booking, pending.toTeam, 'replace', pending.fromTeamId)}>
                 {busy ? 'Saving…' : pending.fromTeamId !== null ? 'Move it' : 'Assign'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pairAsk && (
+        <div className="modal-backdrop" onClick={() => setPairAsk(null)}>
+          <div className="card modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Put {pairAsk.who} on a visit with {pairAsk.names.join(' and ')}?</h2>
+            <p className="pair-warn">
+              <span className="chip pair">{pairChip(pairAsk.names)}</span> Their Launch27 tags say they shouldn't work the same visit.
+            </p>
+            <div className="actions end">
+              <button className="secondary" onClick={() => setPairAsk(null)}>Cancel</button>
+              <button
+                className="danger"
+                onClick={() => {
+                  const go = pairAsk.go;
+                  setPairAsk(null);
+                  go();
+                }}
+              >
+                Pair them anyway
               </button>
             </div>
           </div>
@@ -568,6 +611,7 @@ function BookingDrawer({
   board,
   availability,
   date,
+  pairs,
   canWrite,
   busy,
   onClose,
@@ -581,6 +625,7 @@ function BookingDrawer({
   board: Map<number | null, Block[]>;
   availability: Map<number, AvailabilityRow[]>;
   date: string;
+  pairs: PairIndex;
   canWrite: boolean;
   busy: boolean;
   onClose: () => void;
@@ -709,6 +754,11 @@ function BookingDrawer({
 
       <h3>Cleaners on this job</h3>
       {!hasTeam && <p className="warn small">Nobody assigned yet.</p>}
+      {pairsOn(pairs, (b.teams || []).map((t) => t.id)).length > 0 && (
+        <p className="pair-warn small">
+          <span className="chip pair">Don't pair</span> {pairNote(pairsOn(pairs, (b.teams || []).map((t) => t.id)))}: their Launch27 tags say they shouldn't work the same visit.
+        </p>
+      )}
       {b.teams?.map((t) => {
         const bl = blocks.find((x) => x.teamId === t.id);
         return (
@@ -758,6 +808,9 @@ function BookingDrawer({
                     <span className={`fit fit-${c.fit}`}>{c.note}</span>
                     {c.km != null && ` · ${c.km.toFixed(1)} km`}
                   </div>
+                  {pairClash(pairs, c.team.id, (b.teams || []).map((t) => t.id)).length > 0 && (
+                    <span className="chip pair cand-pair">{pairChip(pairClash(pairs, c.team.id, (b.teams || []).map((t) => t.id)))}</span>
+                  )}
                 </div>
                 <div className="actions">
                   {canWrite && hasTeam && (

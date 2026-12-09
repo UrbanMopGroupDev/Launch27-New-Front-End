@@ -1431,6 +1431,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       keepFresh(req);
       res.json(await schedule.overview({ locations: brandLocs(req) }));
     }));
+    r.get('/schedule/pairs', sched(async (req, res) => res.json((await schedule.cleaners()).pairs)));
     r.get('/schedule/cleaners', sched(async (req, res) => res.json(await schedule.cleaners())));
 
     // ---------- a cleaner's availability, changed in Launch27 (docs/availability.md) ----------
