@@ -177,6 +177,21 @@ describe('utilization: data check', () => {
     assert.equal(dc.read_by, 'person');
   });
 
+  test('flags a cleaner taking bookings with no service area in Launch27; one not taking bookings is left alone', () => {
+    const NOAREA = { ...A, id: 6, name: 'No area', location_ids: [] };
+    const HELD = { ...OFF, id: 7, name: 'Held, no area', location_ids: [] };
+    const all = [A, NOAREA, HELD].map((c) => ({ ...c, weekly_hours: c.availability.length ? 8 * 7 : 0, status_label: c.assignable ? 'Active' : 'On hold' }));
+    const visits = [...VISITS, visit('v10', '2026-11-10', 600, 720, [7])];
+    const f = utilizationFacts({ today: TODAY, cleaners: all, visits, holidays: HOLIDAYS, until: '2026-11-15' });
+    const dc = dataCheck({ facts: f, inWin: (d) => d >= TODAY && d <= '2026-11-15', cleaners: all });
+    const kinds = (id) => dc.cleaners.find((c) => c.cleaner_id === id).flags.map((x) => x.kind);
+    assert.ok(kinds(6).includes('no_location'));
+    assert.ok(!kinds(1).includes('no_location'));
+    assert.ok(!kinds(7).includes('no_location'), 'not taking bookings: nothing to place');
+    assert.equal(dc.counts.no_location, 1);
+    assert.equal(dc.labels.no_location, 'No service area set in Launch27');
+  });
+
   test('the planner records a refusal instead of hiding it, and retries a temporary one', async () => {
     const db = await openDb();
     const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' });
