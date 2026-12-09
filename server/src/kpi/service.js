@@ -35,10 +35,11 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
   let cache = null;
   let manualVersion = 0;
   // Which churn rules the scorecard shows (KPI_CHURN_MODEL): 'new' puts the churn tiles on churn-v2.
-  const model = config.kpiChurnModel || 'current';
+  // 'new' (default since Phase 7) or 'current' (the rollback: old rules, no comparison).
+  const model = config.kpiChurnModel === 'current' ? 'current' : 'new';
   const rules = model === 'new' ? KPI_RULES_NEW : KPI_RULES;
-  const figModel = model === 'new' ? 'new' : 'current';
-  const compareOn = model === 'compare' || model === 'new';
+  const figModel = model;
+  const compareOn = model === 'new';
   let saving = Promise.resolve();
   // Reasons picked from the portal's list stand in for Launch27's text in every report.
   const cancellations = createCancellations({ db, log });
