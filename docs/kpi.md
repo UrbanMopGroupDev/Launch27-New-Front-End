@@ -119,6 +119,11 @@ cancellation date, and the last cleaner is the one on the client's last complete
   or "Final since". (`GET /api/kpi/drill?kpi=history:<kpi>&month=YYYY-MM`.)
 - **Trends**: 12 months, or "Since Jan 2024" (every month from the first, `trend=all`).
 
+## Cancellation reasons (Phase 6, Dec 2026)
+
+Reasons picked from the required list (portal Cancel, Needs a reason) are applied to the bookings at each
+rebuild, and the cache is rebuilt when a pick is saved. Details: `docs/cancellation-reasons.md`.
+
 ## Periods
 
 - **Month**: any month from January 2024, including the month in progress (shown "to date").

@@ -64,7 +64,9 @@ service relationship, so they come out of the starting count as well as the even
 mismatches, moves and non-payment stay in the base, because those were real clients. The card shows
 the rate on both bases; the setting is `serviceChurnAdjustBase` in `server/src/kpi/config.js` (on).
 
-**How reasons are assigned.** Keyword rules on the Launch27 cancellation reason, first match wins:
+**How reasons are assigned.** A reason picked from the list (portal Cancel or Needs a reason;
+`docs/cancellation-reasons.md`) decides first. Otherwise keyword rules on the Launch27 cancellation
+reason, first match wins:
 never served (data) › non-payment › signup mismatch › moved › quality › price › policy › cleaner
 change › availability › plan ended › paused › "another service" (quality) › unknown. Phrases that
 say the opposite ("no complaints", "not related to quality", "moving forward") are ignored. The
@@ -77,7 +79,8 @@ rules and their comments are in `server/src/kpi/churn-reason-rules.js`; tune the
 - **Rule hits** (View rows › Rule hits): each rule and how many events it decided over the last 90
   days, with an example, to spot a rule that is too broad.
 - Reasons are worked out fresh from the daily Launch27 snapshot each time, so a booking whose
-  reason or visits change gets its new reason on the next refresh. No manual overrides for now.
+  reason or visits change gets its new reason on the next refresh. A reason picked on Needs a reason
+  overrides Launch27's text in the reports (the latest pick wins).
 
 ## 3. First-visit drop-off (Sales, not churn)
 

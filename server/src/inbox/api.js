@@ -1644,6 +1644,14 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     r.get('/kpi/scorecard', k(async (req) => ({ ...(await kpi.scorecard({ ...q(req), bearer: req.bearer })), can_connect_google: req.user.role === 'admin' })));
     r.get('/kpi/drill', k((req) => kpi.drill({ ...q(req), kpi: String(req.query.kpi || '') })));
     r.get('/kpi/churn-compare', k((req) => kpi.churnCompare(q(req))));
+    // Cancellation reasons (docs/cancellation-reasons.md): the list, a pick, and Needs a reason.
+    r.get('/cancellations/reasons', k(async () => kpi.cancellations.reasons()));
+    r.post('/cancellations/reasons', k(async (req) => {
+      const row = await kpi.cancellations.pick(req.body || {}, { id: req.user.id, name: req.user.name, email: req.user.email });
+      await svc.audit(db, req.user.id, 'cancellation.reason', 'booking', row.booking_id ?? row.customer_id, { code: row.code, scope: row.scope, source: row.source }).catch(() => {});
+      return row;
+    }));
+    r.get('/kpi/cancellation-review', k((req) => kpi.cancellationReview({ brand: req.query.brand ? String(req.query.brand) : null, days: String(req.query.days || '90') })));
     r.post('/kpi/refresh', k((req) => kpi.refresh({ bearer: req.bearer })));
     // Live Google reviews: an admin who can see the scorecard signs in to Google once (docs/kpi.md).
     // Google sends the person back to the callback with a code; nothing is sent to Google but GETs after that.
