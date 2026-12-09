@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { l27All } from '../api';
 import { fmtDateTime, fmtTime, todayISO } from '../format';
+import { useStickyPageHead } from '../lib/stickyHead';
 
 // /admin/reports/team-time-tracking-logs replacement.
 //   GET /v1/staff/bookings/time_tracking?filter=active&from&to  (all pages)
@@ -115,6 +116,7 @@ export function TimeTrackingPage() {
   const [to, setTo] = useState(todayISO());
   const [tab, setTab] = useState<(typeof TABS)[number]['id']>('all');
   const [search, setSearch] = useState('');
+  const headRef = useStickyPageHead();
 
   const data = useQuery({
     queryKey: ['time-tracking', from, to],
@@ -163,7 +165,7 @@ export function TimeTrackingPage() {
 
   return (
     <>
-      <header className="page-header">
+      <header className="page-header sticky-page-head" ref={headRef}>
         <h1>Time tracking</h1>
         <div className="filters">
           <label>
@@ -213,7 +215,7 @@ export function TimeTrackingPage() {
             ))}
           </div>
 
-          <div className="table-wrap cards-on-mobile">
+          <div className="table-wrap cards-on-mobile sticky-page-head">
             <table>
               <thead>
                 <tr>
