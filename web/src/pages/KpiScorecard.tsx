@@ -4,6 +4,7 @@
 // lately keeps its figures; one notice at the top of the page says so.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { kpiApi, type Drill, type DrillChip, type DrillRow, type Kpi, type ManualReviews, type Mode, type Query, type Reference, type Scorecard, type Tile, type Tone, type TrendPoint } from '../kpi/api';
 
 const fmtValue = (t: { unit: Tile['unit'] }, v: number) => (t.unit === 'pct' ? `${v.toFixed(1)}%` : t.unit === 'per100' ? v.toFixed(2) : v.toLocaleString('en-CA'));
@@ -42,6 +43,7 @@ export function KpiScorecardPage() {
           <span className="small muted">Reports</span>
           <h1>KPI scorecard{s && <span className="muted"> · {s.brand.name}</span>}</h1>
           <p className="muted">{s ? `${s.brand.detail} · ${s.period}` : 'Monthly scorecard'}{s?.synthetic && <span className="sc-synthetic"> Synthetic data: not real numbers</span>}</p>
+          {s?.churn_compare && <p className="small"><Link className="link" to="/reports/kpi/churn-compare">Churn: current rules vs new rules</Link></p>}
         </div>
         {s && (
           <div className="sc-controls">
