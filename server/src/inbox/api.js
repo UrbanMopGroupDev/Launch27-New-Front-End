@@ -6,6 +6,7 @@ import { canSeeKpi } from '../kpi/service.js';
 import { registerComplaintRoutes } from '../complaints/api.js';
 import { registerKustomerRoutes } from '../kustomer-migration/api.js';
 import { registerTrackerRoutes } from '../tracker/api.js';
+import { registerSalesHandoffRoutes } from './sales-handoffs.js';
 import express from 'express';
 import { json as toJson } from '../db/index.js';
 import { lintRules, route } from './routing.js';
@@ -1611,6 +1612,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   if (complaints) registerComplaintRoutes(r, { complaints, needRole, wrap });
   if (kustomerMigration) registerKustomerRoutes(r, { migration: kustomerMigration, needRole, wrap });
   if (tracker || adjustments) registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap, l27 });
+  // What Sales promised a customer (everyone signed in; docs/sales-handoff.md).
+  registerSalesHandoffRoutes(r, { db, wrap });
 
   // ---------- KPI scorecard (read-only; docs/kpi.md) ----------
   if (kpi) {
