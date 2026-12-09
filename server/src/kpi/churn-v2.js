@@ -253,12 +253,20 @@ export function churnCompare(ix, today, { churnMonth, serviceChurn, churnForSegm
   const { clients, skipped } = churnTimeline(ix, today, rules);
   let untyped = 0;
   for (const t of clients.values()) untyped += t.untyped;
+  // Every client counted lost at least once, under either rules: the months each counted them.
+  const byClient = new Map();
+  const entry = (id, name) => {
+    if (!byClient.has(id)) byClient.set(id, { customer_id: id, customer: name, old: [], new: [] });
+    return byClient.get(id);
+  };
   const rows = monthsBetween(rules.firstMonth, last).map((m) => {
     const o = churnMonth(ix, m, today);
+    for (const e of o.events) if (e.counted) entry(e.customer_id, e.customer).old.push({ month: m, day: e.cancelled_on, reason: e.reason, scope: e.scope || (e.completion ? 'Prepaid plan ended' : '') });
     const s = serviceChurn(o);
     const p = churnForSegment(o, 'prepaid');
     const g = churnForSegment(o, 'payg');
     const n = churnMonthV2(ix, m, today, rules);
+    for (const l of n.lost) entry(l.customer_id, l.customer).new.push({ month: m, day: l.day, kind: l.kind, reason: l.reason, class: l.class, provisional: l.provisional });
     const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
     return {
       month: m,
@@ -266,5 +274,7 @@ export function churnCompare(ix, today, { churnMonth, serviceChurn, churnForSegm
       new: { lost: n.num, base: n.den, total: r1(n.value), service_lost: n.service.num, service: r1(n.service.value), non_delivery_lost: n.non_delivery.num, non_delivery: r1(n.non_delivery.value), prepaid_lost: n.segments.prepaid.num, prepaid_base: n.segments.prepaid.den, prepaid: r1(n.segments.prepaid.value), payg_lost: n.segments.payg.num, payg_base: n.segments.payg.den, payg: r1(n.segments.payg.value), provisional: n.provisional, reversed: n.reversed, transfers: n.transfers, no_booking_in_month: n.no_booking_in_month },
     };
   });
-  return { rows, flags: { cancellation_days_without_type: untyped, bookings_without_client: skipped } };
+  const lostClients = [...byClient.values()].sort((a, b) => String(a.customer).localeCompare(String(b.customer)));
+  const repeat = (k) => lostClients.filter((c) => c[k].length > 1).length;
+  return { rows, clients: lostClients, flags: { cancellation_days_without_type: untyped, bookings_without_client: skipped, counted_in_two_or_more_months: { old: repeat('old'), new: repeat('new') } } };
 }

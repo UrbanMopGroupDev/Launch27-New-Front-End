@@ -2525,3 +2525,5 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-ret.booking { color: var(--ok); }
 .ct-cust-past { margin-top: 12px; }
 .ct-cust-foot { margin-top: 8px; }
+.sc-compare-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.sc-page tr.selected td { background: var(--panel-2, rgba(0,0,0,0.04)); }
