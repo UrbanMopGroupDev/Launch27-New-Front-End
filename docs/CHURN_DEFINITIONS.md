@@ -1,5 +1,10 @@
 # Churn definitions: Total churn, Service churn and First-visit drop-off
 
+> **Since Phase 7 (Dec 2026) the churn tiles use the new definitions in `docs/churn-v2.md`.** Each
+> client is followed through time and lost at most once; Service churn is every client lost after at
+> least one completed clean. This page describes the **old** rules, kept for the comparison page and
+> the rollback (`KPI_CHURN_MODEL=current`). Targets and First-visit drop-off below still apply.
+
 The KPI scorecard (`/reports/kpi`, UrbanMop Ottawa Residential) shows three related numbers. All
 three come from the same Launch27 data, and the two churn numbers come from the same churn events,
 so they always add up.
@@ -7,7 +12,7 @@ so they always add up.
 | Metric | What it answers | Who owns it | Target |
 | --- | --- | --- | --- |
 | **Total churn** (headline) | How many recurring clients did we lose? | Portfolio Operations | Last 12 months to Nov 2026, less 1 pp |
-| **Service churn** | How many did we lose for reasons our service could have affected? | Portfolio Operations / office manager | Last 12 months to Nov 2026, less 1 pp |
+| **Service churn** | How many did we lose after serving them at least once? (old rules: for reasons our service could have affected) | Portfolio Operations / office manager | Last 12 months to Nov 2026, less 1 pp |
 | Prepaid churn | Total churn, prepaid plans only | Portfolio Operations | 4.5% or lower |
 | Pay-as-you-go churn | Total churn, every other recurring plan | Portfolio Operations | 10% or lower (stretch 8.5%) |
 | **First-visit drop-off** | How many clients booked recurring and never got a first clean? | Sales | Not set yet |

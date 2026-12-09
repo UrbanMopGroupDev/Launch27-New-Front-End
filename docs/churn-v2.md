@@ -1,21 +1,20 @@
-# Churn: new definitions (behind a flag)
+# Churn: new definitions
 
-Built beside the current churn rules so the two can be compared month by month. **Production still
-shows the current rules** until the owner approves the switch (Phase 7); dev and QA preview the new
-rules on the scorecard (`KPI_CHURN_MODEL=new`).
+**Live on the scorecard since Phase 7 (Dec 2026)**, in every environment. The old rules are kept only
+for the comparison page and as a rollback. Release notes: `docs/churn-release-notes.md`.
 
 Code: `server/src/kpi/churn-v2.js`. Tests: `server/test/churn-v2.test.js`.
 
-## Turning it on
+## The switch
 
 `KPI_CHURN_MODEL`:
 
-- `current` (production default): the comparison is off; `GET /api/kpi/churn-compare` answers 404.
-- `compare` (dev and QA default): `GET /api/kpi/churn-compare` serves the comparison, read-only.
-  `?month=YYYY-MM` adds that month's detail under the new rules: lost clients, reasons, bridge, and
-  whether the month's end equals the next month's start.
-- `new` (dev and QA default from Phase 5; production at Phase 7): the four churn tiles use these rules,
-  with the client bridge on Total churn; the comparison page stays on.
+- not set, or anything but `current` (default): the four churn tiles use these rules, with the client
+  bridge on Total churn, Reactivations and At risk; `GET /api/kpi/churn-compare` serves the old-vs-new
+  comparison (`?month=YYYY-MM` adds that month's detail). The retired value `compare` reads as this.
+- `current`: **rollback only**. The tiles go back to the old rules and the comparison is off (404).
+
+Dated snapshots (`kpi_month_figures`) are kept per model, so "How it moved" starts fresh under `new`.
 
 Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
 
