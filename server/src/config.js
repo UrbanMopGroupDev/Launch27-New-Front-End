@@ -234,10 +234,11 @@ export function loadConfig(env = process.env) {
     utilizationEmails: String(env.UTILIZATION_EMAILS || '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean),
     // KPI scorecard (Reports → KPI scorecard). Dev and QA: everyone, synthetic data. Production:
     // only these logins (comma-separated); empty = nobody.
-    // Churn under the new definitions (docs/churn-v2.md): 'current' (production default) keeps them
-    // hidden; 'compare' serves the read-only old-vs-new comparison; 'new' (dev and QA default) also
-    // puts the scorecard's churn tiles on the new rules. Production moves to 'new' at Phase 7.
-    kpiChurnModel: ['current', 'compare', 'new'].includes(env.KPI_CHURN_MODEL) ? env.KPI_CHURN_MODEL : isProd ? 'current' : 'new',
+    // Churn rules (docs/churn-v2.md): the new definitions everywhere since Phase 7 (Dec 2026), with
+    // the old-vs-new comparison page kept for reference. KPI_CHURN_MODEL=current is the rollback:
+    // the old rules on the tiles, no comparison. Any other value (including the retired 'compare')
+    // means the new rules.
+    kpiChurnModel: env.KPI_CHURN_MODEL === 'current' ? 'current' : 'new',
     // The one mailbox that receives the monthly Syft management report (read-only, production only).
     kpiSyftMailbox: isProd ? String(env.KPI_SYFT_MAILBOX || '').trim().toLowerCase() || null : null,
     // Live Google reviews (Google Business Profile API, read-only, production only). The OAuth

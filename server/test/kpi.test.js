@@ -709,7 +709,7 @@ describe('kpi service', () => {
     await assert.rejects(kpi.drill({ kpi: 'history:at_risk', month: '2026-09' }), { status: 400 });
     await db.close();
   });
-  test('churn comparison: on in dev, off in production unless KPI_CHURN_MODEL=compare; the scorecard is unchanged', async () => {
+  test('churn comparison: on with the new rules (everywhere since Phase 7), off on the rollback; the scorecard is unchanged', async () => {
     const db = await openDb({});
     const kpi = createKpi({ db, config: loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), log: quiet, now: () => NOW });
     const before = JSON.stringify((await kpi.scorecard()).tiles.map((t) => [t.kpi, t.value]));
@@ -725,8 +725,10 @@ describe('kpi service', () => {
     assert.equal(cmp.detail.num, cmp.detail.service.num + cmp.detail.non_delivery.num);
     assert.equal(JSON.stringify((await kpi.scorecard()).tiles.map((t) => [t.kpi, t.value])), before);
     await assert.rejects(kpi.churnCompare({ month: '2023-12' }), { status: 400 });
-    assert.equal(loadConfig({ APP_ENV: 'production' }).kpiChurnModel, 'current');
-    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'compare' }).kpiChurnModel, 'compare');
+    // Phase 7: production is on the new rules; 'compare' (retired) reads as new; 'current' is the rollback.
+    assert.equal(loadConfig({ APP_ENV: 'production' }).kpiChurnModel, 'new');
+    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'compare' }).kpiChurnModel, 'new');
+    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'current' }).kpiChurnModel, 'current');
     const prod = createKpi({ db, config: { ...loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), kpiChurnModel: 'current' }, log: quiet, now: () => NOW });
     await assert.rejects(prod.churnCompare({}), { status: 404 });
     await db.close();

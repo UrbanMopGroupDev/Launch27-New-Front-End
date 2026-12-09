@@ -119,6 +119,13 @@ cancellation date, and the last cleaner is the one on the client's last complete
   or "Final since". (`GET /api/kpi/drill?kpi=history:<kpi>&month=YYYY-MM`.)
 - **Trends**: 12 months, or "Since Jan 2024" (every month from the first, `trend=all`).
 
+## Churn rules (Phase 7, Dec 2026)
+
+The churn tiles use the new definitions (`docs/churn-v2.md`) everywhere; the tile "i" text describes
+them. Targets re-baseline by themselves: Total and Service are the last 12 months to Nov 2026 under the
+new rules, less 1 pp; Prepaid 4.5% and Pay-as-you-go 10% are fixed. What changed and why the history
+moved: `docs/churn-release-notes.md`. Rollback: `KPI_CHURN_MODEL=current`.
+
 ## Cancellation reasons (Phase 6, Dec 2026)
 
 Reasons picked from the required list (portal Cancel, Needs a reason) are applied to the bookings at each
