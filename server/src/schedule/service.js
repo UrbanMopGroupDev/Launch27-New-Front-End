@@ -657,6 +657,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
   }
 
   // ---------- reads ----------
+  const EXCLUDED = 'Excluded from schedule in Launch27';
   async function need() {
     const s = await load();
     if (!s) throw Object.assign(new Error('The schedule has not been loaded yet. It loads automatically within a few minutes, or click "Refresh now".'), { status: 409 });
@@ -1016,6 +1017,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       if (weekdays?.length && !weekdays.includes(weekday(d))) continue;
       for (const c of pool) {
         if (!c.assignable) continue;
+        if (c.excluded) continue; // excluded from schedule in Launch27: listed in excluded_out
         const w = windowFor(c, d);
         if (!w) continue;
         const gaps = openGaps(w, busyAt(c.id, d), dur);
@@ -1055,6 +1057,8 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     }
     return {
       place_known: place.lat != null,
+      // Cleaners this search could not offer because they are excluded from the schedule in Launch27.
+      excluded_out: pool.filter((c) => c.assignable && c.excluded).map((c) => ({ id: c.id, name: c.name, reason: EXCLUDED })),
       kind: k,
       frequency: FREQ_LABEL[k],
       duration: dur,
