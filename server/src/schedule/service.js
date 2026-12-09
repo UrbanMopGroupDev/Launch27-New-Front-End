@@ -4,6 +4,7 @@ import { SAMPLE_VERSION } from '../mock/launch27.js';
 import { torontoInstant } from '../reports/raise.js';
 import { UTILIZATION } from '../reports/utilization-config.js';
 import { clientId, clientLabel, harmonizePartners, noteHints, partnerOf } from '../commercial/partners.js';
+import { NO_AREA, searchArea, splitByArea, worksIn } from './area.js';
 import {
   FREQ_LABEL, STATUS_LABEL, addDays, areaOf, customerPrefs, cycleWeek, cycleWeeks, daysBetween, fitsDay, frequencyKind,
   isPrepaid, km, localDate, localMinutes, mainCleaner, mondayOf, openGaps, openMinutes, capacityMinutes, breakHit, windowBlocks, resolvePrefs, rulesOut, parseCleaner, rankCleaners, seriesDates,
@@ -649,6 +650,11 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     if (!s) throw Object.assign(new Error('The schedule has not been loaded yet. It loads automatically within a few minutes, or click "Refresh now".'), { status: 409 });
     return s;
   }
+  // Launch27 says where each cleaner works. If it has told us that for nobody (a read that came back
+  // without locations), nobody is filtered by area: better every cleaner than an empty list.
+  const areasKnown = (s) => s.cleaners.some((c) => (c.location_ids || []).length);
+  // Cleaners who can be suggested for this visit: the ones who work in its Launch27 location.
+  const cleanersFor = (s, v) => (v?.location_id && areasKnown(s) ? s.cleaners.filter((c) => worksIn(c, [v.location_id])) : s.cleaners);
   const cleanerOut = (c) => ({ id: c.id, location_ids: c.location_ids || [], lat: c.lat, lng: c.lng, name: c.name, status: c.status, status_label: STATUS_LABEL[c.status], assignable: c.assignable, is_new: c.isNew, gender: c.gender, hours_type: c.hoursType, color: c.color, area: c.area, phone: c.phone, weekly_hours: c.weekly_hours, tags: c.tags, rules: c.rules, stars: c.stars ?? null, ratings_count: c.ratings_count ?? null, created_at: c.created_at ?? null, share: c.share ?? null });
 
   async function status() {
@@ -808,7 +814,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         visits: list.map((x) => visitOut(s, x)),
         projected: list.filter((x) => !x.id).length,
         why,
-        candidates: withCandidates ? rankCleaners(job, s.cleaners, ctx, { limit: 4 }) : [],
+        candidates: withCandidates ? rankCleaners(job, cleanersFor(s, v), ctx, { limit: 4 }) : [],
       });
     }
     out.sort((a, b) => a.first_date.localeCompare(b.first_date));
@@ -930,11 +936,11 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       if (series?.length) {
         const cu = s.customers.get(v?.customer_id);
         const job = { dates: series.map((x) => x.date), start: series[0].start, duration: series[0].duration, place: { lat: series[0].lat, lng: series[0].lng }, kind: series[0].kind, services: series[0].services, prefs: cu?.prefs, mainCleanerId: cu?.main?.id, history: cu?.history, firstDate: series[0].date };
-        suggestions = rankCleaners(job, s.cleaners, ctx, { limit: 4 });
+        suggestions = rankCleaners(job, cleanersFor(s, series[0]), ctx, { limit: 4 });
       } else if (v && ['unassigned', 'outside_hours', 'double_booked', 'different_cleaner', 'cleaner_unavailable', 'moved', 'cleaner_changed'].includes(r.kind) && v.date >= s.today) {
         const cu = s.customers.get(v.customer_id);
         const job = { dates: [v.date], start: v.start, duration: v.duration, place: { lat: v.lat, lng: v.lng }, kind: v.kind, services: v.services, prefs: cu?.prefs, mainCleanerId: cu?.main?.id, history: cu?.history, firstDate: v.date };
-        suggestions = rankCleaners(job, s.cleaners.filter((c) => !v.team_ids.includes(c.id) || r.kind === 'different_cleaner'), ctx, { limit: 4, ignoreKeys: new Set([v.key]) }).filter((x) => !v.team_ids.includes(x.cleaner_id));
+        suggestions = rankCleaners(job, cleanersFor(s, v).filter((c) => !v.team_ids.includes(c.id) || r.kind === 'different_cleaner'), ctx, { limit: 4, ignoreKeys: new Set([v.key]) }).filter((x) => !v.team_ids.includes(x.cleaner_id));
         if (r.kind === 'different_cleaner') suggestions = suggestions.filter((x) => x.cleaner_id === cu?.main?.id);
       }
       const c = r.cleaner_id != null ? s.byId.get(Number(r.cleaner_id)) : null;
@@ -990,10 +996,22 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     const main = cu?.main ? s.byId.get(cu.main.id) || null : null;
     const wantSame = cleaner === 'same';
     const sameApplies = wantSame && !!main;
-    const locSet = Array.isArray(locations) ? new Set(locations.map(Number)) : null;
-    const pool = (sameApplies ? [main] : s.cleaners).filter((c) => !locSet || (c.location_ids || []).some((id) => locSet.has(Number(id))));
     // Rescheduling: the booking being moved (and its projected repeats) doesn't block its own new time.
     const moving = booking_id ? String(booking_id) : null;
+    // Only cleaners who work where the visit is: the booking's Launch27 location, else the
+    // customer's; the business the page shows only when neither is known. Who that leaves out is
+    // sent back with the reason, never dropped silently.
+    // A partner's Launch27 account holds several clients (one per address), so it has no single
+    // customer record here: its visits still say where the account's work is.
+    const acct = !cu && customer_id ? s.visits.filter((v) => Number(v.account_id) === Number(customer_id)) : null;
+    const whose = cu || (acct?.length ? { future: acct.filter((v) => v.date >= s.today), past: acct.filter((v) => v.date < s.today) } : null);
+    const area = areasKnown(s) ? searchArea({ booking: moving ? [...s.future, ...(cu?.past || [])].find((v) => v.key === moving) : null, customer: whose, locations }) : { location_ids: null, source: null };
+    const byArea = splitByArea(sameApplies ? [main] : s.cleaners, area.location_ids);
+    const pool = byArea.pool;
+    const leftOut = [
+      ...byArea.no_area.filter((c) => c.assignable).map((c) => ({ id: c.id, name: c.name, reason: NO_AREA })),
+      ...(sameApplies ? byArea.elsewhere.map((c) => ({ id: c.id, name: c.name, reason: 'Works in another service area' })) : []),
+    ];
     const ignore = moving ? new Set(s.future.filter((v) => v.key === moving || v.key.startsWith(`f${moving}-`)).map((v) => v.key)) : null;
     const busyAt = withHeld(held, (id, d) => { const b = busyFor(s)(id, d); return ignore ? b.filter((v) => !ignore.has(v.key)) : b; });
     const rankCtx = ignore || held?.length ? { ...ctx, busyFor: busyAt } : ctx;
@@ -1051,6 +1069,10 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       cleaner: sameApplies ? 'same' : 'any',
       no_usual: wantSame && !main,
       any_count: anyCount,
+      // Where the search looked, and the cleaners it could not offer because of where they work.
+      area: { location_ids: area.location_ids, source: area.source },
+      left_out: leftOut,
+      other_area: sameApplies ? 0 : byArea.elsewhere.filter((c) => c.assignable).length,
       // The wishes this search applied, so the planner can show them next to the results.
       wishes: wishes ? { prefs: prefsOut(wishes.prefs), source: wishes.source } : null,
       slots,
@@ -1407,7 +1429,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       if (!v || v.team_ids.length || v.date < s.today) continue;
       const cust = s.customers.get(v.customer_id);
       const job = { dates: [v.date], start: v.start, duration: v.duration, place: { lat: v.lat, lng: v.lng }, customerId: v.customer_id, kind: v.kind, services: v.services, prefs: cust?.prefs, mainCleanerId: cust?.main?.id, history: cust?.history, firstDate: v.date };
-      out[key] = rankCleaners(job, s.cleaners, ctx, { limit }).map((c) => ({ cleaner_id: c.cleaner_id, name: c.name, score: c.score, free: c.fits > 0, travel: c.travel, reasons: c.reasons.map((r) => ({ text: r.text, tone: r.tone })) }));
+      out[key] = rankCleaners(job, cleanersFor(s, v), ctx, { limit }).map((c) => ({ cleaner_id: c.cleaner_id, name: c.name, score: c.score, free: c.fits > 0, travel: c.travel, reasons: c.reasons.map((r) => ({ text: r.text, tone: r.tone })) }));
     }
     return out;
   }
