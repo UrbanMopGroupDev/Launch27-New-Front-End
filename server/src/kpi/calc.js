@@ -51,6 +51,16 @@ export function isInstitutional(name, rules = KPI_RULES) {
   const n = norm(name);
   return rules.institutional.some((w) => n.includes(w));
 }
+/**
+ * Residential only: no test entries, institutional clients (partner and program names), or
+ * homemaking / commercial services (the service name, kept on Launch27 syncs from Dec 2026).
+ * Used by churn (new rules), fulfilment, complaints and reviews visit counts (Phase 4, finding d).
+ */
+export function inResidentialScope(b, rules = KPI_RULES) {
+  if (isTest(b.customer, b.cancellation?.reason, rules) || isInstitutional(b.customer, rules)) return false;
+  if (b.service && rules.nonResidentialService.test(b.service)) return false;
+  return true;
+}
 /** Category of a cancellation reason: luxo_transfer | temporary | admin_error | null (none of those). */
 export function reasonCategory(reason, rules = KPI_RULES) {
   return rules.reasonCategories.find((c) => c.pattern.test(String(reason || ''))) || null;
@@ -324,7 +334,7 @@ function churnCalc(ix, month, today, rules, win) {
 
   // Why each counted client left (churn-reason-rules.js): one class and one reason code each.
   // Service churn and the exclusions are worked out from these same events, so they add up.
-  const service = { num: 0, excluded: 0, codes: {}, exclusions: Object.fromEntries(Object.keys(EXCLUSION_CODES).map((k) => [k, 0])), segments: { prepaid: { num: 0, excluded: 0, den: 0 }, payg: { num: 0, excluded: 0, den: 0 } }, never_in_base: 0, mistakes: 0 };
+  const service = { num: 0, excluded: 0, codes: {}, exclusions: Object.fromEntries(Object.keys(EXCLUSION_CODES).map((k) => [k, 0])), segments: { prepaid: { num: 0, excluded: 0, den: 0 }, payg: { num: 0, excluded: 0, den: 0 } }, never_in_base: 0, mistakes: 0, never_served_stated: {}, never_served_stated_total: 0 };
   const neverServed = new Set();
   for (const e of events) {
     if (!e.counted) continue;
@@ -334,6 +344,8 @@ function churnCalc(ix, month, today, rules, win) {
     e.reason_label = REASON_LABELS[e.churn_reason_code];
     const seg = service.segments[segOf.get(e.customer_id)];
     service.codes[e.churn_reason_code] = (service.codes[e.churn_reason_code] || 0) + 1;
+    if (e.churn_reason_code === 'never_served') { service.never_served_stated[e.stated_reason_code] = (service.never_served_stated[e.stated_reason_code] || 0) + 1; service.never_served_stated_total++; }
+    e.stated_reason_label = REASON_LABELS[e.stated_reason_code];
     if (e.signup_text) service.mistakes++;
     if (e.churn_class === 'service') { service.num++; seg.num++; } else { service.excluded++; seg.excluded++; service.exclusions[e.churn_reason_code]++; }
     // Never served: never a real recurring relationship, so out of the starting count too.
@@ -437,7 +449,7 @@ export function fulfilmentRange(ix, from, to, today, rules = KPI_RULES) {
   for (const m of monthsBetween(monthOf(from), monthOf(to))) {
     for (const b of ix.byMonth.get(m) || []) {
       if (b.date < from || b.date > to || b.date >= today) continue;
-      if (isTest(b.customer, b.cancellation?.reason, rules)) continue;
+      if (!inResidentialScope(b, rules)) continue;
       let kind;
       let label;
       let late = null;
@@ -509,13 +521,13 @@ export function complaintsMonth(ix, month, today, rules = KPI_RULES, win = null)
   const add = (r) => rows.push({ ...r, sources: [r.source], counted: true, outcome: 'Counted' });
   const same = (r, customerId, bookingId, date) => r.customer_id === customerId && ((bookingId && r.booking_id === bookingId) || ((!bookingId || !r.booking_id) && daysApart(r.date, date) <= rules.dedupeDays));
   for (const c of [...inWindow(ix.complaintsByMonth, from, to, (x) => x.date)].sort((a, b) => (a.date < b.date ? -1 : 1))) {
-    if (isTest(c.customer, c.summary, rules)) continue;
+    if (isTest(c.customer, c.summary, rules) || isInstitutional(c.customer, rules)) continue;
     const dup = rows.find((r) => same(r, c.customer_id, c.booking_id, c.date));
     if (dup) rows.push({ id: `k${c.id}`, customer_id: c.customer_id, customer: c.customer, date: c.date, booking_id: c.booking_id || null, source: 'Kustomer', sources: ['Kustomer'], detail: c.summary || '', counted: false, outcome: 'Duplicate of another complaint for this visit' });
     else add({ id: `k${c.id}`, customer_id: c.customer_id, customer: c.customer, date: c.date, booking_id: c.booking_id || null, source: 'Kustomer', detail: c.summary || '' });
   }
   for (const b of inWindow(ix.badRatingsByMonth, from, to, (x) => x.rated_at)) {
-    if (isTest(b.customer, null, rules)) continue;
+    if (!inResidentialScope(b, rules)) continue;
     const row = { id: `r${b.id}`, customer_id: b.customer_id, customer: b.customer, date: b.rated_at, booking_id: b.id, source: 'Launch27 rating', detail: b.rating_comment || 'Bottom rating' };
     const here = rows.find((r) => r.counted && same(r, b.customer_id, b.id, b.rated_at));
     // The matching Kustomer complaint may sit in a neighbouring month: still one complaint.
@@ -526,7 +538,7 @@ export function complaintsMonth(ix, month, today, rules = KPI_RULES, win = null)
     } else if (elsewhere) rows.push({ ...row, sources: [row.source], counted: false, outcome: 'Counted in the month of its Kustomer complaint' });
     else add(row);
   }
-  const visits = inWindow(ix.byMonth, from, to, (x) => x.date).filter((b) => b.completed && !b.cancellation && !isTest(b.customer, null, rules)).length;
+  const visits = inWindow(ix.byMonth, from, to, (x) => x.date).filter((b) => b.completed && !b.cancellation && inResidentialScope(b, rules)).length;
   const counted = rows.filter((r) => r.counted);
   // Saved: still booking savedDays after the complaint. Only measurable once that time has passed.
   const measurableOn = addDays(to, rules.savedDays);
@@ -543,7 +555,7 @@ export function complaintsMonth(ix, month, today, rules = KPI_RULES, win = null)
 export function reviewsMonth(ix, month, rules = KPI_RULES, win = null) {
   const from = win?.from || monthStart(month);
   const to = win?.to || monthEnd(month);
-  const visits = inWindow(ix.byMonth, from, to, (x) => x.date).filter((b) => b.completed && !b.cancellation && !isTest(b.customer, null, rules)).length;
+  const visits = inWindow(ix.byMonth, from, to, (x) => x.date).filter((b) => b.completed && !b.cancellation && inResidentialScope(b, rules)).length;
   const manual = win ? null : ix.ds.manualReviews?.[month];
   if (manual) {
     return { month, state: 'ok', manual: true, value: manual.new_reviews, num: manual.new_reviews, rated: manual.new_reviews, avg: manual.avg_rating, rating_sum: manual.avg_rating * manual.new_reviews, alltime_avg: manual.alltime_avg, alltime_count: manual.alltime_count, visits, per100: visits ? (manual.new_reviews / visits) * 100 : null, rows: [] };
@@ -674,8 +686,14 @@ function serviceTile(tile, cur, { rules }) {
   tile.details.push({ label: `Excluded: ${excluded}`, value: Object.keys(EXCLUSION_CODES).map((k) => `${EXCLUSION_SHORT[k]} ${byCode(k)}`).join(' · ') });
   tile.details.push({ label: 'Adjusted starting base', value: `${pctOf(cur.num, adjDen)} · ${cur.num} ÷ ${adjDen} (${rawDen} less ${rawDen - adjDen} never served)${rules.serviceChurnAdjustBase ? ' · shown' : ''}` });
   tile.details.push({ label: 'Unadjusted starting base', value: `${pctOf(cur.num, rawDen)} · ${cur.num} ÷ ${rawDen}${rules.serviceChurnAdjustBase ? '' : ' · shown'}` });
-  const ended = sum((s) => s.codes.plan_ended);
-  tile.details.push({ label: 'Plans ended, not renewed (for Sales renewals)', value: String(ended) });
+  // Finding e: one name, one number. Plan ends are the same count as the Total and Prepaid cards;
+  // cancellations whose reason says "not renewing" are listed apart under their own name.
+  const planEnds = cur.parts.reduce((t, p) => t + (p.plan_ends || 0), 0);
+  const sayNotRenewing = sum((s) => s.codes.plan_ended);
+  tile.details.push({ label: 'Prepaid plans ended, not renewed (for Sales renewals)', value: `${planEnds} · reason says not renewing: ${sayNotRenewing}` });
+  // Finding f: never served beats the reason, but what they said is still shown.
+  const stated = sum((s) => s.never_served_stated_total);
+  if (stated) tile.details.push({ label: 'Never served, by what they said', value: Object.entries(cur.parts.reduce((t, p) => { for (const [k, n] of Object.entries(p.service.never_served_stated || {})) t[k] = (t[k] || 0) + n; return t; }, {})).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${REASON_LABELS[k] || k} ${n}`).join(' · ') });
   const unknown = sum((s) => s.unknown);
   const unknownPct = total ? (unknown / total) * 100 : 0;
   tile.details.push({ label: 'Auto-classified as unknown', value: `${unknown} of ${total} (${unknownPct.toFixed(0)}%)` });
