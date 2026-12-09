@@ -730,7 +730,7 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
                   : ` ${slots.data.customer.main} (usual cleaner) isn't free at those times: try other days or times to keep them.`)}
               </>
             )}
-            {travelNote((slots.data as { travel_left_out?: LeftOut[] }).travel_left_out)}
+            {travelNote(leftOutOf(slots.data))}
           </p>
           <SlotArea area={slots.data.area} leftOut={slots.data.left_out} otherArea={slots.data.other_area} />
           {slots.data.cleaner === 'same' && !slots.data.slots.length && !!slots.data.any_count && (
@@ -757,6 +757,8 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
 
 // Cleaners with nothing offered because the visit is further than they will go (their Launch27 tags).
 type LeftOut = { id: number; name: string; reason: string };
+// Left out by their own travel limit, or by their own pet or smoking rule against this home.
+const leftOutOf = (d: object) => { const x = d as { travel_left_out?: LeftOut[]; home_left_out?: LeftOut[] }; return [...(x.travel_left_out || []), ...(x.home_left_out || [])]; };
 const travelNote = (list?: LeftOut[]) => (list?.length ? ` Not offered: ${list.map((x) => `${x.name} (${x.reason})`).join('; ')}.` : null);
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

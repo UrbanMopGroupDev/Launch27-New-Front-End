@@ -1,6 +1,7 @@
 // Scheduling planner: pure rules. Cleaners, the 4-week cycle, availability, travel, and
 // how a cleaner is ranked for a visit or a whole recurring series.
 
+import { cleanerAvoids, homeClash } from './home-prefs.js';
 const TZ = 'America/Toronto';
 const DAY = 86_400_000;
 const pad = (n) => String(n).padStart(2, '0');
@@ -107,6 +108,8 @@ export function parseCleaner(t) {
       noShort: has(/no\s*2\s*-?\s*hour/),
       confirmFirst: has(/without (the )?cleaner'?s confirmation/),
       afraidOfDogs: has(/afraid of dogs/),
+      // Pets and smoking they can't work around ("Pet allergy", "No cats", "Non-smoking only"): see home-prefs.js.
+      avoids: cleanerAvoids(tags),
       french: has(/french/),
       deepClean: has(/deep clean/),
       moveOut: has(/move in\s*\/\s*out cleaner/) && !has(/^no move/),
@@ -390,13 +393,20 @@ export function openGaps(window, busy = [], min = 120) {
 // job: { dates: [YYYY-MM-DD], start, duration, place: {lat,lng}, customerId, kind, services: [names],
 //        prefs (customerPrefs), mainCleanerId, history: Map(cleanerId -> visits), firstDate }
 // ctx: { windowFor(cleaner, date), busyFor(cleanerId, date), weekLoad(cleanerId, date) -> { booked, capacity }, today }
-//        onTravelLimit?(cleaner, reason): told when a cleaner is left out, on any date, by their own travel limit }
+//        onTravelLimit?(cleaner, reason): told when a cleaner is left out, on any date, by their own travel limit
+//        onHomeClash?(cleaner, reason): told when a cleaner is left out by their own pet or smoking rule }
 export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null } = {}) {
   const out = [];
   for (const c of cleaners) {
     if (!c.assignable) continue;
     if (rulesOut(job.prefs, c)) continue;
     if (job.prefs?.femaleOnly && c.gender !== 'F') continue;
+    // Their own pet or smoking rule against what the home is known to have: never offered, and said why.
+    const clash = homeClash(c.rules.avoids, job.prefs?.home);
+    if (clash) {
+      ctx.onHomeClash?.(c, clash);
+      continue;
+    }
     if (c.rules.noShort && job.duration <= 120) continue;
     const homeKm = km(c, job.place);
     const limited = c.rules.maxTravelKm != null || c.rules.maxTravelMin != null;
