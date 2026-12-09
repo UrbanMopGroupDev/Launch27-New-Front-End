@@ -39,6 +39,7 @@ real messages; only production touches the real Launch27.
 | [docs/sms.md](docs/sms.md) | SMS through Twilio: setup, matching, webhook and recovery, troubleshooting |
 | [docs/kustomer-migration.md](docs/kustomer-migration.md) | Kustomer history: encrypted export, dry-run matching report, the import (every conversation onto someone's Story) |
 | [docs/kustomer-routing.md](docs/kustomer-routing.md) | Queues, routing rules and teams taken from Kustomer: rule order, how conditions translate, what was left out |
+| [docs/service-areas.md](docs/service-areas.md) | Who is offered for a visit: only cleaners who work in the visit's Launch27 location (Find a Slot, planner suggestions, Dispatch), and how the ones left out are shown |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failed deploys, health checks, sign-in problems |
 | [docs/kpi.md](docs/kpi.md) | KPI scorecard: metric definitions, sources, refresh schedule, how to add a brand |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |

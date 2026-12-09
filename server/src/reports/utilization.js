@@ -378,6 +378,7 @@ const FLAG = {
   low_hours: 'Under 60% of their Launch27 weekly hours',
   no_hours: 'No hours set in Launch27',
   no_home: 'No home location (area Unknown)',
+  no_location: 'No service area set in Launch27',
 };
 const FLAG_ORDER = Object.keys(FLAG);
 export const LOW_HOURS_SHARE = 0.6;
@@ -431,6 +432,8 @@ export function dataCheck({ facts, inWin, cleaners = [], source = {}, from = nul
     if (taking && weeklyMin > 0 && reportMin < weeklyMin * LOW_HOURS_SHARE) flags.push('low_hours');
     if (!c.availability_error && taking && !(weeklyH > 0)) flags.push('no_hours');
     if (c.lat == null || c.lng == null) flags.push('no_home');
+    // Taking bookings, but Launch27 has no location for them: no search can place them anywhere.
+    if (taking && !(c.location_ids || []).length) flags.push('no_location');
     rows.push({
       cleaner_id: c.id, name: c.name, status_label: c.status_label || null, taking, area: c.area || 'Unknown',
       home_location: c.lat != null && c.lng != null, weekly_hours: weeklyH, weekly_rows: weekly.length, dated_rows: (c.availability || []).length - weekly.length,
