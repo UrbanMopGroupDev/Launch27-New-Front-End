@@ -3,6 +3,7 @@
 
 import { TIMEZONE } from '../format';
 import { overTravelLimit, parseTravelLimits } from './travelLimits';
+import { noArea } from './dispatchArea';
 
 type BookedItem = { id?: number; name?: string; quantity?: number };
 
@@ -277,5 +278,5 @@ export function rankCandidates(
       const overLimit = overTravelLimit({ name: cleanTitle(team.title), limits, transit }, km);
       return { team, fit, note, km, origin, travelMin, bookedMin, overLimit };
     })
-    .sort((a, b) => rank(a) - rank(b) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
+    .sort((a, b) => rank(a) - rank(b) || Number(noArea(a.team)) - Number(noArea(b.team)) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
 }
