@@ -33,7 +33,7 @@ export const SERVICE_CODES = {
   policy: 'Policy',
   cleaner_change: 'Cleaner change',
   paused_no_need: 'Paused / no need',
-  plan_ended: 'Plan ended, not renewed',
+  plan_ended: 'Not renewing (from the reason)',
   unknown: 'Unknown',
 };
 
@@ -65,7 +65,7 @@ export const SERVICE_RULES = [
   { key: 'policy', code: 'policy', pattern: /cancell?ation (policy|fee|timeframe|window|rule)|\b48[- ]?(h|hr|hrs|hour)s?\b|late cancell?ation fee|our minimum|minimum (is|of) \d/i },
   // A capitalised name after "wait for" / "expecting" ("Will wait for Sam", "expecting Robin"): no /i on that part.
   { key: 'cleaner_change', code: 'cleaner_change', pattern: [/\b[Ww]ait(ing)? for [A-Z][a-z]+|\b[Ee]xpecting [A-Z][a-z]+/, /preferred cleaner|specific cleaner|regular cleaner|same cleaner|consistency|different (assignment of )?cleaners?|not ready for new cleaners|(does not|doesn't|don't) want (another|a new|a different) cleaner|declined a new cleaner/i] },
-  { key: 'availability', code: 'availability_capacity', pattern: /cleaner (is )?(not |un)available|no (available |replacement )?(\w+ )?cleaners?\b|replacement cleaner|exhausted (our )?available|arrival (time|window)|arrival (doesn't|does not|won't) work|time (slot|window) (doesn't|does not|didn't) work|(doesn't|does not|don't|won't) (work|fit) (for us|our schedule)|schedule (doesn't|does not|won't) (fit|work)|no availability/i },
+  { key: 'availability', code: 'availability_capacity', pattern: /cleaner (is )?(not |un)available|no (available |replacement )?(\w+ )?cleaners?\b|replacement cleaner|exhausted (our )?available|arrival (time|window)|arrival (doesn't|does not|won't) work|time (slot|window) (doesn't|does not|didn't) work|(doesn't|does not|don't|won't) (work|fit) (for us|our schedule)|schedule (doesn't|does not|won't) (fit|work)|no availability|\bnot available\b|\bunavailable\b|\bavailability\b|\b(time|day|date|slot)s? (do(es)?n'?t|does not|won'?t) work|schedule (conflict|change)|work(ing)? hours|shift work/i },
   { key: 'plan_ended', code: 'plan_ended', pattern: /prepaid plan ended|not (be )?renew|finished (all )?(the |her |his |their )?prepaid|prepaid (package|plan) (used up|ended|finished)/i },
   { key: 'paused', code: 'paused_no_need', pattern: /not (required|needed|need)|no (longer )?(need|require)|don'?t need|do not need|no need|suspend|\bpause|\baway\b|not ready|for the time being|for now|at the moment|right now|taking a break|not in town|out of town|(personal|own|old) (cleaner|maid)|housekeeper|friend will be doing|clean(ing)? (on )?(her|his|their|my|our) own|herself|himself|themselves|resume|restart/i },
   { key: 'quality_competitor', code: 'quality', pattern: /(another|other|new|different) (cleaning )?(service|company|provider|cleaners?)\b|try another/i },
@@ -102,8 +102,9 @@ export const isSignupMismatch = (reason) => matchReason(reason)?.code === 'signu
  * `completedBefore` is the client's completed visits on or before the churn date.
  */
 export function classifyChurn({ reason, completedBefore }) {
-  if (!completedBefore) return { churn_class: 'excluded', churn_reason_code: 'never_served', matched_rule: 'never_served' };
   const rule = matchReason(reason);
+  // Never served still keeps what the client said (finding f: "too expensive" before any clean).
+  if (!completedBefore) return { churn_class: 'excluded', churn_reason_code: 'never_served', matched_rule: 'never_served', stated_reason_code: rule?.code || 'unknown' };
   const code = rule?.code || 'unknown';
-  return { churn_class: code in EXCLUSION_CODES ? 'excluded' : 'service', churn_reason_code: code, matched_rule: rule?.key || 'none' };
+  return { churn_class: code in EXCLUSION_CODES ? 'excluded' : 'service', churn_reason_code: code, matched_rule: rule?.key || 'none', stated_reason_code: code };
 }

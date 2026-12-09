@@ -85,6 +85,27 @@ The windows are `temporaryReturnDays` (90) and `temporaryGapDays` (60) in `KPI_R
 Test and institutional clients are also left out of the base. The event is dated by the
 cancellation date, and the last cleaner is the one on the client's last completed visit.
 
+**Phase 4 fixes (Dec 2026).**
+
+- **Residential only in visit counts (d).** Service fulfilment, the complaint rate's visits and reviews per
+  100 visits leave out test entries, institutional clients and visits whose Launch27 service is homemaking
+  or commercial (`inResidentialScope`, `nonResidentialService`). The service name is kept from Launch27
+  syncs from Dec 2026; older visits are filtered by client name only. Complaints from institutional
+  clients are left out too.
+- **"Prepaid plans ended" is one number (e).** The Service churn card shows the same count as the Total and
+  Prepaid cards (plans that ran out), and beside it, under its own name, the cancellations whose reason
+  says "not renewing" (reason code "Not renewing (from the reason)").
+- **Never served keeps what the client said (f).** Never served still wins the reason code, but each event
+  keeps its stated reason (`stated_reason_code`), and the Service churn card lists "Never served, by what
+  they said" (e.g. Price 3).
+- **Scheduling reasons (g).** "Not available", "unavailable", "the time doesn't work", schedule change, work
+  hours and shift work count as Availability / capacity, not Unknown.
+- **Customer insights (h).** Customer insights uses the scorecard's meaning of recurring (weekly, biweekly,
+  triweekly, monthly or prepaid; never one-time), and marks test and partner clients "Not in the KPI
+  scorecard". Two differences stay by design: Customer insights is today's list (a recurring booking
+  ahead), the scorecard is a month (a booking in the month); and Customer insights' "At risk" (no clean
+  for 45 days) are still clients on the scorecard until they are lost.
+
 ## Periods
 
 - **Month**: any month from January 2024, including the month in progress (shown "to date").

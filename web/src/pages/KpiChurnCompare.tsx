@@ -46,9 +46,11 @@ export function KpiChurnComparePage() {
   const rows = useMemo(() => (d ? [...d.rows].reverse() : []), [d]);
   const found = useMemo(() => {
     if (!d) return [];
-    const names = search.split(/[\n,;]+/).map((x) => x.trim().toLowerCase()).filter((x) => x.length >= 2);
+    // Spaces don't count: Launch27 names can carry double spaces ("Kathleen  Eagen").
+    const norm = (x: string) => x.toLowerCase().replace(/\s+/g, ' ').trim();
+    const names = search.split(/[\n,;]+/).map(norm).filter((x) => x.length >= 2);
     if (!names.length) return [];
-    return d.clients.filter((c) => names.some((n) => String(c.customer).toLowerCase().includes(n)));
+    return d.clients.filter((c) => names.some((n) => norm(String(c.customer)).includes(n)));
   }, [d, search]);
   const repeats = useMemo(() => (d ? d.clients.filter((c) => c.old.length > 1) : []), [d]);
   return (

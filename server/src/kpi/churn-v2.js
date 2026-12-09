@@ -16,7 +16,7 @@
 // cancellations entered by mistake (admin error).
 // Residential only: test entries, institutional and homemaking clients are left out everywhere.
 import { KPI_RULES } from './config.js';
-import { addDays, dayOf, monthOf, monthStart, monthEnd, monthsBetween, isRecurring, isTest, isInstitutional, reasonCategory, churnSegment } from './calc.js';
+import { addDays, dayOf, monthOf, monthStart, monthEnd, monthsBetween, isRecurring, inResidentialScope, reasonCategory, churnSegment } from './calc.js';
 import { matchReason } from './churn-reason-rules.js';
 
 // Reason groups shown under Service churn. The first eight are the owner's list plus scheduling
@@ -31,28 +31,18 @@ export const V2_REASONS = {
   nonpayment: 'Non-payment',
   scheduling: 'Scheduling or availability',
   policy: 'Policy (cancellation fees, minimums)',
-  plan_ended: 'Prepaid plan ended, not renewed',
+  plan_ended: 'Plan not renewed (plan ended, or the reason says so)',
   unknown: 'Unknown',
 };
 const FROM_RULE_CODE = { quality: 'quality_cleaner', cleaner_change: 'quality_cleaner', price: 'price_budget', paused_no_need: 'pause_no_need', signup_mismatch: 'signup_mismatch', moved_away: 'moved', nonpayment_blacklist: 'nonpayment', availability_capacity: 'scheduling', policy: 'policy', plan_ended: 'plan_ended' };
-// Words the current rules miss (finding g). Checked only when no other rule matched.
-const SCHEDULING_EXTRA = /\bnot available\b|\bunavailable\b|\bavailability\b|\b(time|day|date|slot)s? (do(es)?n'?t|does not|won'?t) work|schedule (conflict|change)|work(ing)? hours|shift work/i;
-
 export function reasonGroup(text) {
   const rule = matchReason(text);
-  if (rule) return FROM_RULE_CODE[rule.code] || 'unknown';
-  if (SCHEDULING_EXTRA.test(String(text || '').replace(/[‘’]/g, "'"))) return 'scheduling';
-  return 'unknown';
+  return rule ? FROM_RULE_CODE[rule.code] || 'unknown' : 'unknown';
 }
 
 export const LOSS_KINDS = { cancelled_all: 'Cancelled all future visits', no_clean_90: 'No completed clean for 90 days', prepaid_ended: 'Prepaid plan ended, nothing else booked' };
 
-/** Residential scope: no test entries, institutional or homemaking clients, no homemaking or commercial services. */
-export function inResidentialScope(b, rules = KPI_RULES) {
-  if (isTest(b.customer, b.cancellation?.reason, rules) || isInstitutional(b.customer, rules)) return false;
-  if (b.service && /homemaking|commercial|janitorial/i.test(b.service)) return false;
-  return true;
-}
+export { inResidentialScope };
 
 const cancelDay = (b) => (b.cancellation ? dayOf(b.cancellation.at) : null);
 // The day a booking first counts: its visit date, or the day it was cancelled if that was earlier.
@@ -140,14 +130,15 @@ function followClient(list, today, rules) {
     const segment = c.kind === 'prepaid_ended' ? 'prepaid' : c.booking ? churnSegment(c.booking.frequency) : segmentAt(c.day);
     const event = { ...c, reversed: false, provisional: c.kind !== 'no_clean_90' && today < window, completed_before: completedBy(c.day), segment };
     (c.kind === 'transfer' ? out.transfers : out.losses).push(event);
-    // Back after the window (or, for no_clean_90, any later visit): a reactivation. It takes a
-    // visit that is still on, or a booking made after the loss: the rest of a cancelled plan, or a
-    // leftover booking cancelled later, is not a return.
+    // Back after the window (or, for no_clean_90, after the loss): a reactivation, on the day of
+    // their next completed recurring clean. A booking alone is not a return: Launch27 keeps making
+    // new booking records for a plan, so a lost client's old plan would look like a comeback, and
+    // cancelling it would count them lost a second time (Phase 3: 16 clients lost twice in 3 months).
     const after = c.kind === 'no_clean_90' ? c.day : window;
-    const next = recurring.filter((b) => firstDay(b) > after && (isLive(b) || (b.created_at && dayOf(b.created_at) > c.day))).sort((a, b) => (firstDay(a) < firstDay(b) ? -1 : 1))[0];
-    out.outs.push({ from: c.day, to: next ? firstDay(next) : null, kind: c.kind });
+    const next = recurring.filter((b) => b.completed && b.date > after && b.date <= today).sort((a, b) => (a.date < b.date ? -1 : 1))[0];
+    out.outs.push({ from: c.day, to: next ? next.date : null, kind: c.kind });
     if (!next) break;
-    start = firstDay(next);
+    start = next.date;
     out.activations.push({ day: start, kind: 'reactivated' });
   }
   return out;

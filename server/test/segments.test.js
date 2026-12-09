@@ -118,6 +118,15 @@ describe('segments: rules', () => {
     assert.equal(seg(8).segment, 'recurring');
   });
 
+  test('the scorecard\'s meaning of recurring; test and partner clients marked (finding h)', () => {
+    const one = (freq, name) => classify([slimBooking(bk(70, '2026-10-20', freq, 200, { name })), slimBooking(bk(70, '2026-11-17', freq, 200, { name }))], TODAY);
+    assert.equal(one('Biweekly - 10% off').segment, 'recurring');
+    assert.equal(one('Prepaid Biweekly').segment, 'recurring');
+    assert.equal(one('Custom').segment, 'repeat', 'a frequency the scorecard does not count as recurring');
+    assert.ok(one('Biweekly - 10% off', 'Carefor Health').traits.includes('not_in_kpi'));
+    assert.ok(one('Biweekly - 10% off', 'QA Test Client').traits.includes('not_in_kpi'));
+    assert.ok(!one('Biweekly - 10% off', 'Ada Example').traits.includes('not_in_kpi'));
+  });
   test('traits stack: prepaid, converted, new on a plan, VIP, cancelled', () => {
     assert.deepEqual(seg(8).traits.sort(), ['converted', 'newplan', 'prepaid', 'vip']);
     assert.deepEqual(seg(1).traits, []);
