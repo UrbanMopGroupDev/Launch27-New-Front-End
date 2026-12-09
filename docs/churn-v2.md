@@ -37,14 +37,19 @@ Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
 
 - Each client is followed through time once. A client is lost at most once and leaves the following
   months' base, until they come back.
-- Back after the 90 days: a **reactivation**, counted apart from new clients.
+- Back after the 90 days (day 91 on): a **reactivation**, counted apart from new clients (owner
+  confirmed, Dec 2026). It will get its own, lower card on the scorecard (Phase 5).
 - No exemption for pauses. (A recorded return date will create a follow-up reminder only: Phase 6.)
 - A loss is **provisional** until 90 days after it (the client can still come back and reverse it).
 
-**Base** for a month: unique residential recurring clients with a booking in the month (not cancelled
-before the 1st), less anyone already lost; **plus anyone lost in the month who had no booking in it**
-(a client lost to 90 days with no clean usually has none). Without this, a lost client could be in the
-numerator and not the base.
+**Base** for a month: every residential recurring client who was a client at some point in the month:
+a client on the 1st (not lost or transferred before it), plus new and reactivated clients that month.
+Clients already lost are out. A client stays a client until they are lost, so a client with no booking
+this month who isn't lost yet (fewer than 90 days since their last clean) is in it. Every client lost in
+the month is in it. Owner's decision, Dec 2026: the base uses the same meaning of "client" as the
+losses, so the rate is neither inflated (base too small) nor diluted.
+
+The comparison shows how many clients in the base had no booking in the month (`no_booking_in_month`).
 
 **Residential only**, every month: test entries, institutional clients (partner and program names), and
 bookings whose service is homemaking or commercial are left out. The service name is read from new
@@ -58,8 +63,8 @@ Launch27 syncs; older rows without it are kept unless the client is institutiona
 - Total = Service + Non-delivery, always.
 - **Prepaid** and **Pay-as-you-go**: the same rules, split by the plan the client left.
 - **Reasons** under Service churn, as counts: Quality or cleaner, Price or budget, Pause or no longer
-  needed, Sign-up mismatch, Moved, Non-payment, Unknown; plus three kept apart rather than forced into
-  another group: Scheduling or availability, Policy, Prepaid plan ended. Sign-up mismatch counts as
+  needed, Sign-up mismatch, Moved, Non-payment, Unknown; plus three kept apart (owner's decision, Dec
+  2026): Scheduling or availability, Policy, Prepaid plan ended. Sign-up mismatch counts as
   churn and stays tagged.
 - **Bridge**: clients at the start + new + reactivated − lost − transferred = clients at the end; the
   end is the next month's start.

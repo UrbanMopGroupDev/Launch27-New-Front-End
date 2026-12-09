@@ -45,6 +45,14 @@ describe('churn, new definitions', () => {
     assert.equal(june.lost[0].day, addDays('2026-03-30', 90));
   });
 
+  test('base: everyone who was a client in the month, booking or not; never a client already lost', () => {
+    // Cy's last clean is 2026-03-30: still a client in April, May and June (lost 2026-06-28), with no bookings.
+    const data = ix([...plan(1, 'Ada Example', '2026-01-05', '2026-12-28'), ...plan(3, 'Cy Example', '2026-01-05', '2026-03-30')]);
+    for (const m of ['2026-04', '2026-05', '2026-06']) assert.equal(churnMonthV2(data, m, TODAY).den, 2, m);
+    assert.equal(churnMonthV2(data, '2026-05', TODAY).no_booking_in_month, 1);
+    assert.equal(churnMonthV2(data, '2026-07', TODAY).den, 1);
+  });
+
   test('one cancelled visit is not a loss', () => {
     const list = plan(4, 'Di Example', '2026-01-05', '2026-12-28');
     list[10] = { ...list[10], completed: false, cancellation: cx(addDays(list[10].date, -1), 'Sick') };

@@ -91,7 +91,7 @@ function followClient(list, today, rules) {
     return churnSegment((before.length ? before[before.length - 1] : recurring[0]).frequency);
   };
 
-  const out = { activations: [], losses: [], transfers: [], outs: [], untyped: cancelDays.filter((e) => !e.typed).length };
+  const out = { activations: [], losses: [], transfers: [], outs: [], untyped: cancelDays.filter((e) => !e.typed).length, segmentAt };
   const first = recurring.reduce((m, b) => (firstDay(b) < m ? firstDay(b) : m), '9999-12-31');
   let start = first; // active since
   out.activations.push({ day: start, kind: 'new' });
@@ -175,10 +175,10 @@ const outOn = (t, d) => t.outs.some((o) => o.from <= d && (o.to == null || d < o
 
 /**
  * One month under the new definitions.
- * Base: residential clients with a recurring booking in the month (not cancelled before the 1st)
- * that falls while they are a client, less anyone already lost; plus anyone lost in the month
- * (so every lost client is in the base: a client lost to 90 days with no clean often has no
- * booking that month). Total = service + non-delivery, always.
+ * Base: every residential recurring client who was a client at some point in the month: a client
+ * on the 1st (not lost or transferred before it), plus new and reactivated clients that month.
+ * Clients already lost are out; every client lost in the month is in it, whether or not they had
+ * a booking that month (owner's decision, Dec 2026). Total = service + non-delivery, always.
  */
 export function churnMonthV2(ix, month, today, rules = KPI_RULES) {
   const { clients } = churnTimeline(ix, today, rules);
@@ -188,7 +188,7 @@ export function churnMonthV2(ix, month, today, rules = KPI_RULES) {
   const base = new Map();
   let reversed = 0;
   let transfers = 0;
-  let addedForLoss = 0;
+  let noBooking = 0;
   const bridge = { start: 0, new: 0, reactivated: 0, lost: 0, transferred: 0, end: 0 };
   for (const [id, t] of clients) {
     const isActive = (d) => t.activations.some((a) => a.day <= d) && !outOn(t, d);
@@ -202,18 +202,17 @@ export function churnMonthV2(ix, month, today, rules = KPI_RULES) {
       lost.push({ customer_id: id, customer: t.customer, ...l, booking: undefined, booking_id: l.booking?.id ?? null, service_date: l.booking?.date ?? null, frequency: l.booking?.frequency ?? '', cancelled_by: l.booking?.cancellation ? (l.booking.cancellation.by === 'staff' ? `Staff${l.booking.cancellation.by_name ? ` (${l.booking.cancellation.by_name})` : ''}` : 'Client') : '', cancel_type: l.booking?.cancellation?.type || '', class: l.completed_before > 0 ? 'service' : 'non_delivery', reason_group: l.kind === 'prepaid_ended' ? 'plan_ended' : reasonGroup(l.reason) });
     }
   }
-  // Base.
-  for (const b of ix.byMonth.get(month) || []) {
-    if (b.customer_id == null || !isRecurring(b.frequency, rules) || !inResidentialScope(b, rules)) continue;
-    if (b.cancellation && cancelDay(b) < from) continue;
-    const t = clients.get(b.customer_id);
-    if (!t || outOn(t, b.date)) continue; // a leftover booking of a lost client
-    if (!base.has(b.customer_id)) base.set(b.customer_id, { customer_id: b.customer_id, customer: b.customer, segment: churnSegment(b.frequency) });
+  // Base: a client at some point in the month, under the plan they were on at its end (or left).
+  const booked = new Set();
+  for (const b of ix.byMonth.get(month) || []) if (!(b.cancellation && cancelDay(b) < from)) booked.add(b.customer_id);
+  for (const [id, t] of clients) {
+    const onFirst = t.activations.some((a) => a.day < from) && !outOn(t, addDays(from, -1));
+    const joined = t.activations.some((a) => a.day >= from && a.day <= to);
+    if (!onFirst && !joined) continue;
+    base.set(id, { customer_id: id, customer: t.customer, segment: t.segmentAt(to) });
+    if (!booked.has(id)) noBooking++;
   }
-  for (const l of lost) {
-    if (!base.has(l.customer_id)) { base.set(l.customer_id, { customer_id: l.customer_id, customer: l.customer, segment: l.segment }); addedForLoss++; }
-    else base.get(l.customer_id).segment = l.segment; // a lost client sits in the base under the plan they left
-  }
+  for (const l of lost) base.get(l.customer_id).segment = l.segment; // a lost client sits in the base under the plan they left
   bridge.end = bridge.start + bridge.new + bridge.reactivated - bridge.lost - bridge.transferred;
   const den = base.size;
   const pct = (n, d) => (d ? (n / d) * 100 : null);
@@ -241,7 +240,7 @@ export function churnMonthV2(ix, month, today, rules = KPI_RULES) {
     provisional: count((l) => l.provisional),
     reversed,
     transfers,
-    added_for_loss: addedForLoss,
+    no_booking_in_month: noBooking,
     bridge,
     lost,
     base: [...base.values()],
@@ -264,7 +263,7 @@ export function churnCompare(ix, today, { churnMonth, serviceChurn, churnForSegm
     return {
       month: m,
       old: { lost: o.num, base: o.den, total: r1(o.value), service_lost: s.num, service_base: s.den, service: r1(s.value), prepaid_lost: p.num, prepaid_base: p.den, prepaid: r1(p.value), payg_lost: g.num, payg_base: g.den, payg: r1(g.value), non_delivery_lost: o.service.exclusions.never_served, non_delivery: r1(o.den ? (o.service.exclusions.never_served / o.den) * 100 : null) },
-      new: { lost: n.num, base: n.den, total: r1(n.value), service_lost: n.service.num, service: r1(n.service.value), non_delivery_lost: n.non_delivery.num, non_delivery: r1(n.non_delivery.value), prepaid_lost: n.segments.prepaid.num, prepaid_base: n.segments.prepaid.den, prepaid: r1(n.segments.prepaid.value), payg_lost: n.segments.payg.num, payg_base: n.segments.payg.den, payg: r1(n.segments.payg.value), provisional: n.provisional, reversed: n.reversed, transfers: n.transfers, added_for_loss: n.added_for_loss },
+      new: { lost: n.num, base: n.den, total: r1(n.value), service_lost: n.service.num, service: r1(n.service.value), non_delivery_lost: n.non_delivery.num, non_delivery: r1(n.non_delivery.value), prepaid_lost: n.segments.prepaid.num, prepaid_base: n.segments.prepaid.den, prepaid: r1(n.segments.prepaid.value), payg_lost: n.segments.payg.num, payg_base: n.segments.payg.den, payg: r1(n.segments.payg.value), provisional: n.provisional, reversed: n.reversed, transfers: n.transfers, no_booking_in_month: n.no_booking_in_month },
     };
   });
   return { rows, flags: { cancellation_days_without_type: untyped, bookings_without_client: skipped } };
