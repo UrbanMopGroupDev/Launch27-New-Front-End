@@ -2,6 +2,7 @@
 // visits outside a cleaner's hours, and ranks cleaners for a booking (free → working → nearest).
 
 import { TIMEZONE } from '../format';
+import { noArea } from './dispatchArea';
 
 type BookedItem = { id?: number; name?: string; quantity?: number };
 
@@ -230,5 +231,5 @@ export function rankCandidates(
       }
       return { team, fit, note, km: distanceKm(team, booking.address || {}), bookedMin };
     })
-    .sort((a, b) => order[a.fit] - order[b.fit] || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
+    .sort((a, b) => order[a.fit] - order[b.fit] || Number(noArea(a.team)) - Number(noArea(b.team)) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
 }

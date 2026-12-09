@@ -7,6 +7,7 @@ import { segmentsApi } from '../segments/api';
 import { assignAsking, scheduleApi, type Candidate, type Change, type ChangeKind, type ClientPrefs, type Overview, type Series, type Slot, type Visit } from '../schedule/api';
 import { FreqPill, Reasons, ScheduleStatus, niceDate, CleanerDot } from '../schedule/ui';
 import { DROP_REASONS, reportsApi } from '../reports/api';
+import { useLocations } from '../hooks';
 
 type Tab = 'changes' | 'capacity' | 'continuity' | 'find';
 const TABS: [Tab, string][] = [['changes', 'Changes to handle'], ['capacity', 'Capacity'], ['continuity', 'Same cleaner'], ['find', 'Find a slot']];
@@ -557,10 +558,32 @@ function ContinuityTab() {
   );
 }
 
+// Which cleaners the search looked at, and who it left out because of where they work.
+function SlotArea({ area, leftOut, otherArea }: { area?: { location_ids: number[] | null; source: 'booking' | 'customer' | 'view' | null }; leftOut?: { id: number; name: string; reason: string }[]; otherArea?: number }) {
+  const locations = useLocations();
+  if (!area?.location_ids?.length) return null;
+  const names = area.location_ids.map((id) => (locations.data || []).find((l) => l.id === id)?.name || `location ${id}`).join(', ');
+  const why = area.source === 'booking' ? "the booking's location" : area.source === 'customer' ? "where this client's visits are" : 'the business you are viewing';
+  return (
+    <div className="sch-area small">
+      <span className="muted">
+        Only cleaners who work in <b>{names}</b> ({why}){otherArea ? `. ${otherArea} who work${otherArea === 1 ? 's' : ''} elsewhere ${otherArea === 1 ? "isn't" : "aren't"} offered` : ''}.
+      </span>
+      {(leftOut || []).map((c) => (
+        <span key={c.id} className="sch-reason t-warn" title="Not offered in this search">
+          <Link to={`/schedule/cleaner/${c.id}`}>{c.name}</Link>: {c.reason}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 // ---------- find a slot ----------
 const DAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat']] as const;
 export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: { id: number; name: string }; reschedule?: Reschedule }) {
   const navigate = useNavigate();
+  // The business being viewed: where to look only when the visit's own location isn't known.
+  const brand = useBrand();
   const [customer, setCustomer] = useState<{ id: number; name: string } | null>(presetCustomer || null);
   const [q, setQ] = useState('');
   const [hours, setHours] = useState(reschedule?.hours || 3);
@@ -572,7 +595,7 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
   // Asked when a client is picked (e.g. rescheduling): their usual cleaner only, or anyone.
   const [who, setWho] = useState<'same' | 'any' | null>(null);
   const search = useQuery({ queryKey: ['schedule', 'customer-search', q], queryFn: () => segmentsApi.customers({ q, limit: 6 }), enabled: q.trim().length >= 2 && !customer });
-  const slots = useMutation({ mutationFn: (override?: 'same' | 'any') => scheduleApi.findSlots({ customer_id: customer?.id, duration: Math.round(hours * 60), kind, from: from || undefined, weekdays: days.length ? days : undefined, earliest: time === 'pm' ? 12 * 60 : 0, latest: time === 'am' ? 12 * 60 + 30 : 24 * 60, cleaner: (override ?? who) === 'same' ? 'same' : 'any', booking_id: reschedule?.bookingId }) });
+  const slots = useMutation({ mutationFn: (override?: 'same' | 'any') => scheduleApi.findSlots({ customer_id: customer?.id, duration: Math.round(hours * 60), kind, from: from || undefined, weekdays: days.length ? days : undefined, earliest: time === 'pm' ? 12 * 60 : 0, latest: time === 'am' ? 12 * 60 + 30 : 24 * 60, cleaner: (override ?? who) === 'same' ? 'same' : 'any', booking_id: reschedule?.bookingId, locations: brand.locationIds ?? undefined }) });
   const needWho = !!customer && !who;
   const anyInstead = () => { setWho('any'); slots.mutate('any'); };
   const moveTo = (s: Slot) => {
@@ -659,6 +682,7 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
               </>
             )}
           </p>
+          <SlotArea area={slots.data.area} leftOut={slots.data.left_out} otherArea={slots.data.other_area} />
           {slots.data.cleaner === 'same' && !slots.data.slots.length && !!slots.data.any_count && (
             <button className="secondary sch-any-instead" onClick={anyInstead}>Show slots with any cleaner</button>
           )}
