@@ -48,6 +48,11 @@ export const KPI_RULES = {
   // The return window. Back on a recurring visit within this many days of cancelling (or of the
   // last prepaid visit) = not permanent churn; no return by then = permanent churn.
   temporaryReturnDays: 90,
+  // New churn definitions (churn-v2.js, docs/churn-v2.md): 'current' keeps the scorecard on the
+  // rules above; 'compare' also shows the new figures beside them; 'new' switches the scorecard
+  // (not built yet: Phase 7). Overridden by KPI_CHURN_MODEL.
+  churnModel: 'current',
+  inactiveDays: 90, // no completed clean for this many days = lost; back within it = the loss is reversed
   // Temporary churn = back inside the return window after more than this many days between
   // cleans. A shorter gap is a skipped or moved visit, not churn of either kind.
   temporaryGapDays: 60,

@@ -2529,6 +2529,8 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-ret.booking { color: var(--ok); }
 .ct-cust-past { margin-top: 12px; }
 .ct-cust-foot { margin-top: 8px; }
+.sc-compare-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.sc-page tr.selected td { background: var(--panel-2, rgba(0,0,0,0.04)); }
 
 /* "Client wants another day or time? Reschedule" on the next visit */
 .move-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 6px 10px; border: 1px dashed var(--line, #cbd5e1); border-radius: 8px; }
