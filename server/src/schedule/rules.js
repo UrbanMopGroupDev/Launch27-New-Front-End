@@ -106,7 +106,7 @@ export function parseCleaner(t) {
       deepClean: has(/deep clean/),
       moveOut: has(/move in\s*\/\s*out cleaner/) && !has(/^no move/),
       recurringBest: has(/recurring/),
-      doNotPair: lc.map((x) => x.match(/do not pair with\s+(.+)/)).filter(Boolean).map((m) => m[1].trim()),
+      doNotPair: lc.map((x) => x.match(/(?:do\s*not|don[’']?t|never)\s+pair\s+(?:up\s+)?with\s*:?\s*(.+)/)).filter(Boolean).map((m) => m[1].trim()),
     },
   };
 }
@@ -335,6 +335,8 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
   for (const c of cleaners) {
     if (!c.assignable) continue;
     if (rulesOut(job.prefs, c)) continue;
+    // Joining cleaners already on the visit (job.withIds): never one tagged "do not pair with" any of them.
+    if (job.withIds?.some((id) => id !== c.id && ctx.pairs?.with?.get(c.id)?.has(id))) continue;
     if (job.prefs?.femaleOnly && c.gender !== 'F') continue;
     if (c.rules.noShort && job.duration <= 120) continue;
     const homeKm = km(c, job.place);

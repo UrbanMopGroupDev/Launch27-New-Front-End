@@ -1468,6 +1468,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       keepFresh(req);
       res.json(await schedule.overview({ locations: brandLocs(req) }));
     }));
+    r.get('/schedule/pairs', sched(async (req, res) => res.json((await schedule.cleaners()).pairs)));
     r.get('/schedule/cleaners', sched(async (req, res) => res.json(await schedule.cleaners())));
     r.get('/schedule/team-availability', sched(async (req, res) => res.json(await schedule.teamAvailability({ from: req.query.from ? String(req.query.from) : null, days: req.query.days }))));
 

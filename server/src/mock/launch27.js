@@ -80,11 +80,13 @@ const dateOf = (index) => new Date(DAY0 + index * 86_400_000).toISOString().slic
 // 14-16: homemaking cleaners for the commercial partners and hospital programs.
 const TEAM_CODES = ['(1)(F)', '(1)(M)', '(1)(F)(FT)', '(1)(F)', '(2)(F)', '(1)(M)(PT)', '(1)(F)', '(2)(M)', '(1)(F)(PT)', '(3)(F)', '(1)(M)', 'ON HOLD(1)(F)', '(X)(1)(M)', '(1)(F)', '(1)(F)(FT)', '(1)(F)', '(2)(F)(FT)'];
 const TEAM_TAGS = [
-  ['Own Equipment', 'Vehicle', 'Female', 'Best for homemaking/recurring clients'],
+  // "Do not pair with": Avery and Quinn (the third cleaner) must not share a visit.
+  ['Own Equipment', 'Vehicle', 'Female', 'Best for homemaking/recurring clients', 'Do not pair with Quinn'],
   ['Own Equipment', 'Vehicle', 'Male', 'Can take last minute bookings'],
   ['Own Equipment', 'Vehicle', 'Female', 'Speaks French'],
   ['Own Equipment', 'Public transit', 'Female'],
-  ['Own Equipment', 'Vehicle', 'Female'],
+  // A name no cleaner has: listed in the Data check as a tag to fix.
+  ['Own Equipment', 'Vehicle', 'Female', 'Do not pair with Zed'],
   ['Own Equipment', 'Vehicle', 'Male', 'Maximum of 45 mins travel time to a booking'],
   ['Own Equipment', 'Vehicle', 'Female', 'Deep cleaning cleaner', 'Move in/out cleaner'],
   ['Own Equipment', 'Vehicle', 'Male', 'No 2-HOUR Booking'],
