@@ -106,6 +106,19 @@ cancellation date, and the last cleaner is the one on the client's last complete
   ahead), the scorecard is a month (a booking in the month); and Customer insights' "At risk" (no clean
   for 45 days) are still clients on the scorecard until they are lost.
 
+## Snapshots, trends and calculated dates (Phase 5, Dec 2026)
+
+- **Calculated**: every tile's footer says when its figures were last worked out (the server rebuilds them
+  when a source refreshes).
+- **Snapshots** (`kpi_month_figures`, migration 0060): after each rebuild, every full month's figure for
+  every KPI is compared with its last copy; a new dated row is added only when the value, numerator or
+  denominator changed. The rows say which churn rules made them (`current` or `new`). Derived from the
+  read-only sources; nothing is written back.
+- **How it moved**: in Month view, a tile's "How it moved" lists that month's dated copies, newest first,
+  with the change between them, and for churn and reactivations "Provisional until <month end + 90 days>"
+  or "Final since". (`GET /api/kpi/drill?kpi=history:<kpi>&month=YYYY-MM`.)
+- **Trends**: 12 months, or "Since Jan 2024" (every month from the first, `trend=all`).
+
 ## Periods
 
 - **Month**: any month from January 2024, including the month in progress (shown "to date").
