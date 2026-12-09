@@ -43,6 +43,7 @@ real messages; only production touches the real Launch27.
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failed deploys, health checks, sign-in problems |
 | [docs/dispatch-distance.md](docs/dispatch-distance.md) | Dispatch board: a cleaner's distance is measured from their job before the booking (else home), and a drive longer than the gap is marked tight |
 | [docs/travel-limits.md](docs/travel-limits.md) | Cleaners' travel limits from their Launch27 tags (km and minutes): what is read, where it applies, the Data check |
+| [docs/cleaner-preferences.md](docs/cleaner-preferences.md) | Cleaners' own pet and smoking rules from their Launch27 tags, checked against the booking's Any Pets? answer and the client's tags |
 | [docs/kpi.md](docs/kpi.md) | KPI scorecard: metric definitions, sources, refresh schedule, how to add a brand |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
 
