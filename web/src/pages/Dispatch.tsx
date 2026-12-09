@@ -556,6 +556,7 @@ function Stat({ label, value, sub, tone }: { label: string; value: number | stri
 
 function ConflictNote({ booking, team, board, availability, date }: { booking: DispatchBooking; team: DispatchTeam; board: Map<number | null, Block[]>; availability: Map<number, AvailabilityRow[]>; date: string }) {
   const c = rankCandidates({ ...booking, teams: [] }, [team], board, availability, date)[0];
+  if (c?.homeClash) return <p className="warn small">⚠ {c.homeClash} (from {cleanName(team.title)}'s tags in Launch27).</p>;
   if (!c || c.fit === 'free') return <p className="ok small">✓ {cleanName(team.title)} is free then{c?.km != null ? ` · ${c.km.toFixed(1)} km away` : ''}.</p>;
   return <p className="warn small">⚠ {c.note}{c.km != null ? ` · ${c.km.toFixed(1)} km away` : ''}.</p>;
 }
@@ -757,6 +758,7 @@ function BookingDrawer({
                   <div className="small muted">
                     <span className={`fit fit-${c.fit}`}>{c.note}</span>
                     {c.km != null && ` · ${c.km.toFixed(1)} km`}
+                    {c.homeClash && <span className="chip neg cand-clash" title="From this cleaner's tags in Launch27, and the booking's Any Pets? answer or the client's tags">{c.homeClash}</span>}
                   </div>
                 </div>
                 <div className="actions">
