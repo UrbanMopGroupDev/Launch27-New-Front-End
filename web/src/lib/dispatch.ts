@@ -37,6 +37,7 @@ export interface DispatchTeam {
   longitude?: number | null;
   share?: number;
   locations?: { id: number; name: string }[];
+  tags_info?: { id?: number; name: string }[] | null;
 }
 
 export interface AvailabilityRow {

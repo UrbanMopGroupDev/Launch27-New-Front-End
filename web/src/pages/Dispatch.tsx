@@ -24,6 +24,7 @@ import {
 } from '../lib/dispatch';
 import { buildRoutes, fmtKm, fmtMin, type CleanerRoute } from '../lib/routes';
 import { DROP_REASONS, reportsApi } from '../reports/api';
+import { ROW_ORDERS, readOrder, saveOrder, sortRows, type RowOrder } from '../lib/dispatchOrder';
 
 // Dispatch board: one row per cleaner, the day's bookings as blocks on a timeline.
 //   GET  /v1/staff/bookings?from=D&to=D                 (refreshes every minute)
@@ -101,6 +102,8 @@ export function DispatchPage() {
   const setSelected = (sel: { key: string; teamId: number | null } | null) => setUrl({ open: sel?.key ?? null, team: sel?.teamId != null ? String(sel.teamId) : null });
   const [search, setSearch] = useState('');
   const [showAll, setShowAll] = useState(false);
+  // How the cleaner rows are ordered; remembered on this computer.
+  const [order, setOrder] = useState<RowOrder>(readOrder);
   const [pending, setPending] = useState<Pending | null>(null);
   const [dropAsk, setDropAsk] = useState<DropAsk | null>(null);
   const [busy, setBusy] = useState(false);
@@ -184,9 +187,9 @@ export function DispatchPage() {
       })
       .filter((r) => showAll || r.blocks.length || (r.win && r.win !== 'off'))
       .filter((r) => !q || cleanName(r.team.title).toLowerCase().includes(q) || r.blocks.some((b) => matches(b.booking)));
-    // Busy cleaners first, then by first job time, then name.
-    return list.sort((a, b) => (b.blocks.length ? 1 : 0) - (a.blocks.length ? 1 : 0) || (a.blocks[0]?.start ?? 9999) - (b.blocks[0]?.start ?? 9999) || cleanName(a.team.title).localeCompare(cleanName(b.team.title)));
-  }, [teams, board, availability, date, showAll, q]);
+    // Female first A–Z unless the person picked another order (lib/dispatchOrder).
+    return sortRows(list, order);
+  }, [teams, board, availability, date, showAll, q, order]);
 
   const stats = useMemo(() => {
     const all = [...board.values()].flat();
@@ -330,6 +333,23 @@ export function DispatchPage() {
           <label className="check">
             <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show cleaners who are off
           </label>
+          <select
+            className="dispatch-order"
+            aria-label="Order of the cleaners"
+            title="Order of the cleaners. Remembered on this computer."
+            value={order}
+            onChange={(e) => {
+              const next = e.target.value as RowOrder;
+              setOrder(next);
+              saveOrder(next);
+            }}
+          >
+            {ROW_ORDERS.map(([k, label]) => (
+              <option key={k} value={k}>
+                Order: {label}
+              </option>
+            ))}
+          </select>
         </div>
       </header>
 

@@ -208,7 +208,7 @@ export interface UtilFigures {
   not_taking_h: number; not_taking_visits: number; travel_h: number; spoken_h: number; left_h: number;
   utilization: number | null; room_bookings: number; typical_booking_h: number;
 }
-export type DataFlag = 'refused' | 'booked_no_hours' | 'booked_not_taking' | 'over_availability' | 'low_hours' | 'no_hours' | 'no_home' | 'no_location';
+export type DataFlag = 'refused' | 'booked_no_hours' | 'booked_not_taking' | 'over_availability' | 'low_hours' | 'no_hours' | 'no_home' | 'no_location' | 'no_gender';
 export type UtilMode = 'all' | 'residential';
 export interface SentRow { weekday: number | null; start: string | null; end: string | null; dayoff: boolean }
 export interface DataCheck {
