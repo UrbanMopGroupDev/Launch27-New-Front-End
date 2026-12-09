@@ -46,6 +46,8 @@ export function normalizeBooking(b, tt = null, fb = null) {
     start,
     created_at: localStamp(b.created_at),
     frequency: b.frequency?.name || '',
+    // The service's name, for the new churn rules' residential scope (homemaking, commercial).
+    service: (b.services || []).map((x) => x?.name).filter(Boolean).join(', ') || null,
     completed: b.active !== false && !c && (b.completed === true || checkins.length > 0),
     cleaner: (b.teams || []).map((t) => String(t.title || '').trim()).filter(Boolean).join(', ') || null,
     checkin_at: localStamp(checkins[0]),

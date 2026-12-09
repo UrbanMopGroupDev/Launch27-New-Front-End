@@ -1,7 +1,8 @@
 // KPI scorecard service: pulls each source through its read-only connector, hands the
 // normalized dataset to the calc layer (calc.js) and serves the scorecard and drill-downs.
 import { localDate } from '../schedule/rules.js';
-import { indexDataset, scorecard, drill, lastClosedMonth, monthOf, monthsBetween, monthLabel, sourceState } from './calc.js';
+import { indexDataset, scorecard, drill, lastClosedMonth, monthOf, monthsBetween, monthLabel, sourceState, churnMonth, serviceChurn, churnForSegment } from './calc.js';
+import { churnCompare, churnMonthV2, LOSS_KINDS, V2_REASONS } from './churn-v2.js';
 import { KPI_BRANDS, KPI_RULES } from './config.js';
 import { createKpiConnectors } from './connectors.js';
 import { createLiveKpiConnectors } from './live.js';
@@ -156,6 +157,18 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       const range = pickRange(mode, from, to, c.today);
       const m = pickMonth(range ? null : month, c.today);
       return drill(c.ix, { kpi, month: m.month, mode: range ? 'range' : mode === 't12' ? 't12' : 'month', range, today: c.today });
+    },
+    // Churn, current rules beside the new ones (docs/churn-v2.md). Read-only; behind
+    // KPI_CHURN_MODEL=compare (on in dev and QA, off in production until the owner turns it on).
+    // With a month: that month's lost clients, reasons and bridge under the new rules.
+    async churnCompare({ brand, month, outage } = {}) {
+      if ((config.kpiChurnModel || 'current') !== 'compare') throw fail(404, 'The churn comparison is not turned on here (KPI_CHURN_MODEL=compare)');
+      const b = brandOf(brand);
+      if (!b.kpis.includes('churn')) throw fail(400, 'Unknown KPI');
+      const c = await load(b.key, cleanOutage(outage));
+      const cmp = churnCompare(c.ix, c.today, { churnMonth, serviceChurn, churnForSegment });
+      const m = month ? pickMonth(month, c.today).month : null;
+      return { model: 'compare', today: c.today, kinds: LOSS_KINDS, reasons: V2_REASONS, ...cmp, detail: m ? churnMonthV2(c.ix, m, c.today) : null };
     },
     // Daily read-only refresh of the live sources (worker tick), and "Refresh now".
     async maybeRun() {
