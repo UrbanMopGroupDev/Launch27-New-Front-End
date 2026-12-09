@@ -32,9 +32,10 @@ export const V2_REASONS = {
   scheduling: 'Scheduling or availability',
   policy: 'Policy (cancellation fees, minimums)',
   plan_ended: 'Plan not renewed (plan ended, or the reason says so)',
+  switched_provider: 'Switched to another provider',
   unknown: 'Unknown',
 };
-const FROM_RULE_CODE = { quality: 'quality_cleaner', cleaner_change: 'quality_cleaner', price: 'price_budget', paused_no_need: 'pause_no_need', signup_mismatch: 'signup_mismatch', moved_away: 'moved', nonpayment_blacklist: 'nonpayment', availability_capacity: 'scheduling', policy: 'policy', plan_ended: 'plan_ended' };
+const FROM_RULE_CODE = { quality: 'quality_cleaner', cleaner_change: 'quality_cleaner', price: 'price_budget', paused_no_need: 'pause_no_need', signup_mismatch: 'signup_mismatch', moved_away: 'moved', nonpayment_blacklist: 'nonpayment', availability_capacity: 'scheduling', policy: 'policy', plan_ended: 'plan_ended', switched_provider: 'switched_provider' };
 export function reasonGroup(text) {
   const rule = matchReason(text);
   return rule ? FROM_RULE_CODE[rule.code] || 'unknown' : 'unknown';
@@ -277,7 +278,7 @@ export function bridgeCheck(ix, month, today, rules = KPI_RULES) {
  * still clients today, with no completed clean in the last atRiskDays days (counted from the later
  * of their last clean and the day they started or came back), or whose last visit was cancelled.
  */
-export function atRiskClients(ix, today, rules = KPI_RULES) {
+export function atRiskClients(ix, today, rules = KPI_RULES, pauses = []) {
   const { clients } = churnTimeline(ix, today, rules);
   const rows = [];
   for (const [id, t] of clients) {
@@ -309,7 +310,23 @@ export function atRiskClients(ix, today, rules = KPI_RULES) {
       next_booking: next,
     });
   }
-  return rows.sort((a, b) => b.days_since_clean - a.days_since_clean || String(a.customer).localeCompare(String(b.customer)));
+  // Temporary pauses picked on the portal: from 7 days before the return date (and up to 30 days
+  // after it) until they have a completed clean again. They come first: a call to restart the plan.
+  const paused = [];
+  for (const p of pauses) {
+    if (addDays(p.return_date, -7) > today || addDays(p.return_date, 30) < today) continue;
+    const list = (ix.byCustomer.get(p.customer_id) || []).filter((b) => inResidentialScope(b, rules));
+    if (list.some((b) => b.completed && b.date > p.cancel_day && b.date <= today)) continue;
+    const lastClean = list.filter((b) => b.completed && b.date <= today).map((b) => b.date).sort().pop() || null;
+    const next = list.filter((b) => b.date > today && isLive(b)).map((b) => b.date).sort()[0] || null;
+    const i = rows.findIndex((r) => String(r.customer_id) === String(p.customer_id));
+    if (i >= 0) rows.splice(i, 1);
+    const t = clients.get(p.customer_id);
+    paused.push({ customer_id: p.customer_id, customer: p.customer || t?.customer || '', why: 'pause_ending', return_date: p.return_date, segment: t ? t.segmentAt(today) : 'payg', frequency: '', last_clean: lastClean, days_since_clean: lastClean ? daysBetween(lastClean, today) : null, last_visit: null, last_visit_cancelled: true, cancel_reason: p.reason_text || '', cancelled_on: p.cancel_day, next_booking: next });
+  }
+  paused.sort((a, b) => (a.return_date < b.return_date ? -1 : 1));
+  rows.sort((a, b) => b.days_since_clean - a.days_since_clean || String(a.customer).localeCompare(String(b.customer)));
+  return [...paused, ...rows];
 }
 
 /** Months from firstMonth to the last full month: current rules beside the new ones. */

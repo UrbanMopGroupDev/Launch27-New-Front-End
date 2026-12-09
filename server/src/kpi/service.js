@@ -6,6 +6,8 @@ import { churnCompare, churnMonthV2, bridgeCheck, LOSS_KINDS, V2_REASONS } from 
 import { KPI_BRANDS, KPI_RULES, KPI_RULES_NEW, KPI_LABELS } from './config.js';
 import { createKpiConnectors } from './connectors.js';
 import { createLiveKpiConnectors } from './live.js';
+import { createCancellations, reviewRows } from '../cancellations/service.js';
+import { applyPicks } from '../cancellations/reasons.js';
 
 export const KPI_OUTAGES = { launch27_stale: 'Launch27 stale (61 h)', kustomer_missing: 'Kustomer not connected', qbo_missing: 'QuickBooks not connected', syft_missing: 'Syft report not received', google_stale: 'Google stale (75 h)' };
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -38,6 +40,8 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
   const figModel = model === 'new' ? 'new' : 'current';
   const compareOn = model === 'compare' || model === 'new';
   let saving = Promise.resolve();
+  // Reasons picked from the portal's list stand in for Launch27's text in every report.
+  const cancellations = createCancellations({ db, log });
   let lastAuto = 0;
 
   // Opening the scorecard keeps Launch27 current by itself: when its copy is over
@@ -80,7 +84,8 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
     // Nothing new from any source since the last build: reuse it. Synthetic refresh times move
     // with the clock, so there the day is the version.
     const version = synthetic ? '' : pulled.map(([c, got]) => `${c.key}:${got.refreshed_at || got.note || ''}:${(got.complaints || []).length}`).join(',');
-    const key = `${brandKey}|${today}|${outage || ''}|${manualVersion}|${version}`;
+    const picksVersion = await cancellations.version().catch(() => '');
+    const key = `${brandKey}|${today}|${outage || ''}|${manualVersion}|${version}|${picksVersion}`;
     if (cache?.key === key) return synthetic ? cache : { ...cache, ds: { ...cache.ds, sources: ds.sources } };
     for (const [c, got] of pulled) {
       if (c.job) continue; // a connector with its own daily job logs its own refreshes
@@ -96,7 +101,13 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       const manual = (await db.query('SELECT month, new_reviews, avg_rating, alltime_avg, alltime_count FROM kpi_manual_reviews WHERE brand = $1', [brandKey])).rows;
       for (const m of manual) ds.manualReviews[m.month] = { new_reviews: Number(m.new_reviews), avg_rating: Number(m.avg_rating), alltime_avg: Number(m.alltime_avg), alltime_count: Number(m.alltime_count) };
     }
-    cache = { key, today, ix: indexDataset(ds), ds, built_at: new Date(now()).toISOString() };
+    const picks = await cancellations.all().catch((err) => (log.warn('cancellation reasons not read', { error: err.message }), []));
+    ds.bookings = applyPicks(ds.bookings, picks);
+    // Temporary pauses (latest pick per cancellation): the At risk list shows them near their return date.
+    const latest = new Map();
+    for (const p of picks) latest.set(`${p.customer_id}|${p.cancel_day}`, p);
+    const pauses = [...latest.values()].filter((p) => p.code === 'temporary_pause' && p.return_date && p.customer_id != null);
+    cache = { key, today, ix: indexDataset(ds), ds, pauses, built_at: new Date(now()).toISOString() };
     // A dated copy of every full month's figures, in the background (an outage preview is not real).
     // After this request has its answer (setImmediate), so the page is not kept waiting.
     if (!outage) saving = new Promise((r) => setImmediate(r)).then(() => saveFigures(brandKey, cache)).catch((err) => log.warn('kpi figures snapshot failed', { error: err.message }));
@@ -186,7 +197,7 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       const c = await load(b.key, o);
       const range = pickRange(mode, from, to, c.today);
       const m = pickMonth(range ? null : month, c.today);
-      const card = scorecard(c.ix, { brand: b, month: m.month, mode: range ? 'range' : mode === 't12' ? 't12' : 'month', range, now: now(), today: c.today, rules, calculatedAt: c.built_at, trendAll: trend === 'all' });
+      const card = scorecard(c.ix, { brand: b, month: m.month, mode: range ? 'range' : mode === 't12' ? 't12' : 'month', range, now: now(), today: c.today, rules, calculatedAt: c.built_at, trendAll: trend === 'all', pauses: c.pauses });
       // Service churn must always reconcile with Total churn; the tile shows a red banner, and we log it.
       for (const t of card.tiles) if (t.reconcile_error) log.error('kpi service churn does not reconcile with total churn', { brand: b.key, months: t.reconcile_error });
       return {
@@ -222,7 +233,7 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       }
       const range = pickRange(mode, from, to, c.today);
       const m = pickMonth(range ? null : month, c.today);
-      return drill(c.ix, { kpi, month: m.month, mode: range ? 'range' : mode === 't12' ? 't12' : 'month', range, today: c.today, rules });
+      return drill(c.ix, { kpi, month: m.month, mode: range ? 'range' : mode === 't12' ? 't12' : 'month', range, today: c.today, rules, pauses: c.pauses });
     },
     // Churn, current rules beside the new ones (docs/churn-v2.md). Read-only; behind
     // KPI_CHURN_MODEL=compare (on in dev and QA, off in production until the owner turns it on).
@@ -237,6 +248,14 @@ export function createKpi({ db, config, log = { info() {}, warn() {}, error() {}
       // The month's lost clients under the current rules too, for side-by-side lists.
       const oldLost = m ? churnMonth(c.ix, m, c.today).events.filter((e) => e.counted).map((e) => ({ customer_id: e.customer_id, customer: e.customer, day: e.cancelled_on, segment: e.segment, scope: e.scope || (e.completion ? 'Prepaid plan ended' : ''), reason: e.reason, outcome: e.outcome })) : null;
       return { model: 'compare', today: c.today, kinds: LOSS_KINDS, reasons: V2_REASONS, ...cmp, detail: m ? { ...churnMonthV2(c.ix, m, c.today, KPI_RULES_NEW), old_lost: oldLost, bridge_check: bridgeCheck(c.ix, m, c.today, KPI_RULES_NEW) } : null };
+    },
+    cancellations,
+    // Needs a reason: residential recurring cancellations and how each one's reason stands.
+    async cancellationReview({ brand, days, outage } = {}) {
+      const b = brandOf(brand);
+      const c = await load(b.key, cleanOutage(outage));
+      const d = days === 'all' ? 0 : [30, 90, 365].includes(Number(days)) ? Number(days) : 90;
+      return { today: c.today, ...reviewRows(c.ds.bookings, { today: c.today, days: d }) };
     },
     // Tests: wait for the background snapshot of the figures.
     snapshotsSaved: () => saving,
