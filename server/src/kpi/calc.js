@@ -3,7 +3,7 @@
 // formula and exclusion rule on the scorecard lives in this file and is tested in
 // server/test/kpi.test.js. The UI only renders what these functions return.
 import { reviewRows, starCounts } from './review-details.js';
-import { KPI_RULES, KPI_LABELS, KPI_SUBTITLES, KPI_SOURCES } from './config.js';
+import { KPI_RULES, KPI_LABELS, KPI_SUBTITLES, KPI_SUBTITLES_V2, KPI_SOURCES } from './config.js';
 import { churnMonthV2, atRiskClients, bridgeCheck, V2_REASONS, LOSS_KINDS } from './churn-v2.js';
 import { classifyChurn, isSignupMismatch, matchReason, REASON_LABELS, EXCLUSION_CODES, SERVICE_CODES, ALL_RULES, DROPOFF_REASONS, PAYMENT_FAILED } from './churn-reason-rules.js';
 
@@ -652,10 +652,10 @@ const FORMULAS = (rules) => ({
   reactivations: `Clients we had lost (new churn rules) who came back: their first completed recurring clean after the ${rules.inactiveDays}-day window, in the period.\nBack inside the window is not a reactivation: the loss is reversed and was never counted.\nA count, not a rate. Higher is better. Not part of any churn number.\nProvisional for ${rules.inactiveDays} days after the month ends.`,
 });
 // The churn tiles under the new definitions (churn-v2.js, docs/churn-v2.md).
-const V2_COMMON = (rules) => `Each client is followed through time, so a client is lost at most once until they come back.\nLost (dated): cancelled this and all future recurring visits; or no completed clean for ${rules.inactiveDays} days (lost on day ${rules.inactiveDays}); or a prepaid plan ended with nothing else booked in the ${rules.inactiveDays} days after.\nBack within ${rules.inactiveDays} days of a cancellation or plan end: the loss is reversed and not counted. Back later, on a completed clean: a reactivation (its own card).\nBase: every recurring client who was a client at some point in the month: clients on the 1st, plus new and returning clients that month. Clients already lost are not in it.\nNot churn: moves to LuxoClean and cancellations entered by mistake. Residential only: test, institutional and homemaking clients are left out.\nProvisional for ${rules.inactiveDays} days after the month ends: a loss can still be reversed.\n${TARGET_NOTE}`;
+const V2_COMMON = (rules) => `Each client is followed through time, so a client is lost at most once until they come back.\nLost (dated): cancelled this and all future recurring visits; or no completed clean for ${rules.inactiveDays} days (lost on day ${rules.inactiveDays}); or a prepaid plan ended with nothing else booked in the ${rules.inactiveDays} days after.\nBack within ${rules.inactiveDays} days of a cancellation or plan end: the loss is reversed and not counted. Back later, on a completed clean: a reactivation (its own card).\nBase: every recurring client who was a client at some point in the month: clients on the 1st, plus new and returning clients that month. Every client lost in the month is in it, booking that month or not. Clients already lost are not in it.\nNot churn: moves to LuxoClean and cancellations entered by mistake. Residential only: test, institutional and homemaking clients are left out.\nProvisional for ${rules.inactiveDays} days after the month ends: a loss can still be reversed.\n${TARGET_NOTE}`;
 const FORMULAS_V2 = (rules) => ({
   churn: `Headline: every recurring client we lost, whatever the reason.\nLost clients in the month ÷ clients during the month.\nThe bridge: clients at the start + new + reactivated − lost − moved to LuxoClean = clients at the end, and the end must equal the next month's start.\n${V2_COMMON(rules)}`,
-  churn_service: `Clients we lost after at least one completed clean ÷ clients during the month (the same base as Total churn).\nTotal churn = Service churn + never served (lost before any completed clean), always.\nReasons come from the Launch27 cancellation reason (keyword rules).\n${V2_COMMON(rules)}`,
+  churn_service: `Clients we lost after at least one completed clean ÷ clients during the month (the same base as Total churn).\nTotal churn = Service churn + never served (lost before any completed clean), always.\nReasons, for the breakdown only (every reason counts in the rate): the reason picked from the list (portal Cancel or Needs a reason) when there is one, else keyword rules on the Launch27 cancellation reason. A prepaid plan that ended is "Plan not renewed".\nLow confidence: over ${rules.serviceUnknownWarnPct}% of losses have no clear reason ("unknown"). Fix them on Needs a reason.\n${V2_COMMON(rules)}`,
   churn_prepaid: `Prepaid only: prepaid clients lost ÷ prepaid clients during the month. A client is counted under the plan they were on at month end, or the plan they left.\n${V2_COMMON(rules)}`,
   churn_payg: `Pay-as-you-go only: pay-as-you-go clients lost ÷ pay-as-you-go clients during the month. A client is counted under the plan they were on at month end, or the plan they left.\n${V2_COMMON(rules)}`,
 });
@@ -832,7 +832,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
   const atRisk = brand.kpis.includes('churn') ? atRiskClients(ix, today, rules, pauses) : [];
   const targets = Object.fromEntries(brand.kpis.filter(isChurn).map((k) => [k, churnTarget(ix, k, today, rules)]));
   const tiles = brand.kpis.map((kpi) => {
-    const tile = { kpi, label: KPI_LABELS[kpi], subtitle: KPI_SUBTITLES[kpi] || null, period, formula: formulas[kpi], unit: UNIT[kpi] || null, value: null, delta: null, status: null, badges: [], details: [], sources: [], refreshed_at: null, calculated_at: calculatedAt, target: null, last12: null };
+    const tile = { kpi, label: KPI_LABELS[kpi], subtitle: (isV2(rules) && KPI_SUBTITLES_V2[kpi]) || KPI_SUBTITLES[kpi] || null, period, formula: formulas[kpi], unit: UNIT[kpi] || null, value: null, delta: null, status: null, badges: [], details: [], sources: [], refreshed_at: null, calculated_at: calculatedAt, target: null, last12: null };
     if (kpi === 'billing') return { ...tile, state: 'disabled', note: 'Coming later' };
     const src = sourcesFor(ix, SOURCES_FOR[kpi], now, rules);
     tile.sources = src.list;
