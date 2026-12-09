@@ -4,6 +4,7 @@
 // server/test/kpi.test.js. The UI only renders what these functions return.
 import { reviewRows, starCounts } from './review-details.js';
 import { KPI_RULES, KPI_LABELS, KPI_SUBTITLES, KPI_SOURCES } from './config.js';
+import { churnMonthV2, atRiskClients, bridgeCheck, V2_REASONS, LOSS_KINDS } from './churn-v2.js';
 import { classifyChurn, isSignupMismatch, matchReason, REASON_LABELS, EXCLUSION_CODES, SERVICE_CODES, ALL_RULES, DROPOFF_REASONS, PAYMENT_FAILED } from './churn-reason-rules.js';
 
 // ---------- dates (local calendar strings: 'YYYY-MM-DD', 'YYYY-MM', 'YYYY-MM-DDTHH:MM') ----------
@@ -242,6 +243,22 @@ export function serviceChurn(res, rules = KPI_RULES) {
 }
 const CHURN_SEGMENT = { churn_prepaid: 'prepaid', churn_payg: 'payg' };
 const isChurn = (kpi) => kpi === 'churn' || kpi === 'churn_service' || kpi in CHURN_SEGMENT;
+// The churn tiles on the new definitions (churn-v2.js): KPI_CHURN_MODEL=new.
+const isV2 = (rules) => rules.churnModel === 'new';
+/** One churn tile's figures from a new-rules month: Total, Service (clients who had a clean), or one plan. */
+function churnV2For(kpi, r) {
+  if (kpi === 'churn_service') return { ...r, num: r.service.num, value: r.service.value };
+  if (!(kpi in CHURN_SEGMENT)) return r;
+  const k = CHURN_SEGMENT[kpi];
+  const s = r.segments[k];
+  return { ...r, state: s.den ? 'ok' : 'no_data', num: s.num, den: s.den, value: s.value, lost: r.lost.filter((l) => l.segment === k), base: r.base.filter((b) => b.segment === k) };
+}
+/** Reactivations: lost clients (new rules) back on a completed clean after the 90-day window. A count. */
+const reactivationsFor = (r) => ({ ...r, state: r.den || r.bridge.start ? 'ok' : 'no_data', num: r.bridge.reactivated, den: null, value: r.bridge.reactivated });
+const COUNT_KPIS = new Set(['reviews', 'reactivations']);
+const decimals = (kpi) => (COUNT_KPIS.has(kpi) ? 0 : kpi === 'complaints' ? 2 : 1);
+// Churn months stay open this long after month end: a loss can still be reversed, a return still count.
+const provisionalUntil = (month, rules) => addDays(monthEnd(month), rules.inactiveDays);
 const churnFor = (kpi, res, rules) => (kpi in CHURN_SEGMENT ? churnForSegment(res, CHURN_SEGMENT[kpi], rules) : kpi === 'churn_service' ? serviceChurn(res, rules) : res);
 function churnCalc(ix, month, today, rules, win) {
   // `win` narrows it to exact dates (a custom range): events dated inside it ÷ clients active at its start.
@@ -631,14 +648,40 @@ const FORMULAS = (rules) => ({
   complaints: `Complaints ÷ completed visits × 100.\nA complaint is a Kustomer complaint object or a Launch27 bottom ("bad") rating. The same visit, or the same client within ${rules.dedupeDays} days, counts once.\nSaved: the client still has a booking ${rules.savedDays}+ days after the complaint; shown once ${rules.savedDays} days have passed.`,
   reviews: 'New Google reviews in the month, with the average rating for the month and all time, and reviews per 100 completed visits (Launch27).',
   billing: 'Not built yet.',
+  reactivations: `Clients we had lost (new churn rules) who came back: their first completed recurring clean after the ${rules.inactiveDays}-day window, in the period.\nBack inside the window is not a reactivation: the loss is reversed and was never counted.\nA count, not a rate. Higher is better. Not part of any churn number.\nProvisional for ${rules.inactiveDays} days after the month ends.`,
+});
+// The churn tiles under the new definitions (churn-v2.js, docs/churn-v2.md).
+const V2_COMMON = (rules) => `Each client is followed through time, so a client is lost at most once until they come back.\nLost (dated): cancelled this and all future recurring visits; or no completed clean for ${rules.inactiveDays} days (lost on day ${rules.inactiveDays}); or a prepaid plan ended with nothing else booked in the ${rules.inactiveDays} days after.\nBack within ${rules.inactiveDays} days of a cancellation or plan end: the loss is reversed and not counted. Back later, on a completed clean: a reactivation (its own card).\nBase: every recurring client who was a client at some point in the month: clients on the 1st, plus new and returning clients that month. Clients already lost are not in it.\nNot churn: moves to LuxoClean and cancellations entered by mistake. Residential only: test, institutional and homemaking clients are left out.\nProvisional for ${rules.inactiveDays} days after the month ends: a loss can still be reversed.\n${TARGET_NOTE}`;
+const FORMULAS_V2 = (rules) => ({
+  churn: `Headline: every recurring client we lost, whatever the reason.\nLost clients in the month ÷ clients during the month.\nThe bridge: clients at the start + new + reactivated − lost − moved to LuxoClean = clients at the end, and the end must equal the next month's start.\n${V2_COMMON(rules)}`,
+  churn_service: `Clients we lost after at least one completed clean ÷ clients during the month (the same base as Total churn).\nTotal churn = Service churn + never served (lost before any completed clean), always.\nReasons come from the Launch27 cancellation reason (keyword rules).\n${V2_COMMON(rules)}`,
+  churn_prepaid: `Prepaid only: prepaid clients lost ÷ prepaid clients during the month. A client is counted under the plan they were on at month end, or the plan they left.\n${V2_COMMON(rules)}`,
+  churn_payg: `Pay-as-you-go only: pay-as-you-go clients lost ÷ pay-as-you-go clients during the month. A client is counted under the plan they were on at month end, or the plan they left.\n${V2_COMMON(rules)}`,
 });
 const SEGMENT_FORMULA = (rules, label, rule) => `${label} only: permanent churn events ÷ ${label.toLowerCase()} clients at the start of the period.\n${rule}\n${TARGET_NOTE}\nSame rules as Recurring client churn (open its "i" for the full list): permanent = no recurring visit within ${rules.temporaryReturnDays} days of cancelling; temporary churn and skipped visits are not in the rate.\nA churned client is counted under the plan of the booking that ended; the starting count under the client's first recurring visit in the period.`;
-const SOURCES_FOR = { ocr: ['qbo', 'syft'], churn: ['launch27'], churn_service: ['launch27'], first_visit: ['launch27'], churn_prepaid: ['launch27'], churn_payg: ['launch27'], fulfilment: ['launch27'], complaints: ['kustomer', 'launch27'], reviews: ['google', 'launch27'] };
-const UNIT = { ocr: 'pct', churn: 'pct', churn_service: 'pct', first_visit: 'pct', churn_prepaid: 'pct', churn_payg: 'pct', fulfilment: 'pct', complaints: 'per100', reviews: 'count' };
-const LOWER_IS_BETTER = { ocr: true, churn: true, churn_service: true, first_visit: true, churn_prepaid: true, churn_payg: true, fulfilment: false, complaints: true, reviews: false };
+const SOURCES_FOR = { ocr: ['qbo', 'syft'], churn: ['launch27'], churn_service: ['launch27'], first_visit: ['launch27'], churn_prepaid: ['launch27'], churn_payg: ['launch27'], fulfilment: ['launch27'], complaints: ['kustomer', 'launch27'], reviews: ['google', 'launch27'], reactivations: ['launch27'] };
+const UNIT = { ocr: 'pct', churn: 'pct', churn_service: 'pct', first_visit: 'pct', churn_prepaid: 'pct', churn_payg: 'pct', fulfilment: 'pct', complaints: 'per100', reviews: 'count', reactivations: 'count' };
+const LOWER_IS_BETTER = { ocr: true, churn: true, churn_service: true, first_visit: true, churn_prepaid: true, churn_payg: true, fulfilment: false, complaints: true, reviews: false, reactivations: false };
 
 const monthly = (ix, kpi, month, today, rules) =>
-  kpi === 'ocr' ? ocrMonth(ix, month, today, rules) : kpi === 'first_visit' ? firstVisitMonth(ix, month, today, rules) : isChurn(kpi) ? churnFor(kpi, churnMonth(ix, month, today, rules), rules) : kpi === 'fulfilment' ? fulfilmentMonth(ix, month, today, rules) : kpi === 'complaints' ? complaintsMonth(ix, month, today, rules) : reviewsMonth(ix, month, rules);
+  kpi === 'reactivations' ? reactivationsFor(churnMonthV2(ix, month, today, rules))
+  : isChurn(kpi) && isV2(rules) ? churnV2For(kpi, churnMonthV2(ix, month, today, rules))
+  : kpi === 'ocr' ? ocrMonth(ix, month, today, rules) : kpi === 'first_visit' ? firstVisitMonth(ix, month, today, rules) : isChurn(kpi) ? churnFor(kpi, churnMonth(ix, month, today, rules), rules) : kpi === 'fulfilment' ? fulfilmentMonth(ix, month, today, rules) : kpi === 'complaints' ? complaintsMonth(ix, month, today, rules) : reviewsMonth(ix, month, rules);
+
+/** Every month's figure for each KPI (for the dated snapshots): only months with data. */
+export function monthFigures(ix, kpis, months, today, rules = KPI_RULES) {
+  const out = [];
+  for (const kpi of kpis) {
+    if (kpi === 'billing') continue;
+    for (const m of months) {
+      const r = monthly(ix, kpi, m, today, rules);
+      if (r.state !== 'ok' || r.value == null) continue;
+      out.push({ kpi, month: m, value: round(r.value, 4), num: r.num == null ? null : round(r.num, 4), den: r.den == null ? null : round(r.den, 4) });
+    }
+  }
+  return out;
+}
+export { provisionalUntil, churnTileV2 };
 
 /** One KPI over one month or pooled over several (trailing 12): sums of numerators ÷ sums of denominators. */
 function measure(ix, kpi, months, today, rules) {
@@ -649,7 +692,7 @@ function measure(ix, kpi, months, today, rules) {
   const den = ok.reduce((t, p) => t + (p.den || 0), 0);
   // OCR from Syft reports that give no income figure cannot be pooled by dollars: average the months instead.
   const unweighted = kpi === 'ocr' && ok.some((p) => !p.den);
-  const value = !ok.length ? null : kpi === 'reviews' ? num : unweighted ? ok.reduce((t, p) => t + p.value, 0) / ok.length : den ? (num / den) * 100 : null;
+  const value = !ok.length ? null : COUNT_KPIS.has(kpi) ? num : unweighted ? ok.reduce((t, p) => t + p.value, 0) / ok.length : den ? (num / den) * 100 : null;
   return { state: value == null ? 'no_data' : 'ok', value, num, den, parts, missing: parts.length - ok.length };
 }
 
@@ -663,7 +706,9 @@ function measure(ix, kpi, months, today, rules) {
 /** One KPI over exact dates (a custom range). OCR is reported by month only. */
 function ranged(ix, kpi, w, today, rules) {
   const p =
-    kpi === 'ocr' ? { state: 'no_data', value: null, num: 0, den: 0, monthly_only: true }
+    kpi === 'reactivations' ? reactivationsFor(churnMonthV2(ix, monthOf(w.from), today, rules, w))
+    : isChurn(kpi) && isV2(rules) ? churnV2For(kpi, churnMonthV2(ix, monthOf(w.from), today, rules, w))
+    : kpi === 'ocr' ? { state: 'no_data', value: null, num: 0, den: 0, monthly_only: true }
     : kpi === 'first_visit' ? firstVisitMonth(ix, monthOf(w.from), today, rules, w)
     : isChurn(kpi) ? churnFor(kpi, churnMonth(ix, monthOf(w.from), today, rules, w), rules)
     : kpi === 'fulfilment' ? fulfilmentRange(ix, w.from, w.to, today, rules)
@@ -724,7 +769,52 @@ function firstVisitTile(tile, cur, rules) {
   tile.reasons = { title: 'Drop-offs by reason', items: Object.keys(DROPOFF_REASONS).map((k) => ({ key: k, label: DROPOFF_REASONS[k], n: sum((p) => p.reasons[k]), group: 'dropoff' })).filter((r) => r.n > 0) };
 }
 
-export function scorecard(ix, { brand, month, mode = 'month', range = null, now, today, rules = KPI_RULES }) {
+/** The new-rules churn tiles' details: the client bridge (with its check), how clients were lost, plans and reasons. */
+function churnTileV2(tile, cur, kpi, { ix, today, rules, isRange, span, months }) {
+  const sum = (pick) => cur.parts.reduce((t, p) => t + (pick(p) || 0), 0);
+  const total = sum((p) => p.lost.length);
+  tile.details[0] = { label: kpi === 'churn_service' ? 'Lost after a clean ÷ clients during the month' : 'Lost ÷ clients during the month', value: `${cur.num.toLocaleString('en-CA')} ÷ ${cur.den.toLocaleString('en-CA')}` };
+  if (span > 1) tile.details[0].label += ' (summed by month)';
+  if (kpi in CHURN_SEGMENT && cur.den < 100) tile.badges.push({ tone: 'neutral', text: `Small base: one client is ${(100 / cur.den).toFixed(1)} pp` });
+  const prov = sum((p) => p.lost.filter((l) => l.provisional).length);
+  tile.details.push({ label: `Provisional (inside the ${rules.inactiveDays}-day window)`, value: `${prov} of ${total}` });
+  tile.details.push({ label: `Came back within ${rules.inactiveDays} days (not counted)`, value: String(sum((p) => p.reversed)) });
+  if (kpi === 'churn') {
+    const first = cur.parts[0].bridge;
+    const last = cur.parts[cur.parts.length - 1].bridge;
+    const b = { start: first.start, new: sum((p) => p.bridge.new), reactivated: sum((p) => p.bridge.reactivated), lost: sum((p) => p.bridge.lost), transferred: sum((p) => p.bridge.transferred), end: last.end };
+    // Each month's end must be the next month's start: inside the period, and into the month after it.
+    const breaks = [];
+    for (let i = 0; i + 1 < cur.parts.length; i++) if (cur.parts[i].bridge.end !== cur.parts[i + 1].bridge.start) breaks.push({ month: months[i], next: months[i + 1], end: cur.parts[i].bridge.end, next_start: cur.parts[i + 1].bridge.start });
+    const after = isRange ? null : bridgeCheck(ix, months[months.length - 1], today, rules);
+    if (after && !after.ok) breaks.push(after);
+    tile.bridge = { ...b, next_start: after ? after.next_start : null, next_month: after ? after.next : null, ok: !breaks.length };
+    for (const x of breaks) tile.badges.push({ tone: 'critical', text: `The client bridge does not balance: ${monthLabel(x.month)} ends with ${x.end.toLocaleString('en-CA')} clients but ${monthLabel(x.next)} starts with ${x.next_start.toLocaleString('en-CA')}` });
+    const svc = sum((p) => p.service.num);
+    tile.details.push({ label: 'Service · never served', value: `${svc} after a clean · ${total - svc} never served (see Service churn)` });
+    tile.details.push({ label: 'How they were lost', value: Object.entries(LOSS_KINDS).map(([k, label]) => `${label.toLowerCase()} ${sum((p) => p.by_kind[k])}`).join(' · ') });
+    tile.details.push({ label: 'Moved to LuxoClean (not churn)', value: String(sum((p) => p.transfers)) });
+    const seg = (k, label) => {
+      const den = sum((p) => p.segments[k].den);
+      const n = sum((p) => p.segments[k].num);
+      return [label, den.toLocaleString('en-CA'), String(n), String(sum((p) => p.lost.filter((l) => l.segment === k && l.provisional).length)), pctOf(n, den)];
+    };
+    tile.table = { caption: `By plan type · ${tile.period}`, columns: ['Plan', 'Clients', 'Lost', 'Provisional', 'Churn'], rows: [seg('prepaid', 'Prepaid'), seg('payg', 'Pay-as-you-go'), ['All recurring', cur.den.toLocaleString('en-CA'), String(total), String(prov), pctOf(total, cur.den)]], total_row: true, note: 'Clients = clients during the month, under the plan they were on at month end (a lost client under the plan they left).' };
+  }
+  if (kpi === 'churn_service') {
+    const svc = cur.num;
+    tile.details.push({ label: 'Total churn = service + never served', value: `${total} = ${svc} + ${total - svc}` });
+    const reasons = Object.keys(V2_REASONS).map((k) => ({ key: k, label: V2_REASONS[k], n: sum((p) => p.reasons[k]), group: 'service' }));
+    const nd = Object.keys(V2_REASONS).map((k) => ({ key: `nd_${k}`, label: `Never served: ${V2_REASONS[k].toLowerCase()}`, n: sum((p) => p.reasons_non_delivery[k]), group: 'excluded' }));
+    tile.reasons = { title: 'Reasons', items: [...reasons, ...nd].filter((r) => r.n > 0) };
+    const unknown = sum((p) => p.reasons.unknown);
+    const pct = svc ? (unknown / svc) * 100 : 0;
+    tile.details.push({ label: 'No clear reason ("unknown")', value: `${unknown} of ${svc} (${pct.toFixed(0)}%)` });
+    if (pct > rules.serviceUnknownWarnPct) tile.badges.push({ tone: 'warning', text: `Low confidence: review reasons (${pct.toFixed(0)}% of losses have no clear reason)` });
+  }
+}
+
+export function scorecard(ix, { brand, month, mode = 'month', range = null, now, today, rules = KPI_RULES, calculatedAt = null, trendAll = false }) {
   // mode 'range': exact dates (range.from..range.to), compared with the same number of days before.
   const isRange = mode === 'range' && !!range;
   if (isRange) month = monthOf(range.to);
@@ -735,10 +825,13 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
   const months = monthsBetween(addMonths(month, 1 - span), month).filter((m) => m >= rules.firstMonth);
   const prevMonths = monthsBetween(addMonths(month, 1 - 2 * span), addMonths(month, -span)).filter((m) => m >= rules.firstMonth);
   const period = isRange ? (range.from === range.to ? dayLabel(range.from) : `${dayLabel(range.from)} – ${dayLabel(range.to)}`) : span === 1 ? `${monthLabel(month)}${inProgress ? ' to date' : ''}` : `${monthLabel(months[0])} – ${monthLabel(month)}`;
-  const formulas = { ...FORMULAS(rules), churn_prepaid: SEGMENT_FORMULA(rules, 'Prepaid', "Prepaid = the Launch27 frequency name contains 'prepaid'. A plan that runs out with no renewal counts, dated the last prepaid visit."), churn_payg: SEGMENT_FORMULA(rules, 'Pay-as-you-go', "Pay-as-you-go = every recurring frequency that is not prepaid.") };
+  const formulas = { ...FORMULAS(rules), ...(isV2(rules) ? FORMULAS_V2(rules) : {}), churn_prepaid: SEGMENT_FORMULA(rules, 'Prepaid', "Prepaid = the Launch27 frequency name contains 'prepaid'. A plan that runs out with no renewal counts, dated the last prepaid visit."), churn_payg: SEGMENT_FORMULA(rules, 'Pay-as-you-go', "Pay-as-you-go = every recurring frequency that is not prepaid.") };
+  if (isV2(rules)) Object.assign(formulas, { churn_prepaid: FORMULAS_V2(rules).churn_prepaid, churn_payg: FORMULAS_V2(rules).churn_payg });
+  // The call list: clients still on the books who look like leaving (never part of a rate).
+  const atRisk = brand.kpis.includes('churn') ? atRiskClients(ix, today, rules) : [];
   const targets = Object.fromEntries(brand.kpis.filter(isChurn).map((k) => [k, churnTarget(ix, k, today, rules)]));
   const tiles = brand.kpis.map((kpi) => {
-    const tile = { kpi, label: KPI_LABELS[kpi], subtitle: KPI_SUBTITLES[kpi] || null, period, formula: formulas[kpi], unit: UNIT[kpi] || null, value: null, delta: null, status: null, badges: [], details: [], sources: [], refreshed_at: null, target: null, last12: null };
+    const tile = { kpi, label: KPI_LABELS[kpi], subtitle: KPI_SUBTITLES[kpi] || null, period, formula: formulas[kpi], unit: UNIT[kpi] || null, value: null, delta: null, status: null, badges: [], details: [], sources: [], refreshed_at: null, calculated_at: calculatedAt, target: null, last12: null };
     if (kpi === 'billing') return { ...tile, state: 'disabled', note: 'Coming later' };
     const src = sourcesFor(ix, SOURCES_FOR[kpi], now, rules);
     tile.sources = src.list;
@@ -753,14 +846,14 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
     if (cur.state !== 'ok') return { ...tile, state: 'no_data', note: cur.monthly_only ? 'Reported by month only. Choose a month to see it.' : `No data for ${period}` };
     const prev = isRange ? (prevRange.from >= monthStart(rules.firstMonth) ? ranged(ix, kpi, prevRange, today, rules) : null) : prevMonths.length === span ? measure(ix, kpi, prevMonths, today, rules) : null;
     tile.state = 'ok';
-    tile.value = round(cur.value, kpi === 'reviews' ? 0 : kpi === 'complaints' ? 2 : 1);
+    tile.value = round(cur.value, decimals(kpi));
     if (prev?.state === 'ok') {
-      const d = round(cur.value - prev.value, kpi === 'reviews' ? 0 : kpi === 'complaints' ? 2 : 1);
+      const d = round(cur.value - prev.value, decimals(kpi));
       tile.delta = { value: d, unit: UNIT[kpi] === 'pct' ? 'pp' : UNIT[kpi], better: d === 0 ? null : d < 0 === LOWER_IS_BETTER[kpi], versus: isRange ? `the ${days} day${days === 1 ? '' : 's'} before` : span === 1 ? monthLabel(prevMonths[0]) : 'the 12 months before' };
     }
     if (inProgress) tile.badges.push({ tone: 'neutral', text: 'Month in progress: figures to date' });
     if (cur.missing) tile.badges.push({ tone: 'warning', text: `${cur.missing} of ${months.length} months have no data` });
-    tile.details.push({ label: kpi === 'ocr' ? 'Cost ÷ revenue' : kpi === 'churn_service' ? 'Service events ÷ starting clients' : kpi === 'first_visit' ? `Drop-offs ÷ sign-ups (${rules.firstVisitDays} days on)` : isChurn(kpi) ? 'Events ÷ starting clients' : kpi === 'fulfilment' ? 'Completed ÷ scheduled' : kpi === 'complaints' ? 'Complaints ÷ visits' : 'New reviews', value: kpi === 'ocr' ? `$${Math.round(cur.num).toLocaleString('en-CA')} ÷ $${Math.round(cur.den).toLocaleString('en-CA')}` : kpi === 'reviews' ? String(cur.num) : `${cur.num.toLocaleString('en-CA')} ÷ ${cur.den.toLocaleString('en-CA')}` });
+    tile.details.push({ label: kpi === 'ocr' ? 'Cost ÷ revenue' : kpi === 'churn_service' ? 'Service events ÷ starting clients' : kpi === 'first_visit' ? `Drop-offs ÷ sign-ups (${rules.firstVisitDays} days on)` : isChurn(kpi) ? 'Events ÷ starting clients' : kpi === 'fulfilment' ? 'Completed ÷ scheduled' : kpi === 'complaints' ? 'Complaints ÷ visits' : kpi === 'reactivations' ? 'Came back' : 'New reviews', value: kpi === 'ocr' ? `$${Math.round(cur.num).toLocaleString('en-CA')} ÷ $${Math.round(cur.den).toLocaleString('en-CA')}` : COUNT_KPIS.has(kpi) ? String(cur.num) : `${cur.num.toLocaleString('en-CA')} ÷ ${cur.den.toLocaleString('en-CA')}` });
     const one = span === 1 ? cur : null;
     // Baseline: the same measure pooled over the 12 months ending at the selected month.
     const lastFull = inProgress || isRange ? addMonths(monthOf(today) < month ? monthOf(today) : month, month === monthOf(today) ? -1 : 0) : month;
@@ -768,7 +861,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
     const baseline = base12?.state === 'ok' ? base12.value : null;
     // The same two reference lines on every tile, in the same words: Target and Last 12 months.
     tile.target = kpi === 'ocr' ? `${rules.ocrTarget[0]}–${rules.ocrTarget[1]}%` : isChurn(kpi) ? targets[kpi]?.text || null : kpi === 'fulfilment' ? `${rules.fulfilmentTarget}% or higher` : null;
-    tile.last12 = baseline == null ? null : kpi === 'reviews' ? `${(baseline / 12).toFixed(0)} a month` : kpi === 'complaints' ? `${baseline.toFixed(2)} per 100 visits` : `${baseline.toFixed(1)}%`;
+    tile.last12 = baseline == null ? null : COUNT_KPIS.has(kpi) ? `${(baseline / 12).toFixed(0)} a month` : kpi === 'complaints' ? `${baseline.toFixed(2)} per 100 visits` : `${baseline.toFixed(1)}%`;
     if (isChurn(kpi)) {
       // Churn is judged on the last 12 months: one month swings too much to manage to.
       const t = targets[kpi];
@@ -776,6 +869,20 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       const st = churnStatus(judged, t?.value, rules);
       if (st) tile.status = { label: `${st.label} (last 12 months)`, tone: st.tone };
       if (t?.basis) tile.details.push({ label: 'How the target is set', value: t.basis });
+    }
+    if (isChurn(kpi) || kpi === 'reactivations') {
+      // A churn month can still move for 90 days after it ends (a loss reversed, a return counted).
+      const open = isRange ? (provisionalUntil(monthOf(range.to), rules) > today ? [monthOf(range.to)] : []) : months.filter((m) => provisionalUntil(m, rules) > today);
+      if (open.length === 1 && span === 1) tile.badges.push({ tone: 'neutral', text: `Provisional until ${dayLabel(provisionalUntil(open[0], rules))}: it can still change` });
+      else if (open.length) tile.badges.push({ tone: 'neutral', text: `Provisional: ${open.map(monthLabel).join(', ')} can still change (${rules.inactiveDays} days after each month ends)` });
+    }
+    if (isChurn(kpi) && isV2(rules)) churnTileV2(tile, cur, kpi, { ix, today, rules, isRange, span, months: isRange ? [monthOf(range.to)] : months });
+    if (kpi === 'churn') tile.details.push({ label: 'At risk now (call list, not in the rate)', value: `${atRisk.length} client${atRisk.length === 1 ? '' : 's'}`, drill: 'at_risk' });
+    if (kpi === 'reactivations') {
+      const days = cur.parts.flatMap((p) => p.reactivated || []).map((r) => r.days_away).filter((d) => d != null).sort((a, b) => a - b);
+      if (days.length) tile.details.push({ label: 'Time away (median)', value: `${days[Math.floor(days.length / 2)]} days` });
+      tile.details.push({ label: 'Who came back', value: `${cur.num} client${cur.num === 1 ? '' : 's'}`, drill: 'reactivations' });
+      if (!isV2(rules)) tile.badges.push({ tone: 'neutral', text: 'Counted with the new churn rules' });
     }
     if (kpi === 'ocr') {
       tile.status = ocrStatus(cur.value, rules);
@@ -797,7 +904,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
         if (flagged) tile.badges.push({ tone: 'warning', text: `${flagged} month${flagged === 1 ? '' : 's'} where QBO and Syft differ by over ${rules.ocrFlagPp.toFixed(1)} pp` });
       }
     }
-    if (kpi in CHURN_SEGMENT) {
+    if (kpi in CHURN_SEGMENT && !isV2(rules)) {
       const sumP = (k) => cur.parts.reduce((t, p) => t + (p[k] || 0), 0);
       // A small starting count swings the rate: say how much one client is worth.
       if (cur.den < 100) tile.badges.push({ tone: 'neutral', text: `Small base: one client is ${(100 / cur.den).toFixed(1)} pp` });
@@ -806,7 +913,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       if (kpi === 'churn_prepaid') tile.details.push({ label: 'Plans ended, not renewed', value: `${sumP('plan_ends')} of ${cur.num}` });
       if (sumP('pending')) tile.details.push({ label: `Temporary reason, inside ${rules.temporaryReturnDays}-day window`, value: `${sumP('pending')} (not counted yet)` });
     }
-    if (kpi === 'churn') {
+    if (kpi === 'churn' && !isV2(rules)) {
       const sumP = (pick) => cur.parts.reduce((t, p) => t + (pick(p) || 0), 0);
       const segRow = (key, label) => {
         const g = (k) => sumP((p) => (key ? p.segments[key][k] : p.segments.prepaid[k] + p.segments.payg[k]));
@@ -833,7 +940,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       if (pending) tile.details.push({ label: `Temporary, inside ${rules.temporaryReturnDays}-day window`, value: `${pending} (not counted yet)` });
       tile.details.push({ label: 'Admin over-cancellation flags', value: String(flags), drill: 'over_cancel' });
     }
-    if (kpi === 'churn_service') serviceTile(tile, cur, { rules });
+    if (kpi === 'churn_service' && !isV2(rules)) serviceTile(tile, cur, { rules });
     if (kpi === 'first_visit') firstVisitTile(tile, cur, rules);
     if (kpi === 'fulfilment') {
       tile.status = fulfilmentStatus(cur.value, rules);
@@ -892,18 +999,24 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
     return tile;
   });
 
-  // 12-month trend per KPI, ending at the selected month. A month with no data is a gap, never a zero.
-  const trendMonths = monthsBetween(addMonths(month, -11), month).filter((m) => m >= rules.firstMonth);
-  const trends = {};
-  for (const tile of tiles) {
-    if (tile.state !== 'ok') continue;
-    trends[tile.kpi] = trendMonths.map((m) => {
-      const r = monthly(ix, tile.kpi, m, today, rules);
-      return { month: m, value: r.state === 'ok' ? round(r.value, tile.kpi === 'complaints' ? 2 : 1) : null, num: r.num, den: r.den ?? null, tone: isChurn(tile.kpi) && r.state === 'ok' ? churnStatus(round(r.value, 1), targets[tile.kpi]?.value, rules)?.tone || null : null, flag: tile.kpi === 'ocr' ? (r.flagged ? 'QBO and Syft differ' : r.status === 'Provisional' ? 'Provisional' : null) : null };
-    });
-  }
+  // Trend per KPI ending at the selected month: the last 12 months, and (when asked) every month
+  // since the dashboard starts (January 2024). A month with no data is a gap, never a zero.
+  const trendFor = (list) => {
+    const out = {};
+    for (const tile of tiles) {
+      if (tile.state !== 'ok') continue;
+      out[tile.kpi] = list.map((m) => {
+        const r = monthly(ix, tile.kpi, m, today, rules);
+        const open = (isChurn(tile.kpi) || tile.kpi === 'reactivations') && provisionalUntil(m, rules) > today;
+        return { month: m, value: r.state === 'ok' ? round(r.value, tile.kpi === 'complaints' ? 2 : 1) : null, num: r.num, den: r.den ?? null, tone: isChurn(tile.kpi) && r.state === 'ok' ? churnStatus(round(r.value, 1), targets[tile.kpi]?.value, rules)?.tone || null : null, flag: tile.kpi === 'ocr' ? (r.flagged ? 'QBO and Syft differ' : r.status === 'Provisional' ? 'Provisional' : null) : open ? 'Provisional' : null };
+      });
+    }
+    return out;
+  };
+  const trends = trendFor(monthsBetween(addMonths(month, -11), month).filter((m) => m >= rules.firstMonth));
+  const trendsAll = trendAll ? trendFor(monthsBetween(rules.firstMonth, month)) : null;
   const references = { ...Object.fromEntries(Object.entries(targets).filter(([, t]) => t?.value != null).map(([k, t]) => [k, { line: t.value, label: `target ${t.value.toFixed(1)}%` }])), fulfilment: { line: rules.fulfilmentTarget, label: `target ${rules.fulfilmentTarget}%` }, ocr: { band: rules.ocrTarget, label: `target ${rules.ocrTarget[0]}–${rules.ocrTarget[1]}%` } };
-  return { brand: { key: brand.key, name: brand.name, detail: brand.detail }, month, mode: isRange ? 'range' : mode, range: isRange ? range : null, period, tiles, trends, references };
+  return { brand: { key: brand.key, name: brand.name, detail: brand.detail }, month, mode: isRange ? 'range' : mode, range: isRange ? range : null, period, tiles, trends, trends_all: trendsAll, references, churn_model: isV2(rules) ? 'new' : 'current', calculated_at: calculatedAt };
 }
 
 // ---------- drill-down ----------
@@ -926,6 +1039,13 @@ export function drill(ix, { kpi, month, mode = 'month', range = null, today, rul
   if (isRange) month = monthOf(range.to);
   const span = mode === 't12' ? 12 : 1;
   const months = monthsBetween(addMonths(month, 1 - span), month).filter((m) => m >= rules.firstMonth);
+  if (kpi === 'at_risk') {
+    // Today's call list; the period does not change it.
+    const WHY = { no_clean: `No clean in ${rules.atRiskDays}+ days`, last_cancelled: 'Last visit cancelled', both: 'Both' };
+    const rows = atRiskClients(ix, today, rules).map((r) => ({ ...r, customer_href: customerHref(r), why_label: WHY[r.why], plan: r.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', last_visit_label: r.last_visit ? `${r.last_visit}${r.last_visit_cancelled ? ` · cancelled ${r.cancelled_on}` : ''}` : '', counted: true, outcome: WHY[r.why] }));
+    const chips = [{ key: 'all', label: 'All' }, ...Object.entries(WHY).map(([k, label]) => ({ key: `why:${k}`, label, field: 'why', value: k }))];
+    return { title: `At risk · ${dayLabel(today)} · a call list, not part of the churn rate`, tabs: [{ key: 'at_risk', label: `At risk (${rows.length})`, chips, columns: [{ key: 'customer', label: 'Client', link: 'customer_href' }, col('why_label', 'Why'), col('plan', 'Plan'), col('frequency', 'Frequency'), col('last_clean', 'Last completed clean'), col('days_since_clean', 'Days since', 'num'), col('last_visit_label', 'Last visit'), { key: 'cancel_reason', label: 'Cancellation reason', kind: 'text' }, col('next_booking', 'Next booking')], rows }] };
+  }
   const baseKpi = kpi === 'over_cancel' ? 'churn' : String(kpi).startsWith('reviews') ? 'reviews' : kpi;
   const parts = isRange ? ranged(ix, baseKpi, range, today, rules).parts.map((p) => ({ ...p, month: p.month || month, lines: p.lines || [] })) : months.map((m) => monthly(ix, baseKpi, m, today, rules));
   // (a plan tile's parts are already narrowed to that plan's events and starting clients)
@@ -942,6 +1062,20 @@ export function drill(ix, { kpi, month, mode = 'month', range = null, today, rul
     const rows = all((p) => p.rows);
     const chips = [{ key: 'all', label: 'All' }, { key: 'counted', label: 'Drop-offs' }, ...Object.entries(DROPOFF_REASONS).map(([k, label]) => ({ key: `dropoff:${k}`, label, field: 'dropoff', value: k }))];
     return { title: `${KPI_LABELS.first_visit} · ${period}`, tabs: [{ key: 'signups', label: 'Recurring sign-ups', chips, columns: [col('signed_up', 'Signed up'), { key: 'customer', label: 'Client', link: 'customer_href' }, col('kind', 'New / returning'), col('outcome', 'Result'), col('frequency', 'Frequency'), col('first_booked', 'First visit booked for'), col('first_completed', 'First completed'), col('booked_by', 'Booked by'), { key: 'cancel_reason', label: 'Last cancellation reason', kind: 'text' }], rows }] };
+  }
+  if (kpi === 'reactivations') {
+    const KIND = { ...LOSS_KINDS };
+    const rows = all((p) => p.reactivated).map((r) => ({ ...r, customer_href: customerHref(r), plan: r.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', lost_label: KIND[r.lost_kind] || '', counted: true, outcome: 'Came back' }));
+    return { title: `${KPI_LABELS.reactivations} · ${period}`, tabs: [{ key: 'reactivations', label: 'Came back', columns: [col('day', 'Back on (first clean)'), { key: 'customer', label: 'Client', link: 'customer_href' }, col('lost_on', 'Lost on'), col('lost_label', 'How they were lost'), col('days_away', 'Days away', 'num'), col('plan', 'Plan now')], rows }] };
+  }
+  if (isChurn(kpi) && isV2(rules)) {
+    const lost = all((p) => p.lost.map((l) => ({ ...l, month: p.month }))).map((l) => ({ ...l, customer_href: customerHref(l), kind_label: LOSS_KINDS[l.kind], class_label: l.class === 'service' ? 'Service' : 'Never served', reason_label: V2_REASONS[l.reason_group] || '', plan: l.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', status: l.provisional ? 'Provisional' : 'Final', counted: kpi !== 'churn_service' || l.class === 'service', outcome: l.provisional ? 'Provisional' : 'Lost' }));
+    const chips = [{ key: 'all', label: 'All' }, ...Object.entries(LOSS_KINDS).filter(([k]) => lost.some((l) => l.kind === k)).map(([k, label]) => ({ key: `kind:${k}`, label, field: 'kind', value: k })), { key: 'class:service', label: 'After a clean', field: 'class', value: 'service' }, { key: 'class:non_delivery', label: 'Never served', field: 'class', value: 'non_delivery' }];
+    const base = all((p) => p.base.map((b) => ({ ...b, month: p.month, plan: b.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', customer_href: customerHref(b), counted: true, outcome: p.lost.some((l) => l.customer_id === b.customer_id) ? 'Lost this month' : 'Client' })));
+    return { title: `${KPI_LABELS[kpi]} · ${period} · new rules`, tabs: [
+      { key: 'lost', label: 'Lost clients', chips, columns: [col('day', 'Lost on'), { key: 'customer', label: 'Client', link: 'customer_href' }, col('kind_label', 'How'), col('class_label', 'Class'), col('reason_label', 'Reason group'), { key: 'reason', label: 'Cancellation reason', kind: 'text' }, col('completed_before', 'Completed cleans before', 'num'), col('plan', 'Plan'), col('frequency', 'Frequency'), col('cancelled_by', 'Cancelled by'), col('status', 'Status')], rows: lost },
+      { key: 'base', label: 'Clients during the month', columns: [col('month', 'Month'), { key: 'customer', label: 'Client', link: 'customer_href' }, col('plan', 'Plan'), col('outcome', 'Result')], rows: base },
+    ] };
   }
   if (kpi === 'churn_service') {
     const rows = all((p) => p.events.filter((e) => e.counted));
