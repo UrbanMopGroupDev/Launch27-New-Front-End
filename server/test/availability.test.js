@@ -6,6 +6,7 @@ import { checkChanges, checkWeekly, dateRange, toRows, visitsAffected, createAva
 import { createSchedule } from '../src/schedule/service.js';
 import { createWriteLog } from '../src/writes.js';
 import { createMockLaunch27 } from '../src/mock/launch27.js';
+import { utilizationFacts, utilizationReport } from '../src/reports/utilization.js';
 import { openDb } from '../src/db/index.js';
 import { loadConfig } from '../src/config.js';
 
@@ -202,5 +203,100 @@ describe('availability: test Launch27', () => {
     assert.equal(ok.status, 200);
     const rows = await (await f('https://mock.test/v1/staff/teams/1/availability?from=2026-11-03&to=2026-11-03', init('GET'))).json();
     assert.ok(rows.some((r) => r.date === '2026-11-03' && r.dayoff));
+  });
+});
+
+// The whole path against the test Launch27: the planner saves, Launch27 keeps, the planner reads back.
+describe('availability: the same hours on several days, a split Friday, and Exclude', () => {
+  const BEARER = 'mock-bearer';
+  async function planner(l27Mode = 'mock') {
+    const fetchImpl = createMockLaunch27({ now: () => NOW });
+    const db = await openDb();
+    const config = { ...loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' }), l27Mode };
+    const writes = createWriteLog({ db });
+    const s = createSchedule({ db, config, fetchImpl, log: quiet, now: () => NOW, writes });
+    return { s, writes, fetchImpl };
+  }
+  const FRIDAY = [{ start_time: '08:00', end_time: '13:00' }, { start_time: '14:15', end_time: '18:00' }];
+  const week = () => checkWeekly([0, 1, 2, 3, 4, 5, 6].map((wd) => (wd === 0 || wd === 6 ? { weekday: wd, dayoff: true } : { weekday: wd, blocks: wd === 5 ? FRIDAY : [{ start_time: '08:00', end_time: '17:00' }] })));
+
+  test('Monday to Thursday 8–5 and a Friday of 8–1 and 2:15–6 are saved and read back the same', async () => {
+    const { s, writes } = await planner();
+    await s.sync();
+    const id = (await s.cleaners()).cleaners.find((c) => c.assignable).id;
+    const rows = week();
+    assert.deepEqual(rows.filter((r) => r.weekday === 5).map((r) => [r.start_time, r.end_time]), [['08:00', '13:00'], ['14:15', '18:00']]);
+    await s.saveWeekly(id, rows, BEARER, 'ops@example.com');
+    const read = await s.readAvailability(id, '2026-11-02', '2026-11-08', BEARER);
+    const byDay = (wd) => read.weekly.filter((r) => r.weekday === wd && !r.dayoff).map((r) => [r.start_time, r.end_time]).sort();
+    for (const wd of [1, 2, 3, 4]) assert.deepEqual(byDay(wd), [['08:00', '17:00']]);
+    assert.deepEqual(byDay(5), [['08:00', '13:00'], ['14:15', '18:00']], 'both Friday blocks survive the save');
+    assert.deepEqual([byDay(6), byDay(0)], [[], []]);
+    // The break is closed in the planner too: 1:00 to 2:15 on Friday is not bookable.
+    const friday = (await s.availabilityDays(id, '2026-11-06', '2026-11-06', read))[0];
+    assert.equal(friday.hours, '8am–1pm, 2:15pm–6pm');
+    const log = (await writes.list()).rows[0];
+    assert.equal(log.outcome, 'done');
+  });
+
+  test('against the live Launch27 the same save is refused, nothing is sent, and the refusal is logged', async () => {
+    const { s, writes } = await planner('mock');
+    await s.sync();
+    const id = (await s.cleaners()).cleaners.find((c) => c.assignable).id;
+    // Same database and Launch27 stand-in, but the server believes it is talking to the live Launch27.
+    const sent = [];
+    const { s: live, writes: liveWrites } = await (async () => {
+      const fetchImpl = createMockLaunch27({ now: () => NOW });
+      const spy = async (url, init = {}) => { if (init.method && init.method !== 'GET' && !String(url).includes('/login')) sent.push(String(url)); return fetchImpl(url, init); };
+      const db = await openDb();
+      const config = { ...loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' }), l27Mode: 'live' };
+      const w = createWriteLog({ db });
+      return { s: createSchedule({ db, config, fetchImpl: spy, log: quiet, now: () => NOW, writes: w }), writes: w };
+    })();
+    await assert.rejects(() => live.saveWeekly(id, week(), BEARER, 'ops@example.com'), (e) => e.status === 409 && e.code === 'needs_recording');
+    await assert.rejects(() => live.setExcluded(id, true, BEARER, 'ops@example.com'), (e) => e.status === 409 && e.code === 'needs_recording');
+    assert.deepEqual(sent, [], 'no request left for Launch27');
+    const rows = (await liveWrites.list()).rows;
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every((r) => r.outcome === 'blocked' && /recording/.test(r.error || r.detail || JSON.stringify(r))));
+    assert.equal((await writes.list()).rows.length, 0);
+  });
+
+  test('an excluded cleaner is not offered or ranked, is named as left out, and has no capacity; put back, they return', async () => {
+    const { s } = await planner();
+    await s.sync();
+    const before = await s.findSlots({ duration: 120, kind: 'one', days: 14, limit: 200 });
+    const id = before.slots[0].cleaner.id;
+    const name = before.slots[0].cleaner.name;
+    assert.deepEqual(before.excluded_out, []);
+    const cap = async () => (await s.utilizationSource()).cleaners.find((c) => c.id === id);
+    assert.equal((await cap()).excluded, false);
+
+    await s.setExcluded(id, true, BEARER, 'ops@example.com');
+    assert.equal(await s.isExcluded(id), true);
+    const out = await s.findSlots({ duration: 120, kind: 'one', days: 14, limit: 200 });
+    assert.ok(out.slots.length > 0 && out.slots.every((x) => x.cleaner.id !== id), 'never offered while excluded');
+    assert.deepEqual(out.excluded_out, [{ id, name, reason: 'Excluded from schedule in Launch27' }]);
+    assert.equal((await cap()).excluded, true);
+    assert.ok((await s.teamAvailability({})).cleaners.find((c) => c.id === id).excluded, 'Contacts › Cleaners shows Excluded');
+
+    await s.setExcluded(id, false, BEARER, 'ops@example.com');
+    const back = await s.findSlots({ duration: 120, kind: 'one', days: 14, limit: 200 });
+    assert.ok(back.slots.some((x) => x.cleaner.id === id));
+    assert.deepEqual(back.excluded_out, []);
+  });
+
+  test('hours filled: an excluded cleaner\'s hours are not capacity (their booked visits still count)', () => {
+    const hours = [1, 2, 3, 4, 5].map((d) => ({ id: d, date: null, weekday: d, dayoff: false, start_time: '09:00', end_time: '17:00' }));
+    const home = { lat: 45.4215, lng: -75.6972 };
+    const mk = (id, excluded) => ({ id, name: `Cleaner ${id}`, area: 'Central', assignable: true, excluded, location_ids: [1], ...home, rules: {}, availability: hours });
+    const visits = [{ key: 'v1', date: '2026-11-10', start: 540, end: 720, duration: 180, team_ids: [2], team_hours: {}, location_id: 1, customer_id: 100, kind: 'weekly', ...home }];
+    const report = (cleaners) => utilizationReport({ facts: utilizationFacts({ today: '2026-11-09', cleaners, visits, holidays: [], until: '2026-11-13' }), from: '2026-11-09', to: '2026-11-13', maxTo: '2026-11-13' });
+    const both = report([mk(1, false), mk(2, false)]).totals;
+    const one = report([mk(1, false), mk(2, true)]).totals;
+    assert.equal(both.available_h, 80, 'two cleaners, five 8-hour days each');
+    assert.equal(one.available_h, 40, 'the excluded cleaner adds no hours');
+    assert.equal(one.excluded_h, 40, 'their hours are shown as excluded, not lost');
+    assert.equal(one.assigned_h, both.assigned_h, 'their booked visit is still counted');
   });
 });
