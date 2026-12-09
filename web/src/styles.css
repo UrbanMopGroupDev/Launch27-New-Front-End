@@ -490,6 +490,8 @@ input.qty { width: 64px; padding: 3px 6px; }
 .danger-link { color: var(--danger) !important; }
 .candidates { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
 .candidate { display: flex; justify-content: space-between; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.cand-chip { display: block; width: fit-content; margin: 2px 0; font-size: 11px; white-space: normal; }
+.candidate .actions { flex-shrink: 0; flex-wrap: nowrap; }
 .candidate.fit-free { border-left: 4px solid var(--ok); }
 .candidate.fit-busy, .candidate.fit-off { opacity: .7; }
 .fit-free { color: var(--ok); } .fit-busy, .fit-off { color: var(--danger); } .fit-outside, .fit-unknown { color: var(--warn); }
@@ -1487,6 +1489,8 @@ a.seg-card { text-decoration: none; }
 .sch-reason.t-good { background: #ddf3f6; color: #0e5a6e; }
 .sch-reason.t-neutral { background: #f1f5f9; color: #334155; }
 .sch-reason.t-warn { background: #fdecc8; color: #8a3b05; }
+.sch-area { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 10px; }
+.sch-area .sch-reason a { color: inherit; text-decoration: underline; }
 
 .sch-freq { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; border: 1px solid transparent; white-space: nowrap; }
 i.sch-freq { width: 14px; height: 14px; padding: 0; border-radius: 3px; display: inline-block; }
