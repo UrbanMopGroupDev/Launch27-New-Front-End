@@ -607,6 +607,28 @@ describe('kpi service', () => {
     assert.notEqual((await kpi.scorecard()).tiles.find((t) => t.kpi === 'reviews').value, 7);
     await db.close();
   });
+  test('churn comparison: on in dev, off in production unless KPI_CHURN_MODEL=compare; the scorecard is unchanged', async () => {
+    const db = await openDb({});
+    const kpi = createKpi({ db, config: loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), log: quiet, now: () => NOW });
+    const before = JSON.stringify((await kpi.scorecard()).tiles.map((t) => [t.kpi, t.value]));
+    const cmp = await kpi.churnCompare({ month: '2026-10' });
+    assert.equal(cmp.rows[0].month, '2024-01');
+    assert.equal(cmp.rows.at(-1).month, '2026-10');
+    assert.equal(cmp.detail.month, '2026-10');
+    assert.ok(Array.isArray(cmp.detail.old_lost) && cmp.detail.old_lost.length === churnMonth(indexDataset(buildSyntheticDataset({ today: TODAY })), '2026-10', TODAY).num);
+    assert.ok(cmp.clients.length > 0 && cmp.clients.every((c) => c.old.length + c.new.length > 0));
+    assert.equal(typeof cmp.flags.counted_in_two_or_more_months.old, 'number');
+    assert.equal((await kpi.churnCompare({})).detail.month, '2026-10', 'defaults to the last full month');
+    assert.equal((await kpi.scorecard()).churn_compare, true);
+    assert.equal(cmp.detail.num, cmp.detail.service.num + cmp.detail.non_delivery.num);
+    assert.equal(JSON.stringify((await kpi.scorecard()).tiles.map((t) => [t.kpi, t.value])), before);
+    await assert.rejects(kpi.churnCompare({ month: '2023-12' }), { status: 400 });
+    assert.equal(loadConfig({ APP_ENV: 'production' }).kpiChurnModel, 'current');
+    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'compare' }).kpiChurnModel, 'compare');
+    const prod = createKpi({ db, config: { ...loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), kpiChurnModel: 'current' }, log: quiet, now: () => NOW });
+    await assert.rejects(prod.churnCompare({}), { status: 404 });
+    await db.close();
+  });
   test('production: nothing synthetic, every tile is No data, no manual entry, and everyone signed in gets in', async () => {
     const db = await openDb({});
     const config = loadConfig({ APP_ENV: 'production', KPI_EMAILS: 'Boss@Example.com' });

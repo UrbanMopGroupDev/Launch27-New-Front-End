@@ -2541,6 +2541,8 @@ a.rep-factor:hover b { text-decoration: underline; }
 /* "Client wants another day or time? Reschedule" on the next visit */
 .move-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 6px 10px; border: 1px dashed var(--line, #cbd5e1); border-radius: 8px; }
 .move-ask .button.small, .call-pop .button.small { padding: 4px 10px; font-size: 12px; }
+.sc-compare-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.sc-page tr.selected td { background: var(--panel-2, rgba(0,0,0,0.04)); }
 
 /* Contacts › Cleaners: team list and day-by-day availability */
 .team-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 10px; }

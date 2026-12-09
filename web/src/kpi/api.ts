@@ -62,6 +62,8 @@ export interface Scorecard {
   manual_reviews: { can_enter: boolean; entry: ManualReviews | null };
   google: GoogleStatus;
   can_connect_google?: boolean;
+  /** The new churn rules' comparison page is on (KPI_CHURN_MODEL=compare). */
+  churn_compare?: boolean;
 }
 /** Live Google reviews (Google Business Profile). `configured` is false outside production or before the client is set. */
 export interface GoogleStatus { configured: boolean; connected?: boolean; email?: string | null; connected_at?: string | null; location?: string | null; total?: number | null; average?: number | null; error?: string | null; fallback?: PlacesStatus | null }
@@ -95,9 +97,25 @@ const qs = (q: Query, extra: Record<string, string> = {}) => {
   return p.toString();
 };
 
+/** Churn: current rules beside the new ones (docs/churn-v2.md). */
+export interface ChurnSide { lost: number; base: number; total: number | null; service_lost: number; service: number | null; non_delivery_lost: number; non_delivery: number | null; prepaid_lost: number; prepaid_base: number; prepaid: number | null; payg_lost: number; payg_base: number; payg: number | null; service_base?: number }
+export interface ChurnCompareRow { month: string; old: ChurnSide; new: ChurnSide & { provisional: number; reversed: number; transfers: number; no_booking_in_month: number } }
+export interface ChurnLostClient { customer_id: number; customer: string; old: { month: string; day: string; reason: string; scope: string }[]; new: { month: string; day: string; kind: string; reason: string; class: string; provisional: boolean }[] }
+export interface ChurnNewLost { customer_id: number; customer: string; day: string; kind: string; reason: string; reason_group: string; class: 'service' | 'non_delivery'; segment: string; provisional: boolean; completed_before: number }
+export interface ChurnCompare {
+  today: string;
+  kinds: Record<string, string>;
+  reasons: Record<string, string>;
+  rows: ChurnCompareRow[];
+  clients: ChurnLostClient[];
+  flags: { cancellation_days_without_type: number; bookings_without_client: number; counted_in_two_or_more_months: { old: number; new: number } };
+  detail: null | { month: string; num: number; den: number; reversed: number; transfers: number; no_booking_in_month: number; reasons: Record<string, number>; reasons_non_delivery: Record<string, number>; by_kind: Record<string, number>; bridge: { start: number; new: number; reactivated: number; lost: number; transferred: number; end: number }; lost: ChurnNewLost[]; old_lost: { customer_id: number; customer: string; day: string; segment: string; scope: string; reason: string; outcome: string }[] };
+}
+
 export const kpiApi = {
   scorecard: (q: Query) => call<Scorecard>('GET', `/scorecard?${qs(q)}`),
   drill: (q: Query, kpi: string) => call<Drill>('GET', `/drill?${qs(q, { kpi })}`),
+  churnCompare: (brand: string | null, month: string | null) => call<ChurnCompare>('GET', `/churn-compare?${new URLSearchParams({ ...(brand ? { brand } : {}), ...(month ? { month } : {}) })}`),
   refresh: () => call<{ running: boolean }>('POST', '/refresh'),
   disconnectGoogle: () => call<{ connected: boolean }>('POST', '/google/disconnect'),
   saveReviews: (brand: string, month: string, entry: ManualReviews) => call<unknown>('PUT', `/reviews/${month}`, { brand, ...entry }),
