@@ -118,6 +118,7 @@ const FLAG_HELP: Record<DataFlag, string> = {
   low_hours: "The hours this report uses for them are under 60% of their Launch27 weekly hours for these dates. Days off, one-day changes, days excluded from booking (Daily spots) and closed dates all lower them: check those are right.",
   no_hours: 'Launch27 answered, but no weekly hours are set for them.',
   no_home: "Their Launch27 profile has no map location (usually a missing or incomplete home address), so their area shows as Unknown.",
+  no_location: "Launch27 has no location (Ottawa, Cornwall…) on their profile, so the platform can't tell where they work. Find a Slot leaves them out and Dispatch lists them with a warning. Set their locations on their Launch27 team profile.",
 };
 function DataCheckView({ r, area, otherBrand: ob }: { r: UtilizationReport; area: string | null; otherBrand: string }) {
   const dc = r.data_check;
