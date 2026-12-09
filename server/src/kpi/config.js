@@ -52,6 +52,8 @@ export const KPI_RULES = {
   // rules above; 'compare' also shows the new figures beside them; 'new' switches the scorecard
   // (not built yet: Phase 7). Overridden by KPI_CHURN_MODEL.
   churnModel: 'current',
+  // Services that are not residential cleaning (Launch27 service name): out of every residential count.
+  nonResidentialService: /homemaking|commercial|janitorial/i,
   inactiveDays: 90, // no completed clean for this many days = lost; back within it = the loss is reversed
   // Temporary churn = back inside the return window after more than this many days between
   // cleans. A shorter gap is a skipped or moved visit, not churn of either kind.
