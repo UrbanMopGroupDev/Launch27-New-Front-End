@@ -1,6 +1,5 @@
-// Churn: current rules beside the new ones (docs/churn-v2.md). Read-only. Shown only while the
-// comparison is on (KPI_CHURN_MODEL=compare); the scorecard keeps the current rules until the
-// owner switches it.
+// Churn: the old rules beside the new ones (docs/churn-v2.md). Read-only. The scorecard uses the
+// new rules since Phase 7 (Dec 2026); this page shows how each month moved, for reference.
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -27,7 +26,7 @@ const MEASURES: { key: string; label: string; old: (r: ChurnCompareRow) => strin
 ];
 
 function tableCsv(d: ChurnCompare) {
-  const head = ['Month', ...MEASURES.flatMap((m) => [`${m.label} current %`, `${m.label} current lost`, `${m.label} current base`, `${m.label} new %`, `${m.label} new lost`, `${m.label} new base`]), 'New: provisional', 'New: reversed', 'New: LuxoClean transfers', 'New: in base with no booking'];
+  const head = ['Month', ...MEASURES.flatMap((m) => [`${m.label} old %`, `${m.label} old lost`, `${m.label} old base`, `${m.label} new %`, `${m.label} new lost`, `${m.label} new base`]), 'New: provisional', 'New: reversed', 'New: LuxoClean transfers', 'New: in base with no booking'];
   const side = (x: ChurnCompareRow['old'], k: string): unknown[] => {
     const v = x as unknown as Record<string, number | null>;
     const lost = k === 'total' ? v.lost : v[`${k}_lost`];
@@ -58,13 +57,13 @@ export function KpiChurnComparePage() {
       <header className="page-header">
         <div className="seg-head">
           <span className="small muted"><Link className="link" to="/reports/kpi">KPI scorecard</Link></span>
-          <h1>Churn: current rules vs new rules</h1>
-          <p className="muted">Read-only. The scorecard still shows the current rules. Rules: docs/churn-v2.md{d ? ` · data to ${d.today}` : ''}</p>
+          <h1>Churn: old rules vs new rules</h1>
+          <p className="muted">Read-only. The scorecard uses the new rules since Dec 2026; this shows how each month moved from the old ones. Rules: docs/churn-v2.md{d ? ` · data to ${d.today}` : ''}</p>
         </div>
         {d && (
           <div className="sc-controls">
             <button className="btn" onClick={() => download(`churn-compare-${d.today}.csv`, tableCsv(d))}>Download the table (CSV)</button>
-            <button className="btn" onClick={() => download(`churn-lost-clients-${d.today}.csv`, [['Client id', 'Client', 'Current rules: months counted', 'New rules: months lost', 'New rules: how lost'], ...d.clients.map((c) => [c.customer_id, c.customer, c.old.map((x) => x.month).join(' '), c.new.map((x) => x.month).join(' '), c.new.map((x) => d.kinds[x.kind] || x.kind).join(' | ')])])}>Download lost clients (CSV)</button>
+            <button className="btn" onClick={() => download(`churn-lost-clients-${d.today}.csv`, [['Client id', 'Client', 'Old rules: months counted', 'New rules: months lost', 'New rules: how lost'], ...d.clients.map((c) => [c.customer_id, c.customer, c.old.map((x) => x.month).join(' '), c.new.map((x) => x.month).join(' '), c.new.map((x) => d.kinds[x.kind] || x.kind).join(' | ')])])}>Download lost clients (CSV)</button>
           </div>
         )}
       </header>
@@ -75,7 +74,7 @@ export function KpiChurnComparePage() {
           <section className="card">
             <h2>Data checks</h2>
             <ul className="small">
-              <li>Clients counted lost in two or more months: current rules <b>{d.flags.counted_in_two_or_more_months.old}</b>, new rules <b>{d.flags.counted_in_two_or_more_months.new}</b> (new rules: only a client who came back and left again).</li>
+              <li>Clients counted lost in two or more months: old rules <b>{d.flags.counted_in_two_or_more_months.old}</b>, new rules <b>{d.flags.counted_in_two_or_more_months.new}</b> (new rules: only a client who came back and left again).</li>
               <li>Cancellation days with no Launch27 cancel type (one visit or all future can't be told apart): <b>{d.flags.cancellation_days_without_type}</b>.</li>
               <li>Bookings with no client, left out: <b>{d.flags.bookings_without_client}</b>.</li>
             </ul>
@@ -96,7 +95,7 @@ export function KpiChurnComparePage() {
               <table>
                 <thead>
                   <tr><th rowSpan={2}>Month</th>{MEASURES.map((m) => <th key={m.key} colSpan={2}>{m.label}</th>)}<th colSpan={3}>New rules</th></tr>
-                  <tr>{MEASURES.map((m) => [<th key={`${m.key}o`}>Current</th>, <th key={`${m.key}n`}>New</th>])}<th>Provisional</th><th>Reversed</th><th>Transfers</th></tr>
+                  <tr>{MEASURES.map((m) => [<th key={`${m.key}o`}>Old</th>, <th key={`${m.key}n`}>New</th>])}<th>Provisional</th><th>Reversed</th><th>Transfers</th></tr>
                 </thead>
                 <tbody>
                   {rows.map((r) => (
@@ -114,7 +113,7 @@ export function KpiChurnComparePage() {
           {d.detail && <MonthDetail d={d} />}
 
           <section className="card">
-            <h2>Counted lost in more than one month (current rules)</h2>
+            <h2>Counted lost in more than one month (old rules)</h2>
             <p className="small muted">{repeats.length} clients. Under the new rules each is lost once, unless they came back and left again.</p>
             {repeats.length > 0 && <LostClients d={d} list={repeats} />}
           </section>
@@ -128,7 +127,7 @@ function LostClients({ d, list }: { d: ChurnCompare; list: ChurnCompare['clients
   return (
     <div className="table-wrap sc-drill-table">
       <table>
-        <thead><tr><th>Client</th><th>Current rules: counted lost</th><th>New rules: lost</th></tr></thead>
+        <thead><tr><th>Client</th><th>Old rules: counted lost</th><th>New rules: lost</th></tr></thead>
         <tbody>
           {list.map((c) => (
             <tr key={c.customer_id}>
@@ -170,7 +169,7 @@ function MonthDetail({ d }: { d: ChurnCompare }) {
           </div>
         </div>
         <div>
-          <h3>Current rules: counted ({x.old_lost.length})</h3>
+          <h3>Old rules: counted ({x.old_lost.length})</h3>
           <div className="table-wrap sc-drill-table">
             <table>
               <thead><tr><th>Client</th><th>Date</th><th>Plan</th><th>Reason</th><th>Outcome</th></tr></thead>
