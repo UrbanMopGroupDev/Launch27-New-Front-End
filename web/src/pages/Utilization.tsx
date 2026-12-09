@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useBrand } from '../brands/useBrand';
+import { TravelTagsCheck } from '../components/TravelTagsCheck';
 import { useLocations } from '../hooks';
 import { brandLabel } from '../brands/ui';
 import { reportsApi, pct, type DataCheck, type DataFlag, type UtilFigures, type UtilMode, type UtilizationReport } from '../reports/api';
@@ -149,6 +150,7 @@ function DataCheckView({ r, area, otherBrand: ob }: { r: UtilizationReport; area
         </div>
         {only && <p className="small muted ut-flaghelp">{FLAG_HELP[only]}</p>}
       </section>
+      <TravelTagsCheck />
       <section className="card flush">
         <div className="seg-table-head"><h2>By cleaner{area && ` · ${area}`}</h2><span className="muted small">Cleaners taking bookings, plus anyone else with bookings in these dates. Problems first.</span></div>
         <div className="table-scroll">

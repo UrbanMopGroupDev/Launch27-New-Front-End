@@ -496,6 +496,9 @@ input.qty { width: 64px; padding: 3px 6px; }
 .small-btn { padding: 5px 10px; font-size: 13px; }
 .candidate.fit-tight { border-left: 4px solid var(--warn); }
 .fit-tight { color: var(--warn); }
+/* Over the cleaner's own travel limit (their Launch27 tags) */
+.chip.cand-limit { display: block; width: fit-content; margin: 4px 0 0; background: var(--danger-soft, #fee2e2); color: var(--danger); font-weight: 600; white-space: normal; }
+.travel-list { margin: 0; padding: 10px 16px 14px; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 10px 16px; border-radius: 8px; color: white; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: 90vw; }
 .toast.ok { background: #1a7f37; } .toast.bad { background: var(--danger); }
 @media (max-width: 760px) {
