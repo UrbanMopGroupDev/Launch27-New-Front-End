@@ -612,8 +612,17 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
     // About half of visits have the cleaner tapping 'en route' (as in real data), with a drive distance.
     const tapsEnroute = r.next() < 0.5;
     const driveKm = Math.round((2 + r.next() * 22) * 10) / 10;
-    const tracking = !unassigned && (past || checkin.getTime() < now())
-      ? [{ id: id * 10, booking_id: id, team: { id: team.id, title: team.title, image: null }, state: 'draft', enroute_started_at: tapsEnroute ? iso(new Date(checkin.getTime() - (10 + Math.round(driveKm * 2)) * 60_000)) : null, enroute_finished_at: tapsEnroute ? iso(checkin) : null, checkin_at: iso(checkin), checkin_latitude: c.latitude, checkin_longitude: c.longitude, checkout_at: past && !forgotCheckout ? iso(checkout) : null, distance: tapsEnroute ? driveKm : null, distance_unit: 'km', active: true }]
+    // A visit under way shows what the cleaner has tapped so far: "en route" first, then the
+    // check-in. About 1 in 6 of the visits not yet finished runs late (checks in 100 minutes after
+    // the start), so the "Late / not checked in" panel has something to show. Finished visits are
+    // unchanged.
+    const runningLate = !past && h % 6 === 1;
+    const seenCheckin = runningLate ? new Date(start.getTime() + 100 * 60_000) : checkin;
+    const enrouteAt = tapsEnroute ? new Date(seenCheckin.getTime() - (10 + Math.round(driveKm * 2)) * 60_000) : null;
+    const arrived = past || seenCheckin.getTime() < now();
+    const onTheWay = !arrived && !!enrouteAt && enrouteAt.getTime() < now();
+    const tracking = !unassigned && (arrived || onTheWay)
+      ? [{ id: id * 10, booking_id: id, team: { id: team.id, title: team.title, image: null }, state: 'draft', enroute_started_at: enrouteAt ? iso(enrouteAt) : null, enroute_finished_at: arrived && tapsEnroute ? iso(seenCheckin) : null, checkin_at: arrived ? iso(seenCheckin) : null, checkin_latitude: arrived ? c.latitude : null, checkin_longitude: arrived ? c.longitude : null, checkout_at: past && !forgotCheckout ? iso(checkout) : null, distance: arrived && tapsEnroute ? driveKm : null, distance_unit: 'km', active: true }]
       : [];
     const rated = past && r.next() < 0.15;
     const rating = r.next() < 0.78 ? 2 : r.next() < 0.5 ? 1 : 0;
