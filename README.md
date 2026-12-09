@@ -43,6 +43,7 @@ real messages; only production touches the real Launch27.
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failed deploys, health checks, sign-in problems |
 | [docs/kpi.md](docs/kpi.md) | KPI scorecard: metric definitions, sources, refresh schedule, how to add a brand |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
+| [docs/dispatch-order.md](docs/dispatch-order.md) | Dispatch board: the order of the cleaner rows (female first A–Z by default), where gender comes from |
 
 ## Setup
 

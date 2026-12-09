@@ -119,6 +119,7 @@ const FLAG_HELP: Record<DataFlag, string> = {
   no_hours: 'Launch27 answered, but no weekly hours are set for them.',
   no_home: "Their Launch27 profile has no map location (usually a missing or incomplete home address), so their area shows as Unknown.",
   no_location: "Launch27 has no location (Ottawa, Cornwall…) on their profile, so the platform can't tell where they work. Find a Slot leaves them out and Dispatch lists them with a warning. Set their locations on their Launch27 team profile.",
+  no_gender: "Their Launch27 title has no (F) or (M) code and they have no Female or Male tag. The Dispatch board lists them after everyone else, and a client's request for a female cleaner can't count them. Add the code to their title in Launch27.",
 };
 function DataCheckView({ r, area, otherBrand: ob }: { r: UtilizationReport; area: string | null; otherBrand: string }) {
   const dc = r.data_check;
