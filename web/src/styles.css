@@ -494,6 +494,8 @@ input.qty { width: 64px; padding: 3px 6px; }
 .candidate.fit-busy, .candidate.fit-off { opacity: .7; }
 .fit-free { color: var(--ok); } .fit-busy, .fit-off { color: var(--danger); } .fit-outside, .fit-unknown { color: var(--warn); }
 .small-btn { padding: 5px 10px; font-size: 13px; }
+.candidate.fit-tight { border-left: 4px solid var(--warn); }
+.fit-tight { color: var(--warn); }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 10px 16px; border-radius: 8px; color: white; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: 90vw; }
 .toast.ok { background: #1a7f37; } .toast.bad { background: var(--danger); }
 @media (max-width: 760px) {
