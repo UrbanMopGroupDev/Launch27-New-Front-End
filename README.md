@@ -34,6 +34,7 @@ real messages; only production touches the real Launch27.
 | [docs/environments.md](docs/environments.md) | Dev / QA / production differences, variables, data rules |
 | [docs/deployment.md](docs/deployment.md) | Branch flow, CI/CD, QA approval, GitHub + Railway settings, rollback, domains |
 | [docs/database.md](docs/database.md) | Migrations, failed-migration plan, indexing, backups, restore |
+| [docs/booking-changes.md](docs/booking-changes.md) | Booking page › Changes: who did what to a booking, what is listed, and what Launch27's own Changes list still needs |
 | [docs/security.md](docs/security.md) | Secrets, sessions, least privilege, log redaction |
 | [docs/email.md](docs/email.md) | Email channel: Gmail setup, threading, sandbox in dev/QA, troubleshooting |
 | [docs/sms.md](docs/sms.md) | SMS through Twilio: setup, matching, webhook and recovery, troubleshooting |

@@ -982,6 +982,16 @@ button.link.composer-cc:hover { text-decoration: underline; }
 .date-tile.big { width: 76px; }
 .date-tile.big .d { font-size: 30px; }
 .bk-cancel { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger-ink); font-size: 13px; }
+/* Booking page: Booking | Changes tabs, and the Changes list (who did what, newest first). */
+.bk-tabs { margin: 0 -24px -22px; padding: 0 16px; border-bottom: 0; border-top: 1px solid var(--border); }
+.bk-on-changes > .c360-cols { display: none; }
+.bk-changes .ev-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.bk-changes .chip.src-platform { background: var(--accent-soft); color: var(--accent); }
+.bk-changes .chip.src-l27 { background: #f3f4f6; color: var(--text-2); }
+.bk-change-line .was { text-decoration: line-through; color: var(--muted); }
+.bk-change.undone .ev-title strong { color: var(--muted); }
+.bk-changes-note { display: flex; gap: 8px; align-items: flex-start; margin: 14px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--warn-soft); color: var(--warn-ink); }
+.bk-changes-note svg { flex: none; margin-top: 2px; }
 .bk-receipt { display: flex; flex-direction: column; gap: 2px; }
 .rc-line { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 14px; }
 .rc-line:not(.main):not(.total):not(.sub) { padding-left: 14px; color: var(--text-2); font-size: 13px; }
