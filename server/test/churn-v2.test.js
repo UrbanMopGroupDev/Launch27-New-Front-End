@@ -53,6 +53,24 @@ describe('churn, new definitions', () => {
     assert.equal(churnMonthV2(data, '2026-07', TODAY).den, 1);
   });
 
+  test('a booking alone is not a return: lost to 90 days, then the old plan cancelled, is one loss', () => {
+    // Last clean 2026-03-30; visits cancelled one at a time; Launch27 makes new records for the plan
+    // after the loss (created 2026-07-15), and those are cancelled all on 2026-08-10.
+    const zombie = [
+      ...plan(14, 'Mo Example', '2026-01-05', '2026-03-30'),
+      ...every14('2026-04-13', '2026-06-22').map((d) => b(14, 'Mo Example', d, { cancellation: cx(addDays(d, -2), 'Away') })),
+      ...every14('2026-07-20', '2026-12-28').map((d) => b(14, 'Mo Example', d, { created_at: '2026-07-15T10:00', cancellation: cx('2026-08-10', 'Too expensive', 'all') })),
+    ];
+    const data = ix([...plan(1, 'Ada Example', '2026-01-05', '2026-12-28'), ...zombie]);
+    const t = churnTimeline(data, TODAY).clients.get(14);
+    assert.deepEqual(t.losses.filter((l) => !l.reversed).map((l) => [l.day, l.kind]), [[addDays('2026-03-30', 90), 'no_clean_90']]);
+    assert.equal(t.activations.length, 1, 'never reactivated');
+    assert.equal(churnMonthV2(data, '2026-08', TODAY).num, 0);
+    // A real return (a completed clean) is a reactivation on that clean's day.
+    const back = ix([...plan(14, 'Mo Example', '2026-01-05', '2026-03-30'), ...plan(14, 'Mo Example', '2026-08-03', '2026-12-28')]);
+    assert.deepEqual(churnTimeline(back, TODAY).clients.get(14).activations.map((a) => [a.day, a.kind]), [['2026-01-05', 'new'], ['2026-08-03', 'reactivated']]);
+  });
+
   test('one cancelled visit is not a loss', () => {
     const list = plan(4, 'Di Example', '2026-01-05', '2026-12-28');
     list[10] = { ...list[10], completed: false, cancellation: cx(addDays(list[10].date, -1), 'Sick') };

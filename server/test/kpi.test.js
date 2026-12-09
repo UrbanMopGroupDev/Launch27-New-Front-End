@@ -307,6 +307,12 @@ describe('service fulfilment', () => {
   test('status against the 98.5% target: on track, within 5% below, beyond', () => {
     assert.deepEqual([99, 98.5, 98.4, 93.6, 93.5].map((v) => fulfilmentStatus(v).label), ['On track', 'On track', 'Warning', 'Warning', 'Off track']);
   });
+  test('residential only: homemaking, commercial and partner visits are out of fulfilment and the complaints visit count (finding d)', () => {
+    const data = ix([b(1, 'Done', '2026-10-05'), b(3, 'Home Care', '2026-10-06', { service: 'Homemaking' }), b(4, 'Office Co', '2026-10-07', { service: 'Commercial cleaning' }), b(5, 'Carefor Health', '2026-10-08'), b(6, 'Late Partner', '2026-10-09', { service: 'Homemaking', cancellation: { at: '2026-10-08T20:00', reason: 'Cleaner sick', by: 'staff' } })]);
+    const r = fulfilmentMonth(data, '2026-10', TODAY);
+    assert.deepEqual([r.num, r.den], [1, 1]);
+    assert.equal(complaintsMonth(data, '2026-10', TODAY).den, 1);
+  });
   test('late threshold is configurable', () => {
     assert.equal(fulfilmentMonth(ix(rows()), '2026-10', TODAY, { ...KPI_RULES, lateMinutes: 45 }).late, 0);
     assert.equal(fulfilmentMonth(ix(rows()), '2026-10', TODAY, { ...KPI_RULES, lateMinutes: 20 }).late, 2);
@@ -442,6 +448,13 @@ describe('scorecard', () => {
     for (const t of c.tiles.filter((y) => y.kpi !== 'billing')) assert.ok(t.last12, t.kpi);
     assert.ok(!c.tiles.some((t) => t.details.some((d) => /north star|baseline|^target$/i.test(d.label))));
     assert.deepEqual([tile(c, 'billing').state, tile(c, 'billing').note, tile(c, 'billing').value], ['disabled', 'Coming later', null]);
+  });
+  test('prepaid plans ended: one name, one number on the Service, Total and Prepaid cards (finding e)', () => {
+    const data = build();
+    const c = scorecard(data, { brand, month: '2026-10', now: NOW, today: TODAY });
+    const ends = churnMonth(data, '2026-10', TODAY).plan_ends;
+    const line = tile(c, 'churn_service').details.find((d) => d.label === 'Prepaid plans ended, not renewed (for Sales renewals)');
+    assert.ok(line.value.startsWith(`${ends} · reason says not renewing:`), line.value);
   });
   test('month-over-month change is in percentage points and says which way is better', () => {
     const data = build();
