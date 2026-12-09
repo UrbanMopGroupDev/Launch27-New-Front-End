@@ -294,6 +294,11 @@ export function loadConfig(env = process.env) {
     kustomerExportRpm: Math.min(1000, Math.max(10, Number(env.KUSTOMER_EXPORT_RPM) || 300)),
     slackBotToken: isProd ? env.SLACK_BOT_TOKEN || null : null,
     slackChannels: parseSlackChannels(env.COMPLAINT_SLACK_CHANNELS),
+    // Check-in and late-arrival alerts (docs/late-alerts.md): the Slack channel a "not checked in"
+    // line is posted to. Off unless set; production only, like the Slack token.
+    lateAlertsSlackChannel: isProd ? (env.LATE_ALERTS_SLACK_CHANNEL || '').trim() || null : null,
+    // This app's own address, for links in those posts (Railway sets RAILWAY_PUBLIC_DOMAIN).
+    publicUrl: env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : null,
     // Claude classification of redacted complaint text. Optional; rules-only without it.
     anthropicApiKey: isProd ? env.ANTHROPIC_API_KEY || null : null,
     warnings,
