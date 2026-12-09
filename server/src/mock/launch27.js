@@ -86,13 +86,14 @@ const TEAM_TAGS = [
   ['Own Equipment', 'Public transit', 'Female'],
   ['Own Equipment', 'Vehicle', 'Female'],
   ['Own Equipment', 'Vehicle', 'Male', 'Maximum of 45 mins travel time to a booking'],
-  ['Own Equipment', 'Vehicle', 'Female', 'Deep cleaning cleaner', 'Move in/out cleaner'],
+  // A km travel limit (read as 10 km), and a tag about km that can't be read (Data check lists it).
+  ['Own Equipment', 'Vehicle', 'Female', 'Deep cleaning cleaner', 'Move in/out cleaner', 'Only within 5-10 km'],
   ['Own Equipment', 'Vehicle', 'Male', 'No 2-HOUR Booking'],
   ['Own Equipment', 'Vehicle', 'Female', 'Afraid of dogs'],
   ['Own Equipment', 'Vehicle', 'Female'],
   ['Own Equipment', 'Vehicle', 'Male'],
   ['Own Equipment', 'Vehicle', 'Female'],
-  ['Own Equipment', 'Vehicle', 'Male'],
+  ['Own Equipment', 'Vehicle', 'Male', '15 km on weekends'],
   ['Own Equipment', 'Vehicle', 'Female', 'Do not assign new booking without cleaner\'s confirmation via call or text'],
   ['Own Equipment', 'Vehicle', 'Female', 'Employee', 'Team Lead'],
 ];

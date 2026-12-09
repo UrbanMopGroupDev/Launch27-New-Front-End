@@ -8,7 +8,7 @@ import { clientId, clientLabel, harmonizePartners, noteHints, partnerOf } from '
 import {
   FREQ_LABEL, STATUS_LABEL, addDays, areaOf, customerPrefs, cycleWeek, cycleWeeks, daysBetween, fitsDay, frequencyKind,
   isPrepaid, km, localDate, localMinutes, mainCleaner, mondayOf, openGaps, openMinutes, capacityMinutes, breakHit, windowBlocks, resolvePrefs, rulesOut, parseCleaner, rankCleaners, seriesDates,
-  weekday, weeklyHours, workingWindow, travelMinutes,
+  weekday, weeklyHours, workingWindow, travelMinutes, overTravelLimit,
 } from './rules.js';
 
 const PAST_DAYS = 91;
@@ -1009,7 +1009,18 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     const moving = booking_id ? String(booking_id) : null;
     const ignore = moving ? new Set(s.future.filter((v) => v.key === moving || v.key.startsWith(`f${moving}-`)).map((v) => v.key)) : null;
     const busyAt = withHeld(held, (id, d) => { const b = busyFor(s)(id, d); return ignore ? b.filter((v) => !ignore.has(v.key)) : b; });
-    const rankCtx = ignore || held?.length ? { ...ctx, busyFor: busyAt } : ctx;
+    // Cleaners left out by their own travel limit (from their tags): named in the answer, never dropped silently.
+    const tooFar = new Map();
+    const leftOut = (c, reason) => tooFar.set(c.id, { id: c.id, name: c.name, reason });
+    // Is a start at t on day d further than this cleaner will go? From the job before it that day, else home.
+    const overLimitAt = (c, d, t) => {
+      if (c.rules.maxTravelKm == null && c.rules.maxTravelMin == null) return false;
+      const before = busyAt(c.id, d).filter((v) => v.end <= t).sort((a, b) => b.end - a.end)[0];
+      const over = overTravelLimit(c, km(before || c, place));
+      if (over) leftOut(c, over.text);
+      return !!over;
+    };
+    const rankCtx = { ...ctx, ...(ignore || held?.length ? { busyFor: busyAt } : {}), onTravelLimit: leftOut };
     const found = [];
     for (let i = 0; i < Math.min(Number(days) || 14, 31); i++) {
       const d = addDays(start, i);
@@ -1023,7 +1034,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         for (const [a, b] of gaps) {
           for (let t = Math.max(a, earliest); t + dur <= Math.min(b, latest); t += 30) {
             const f = fitsDay({ window: w, busy: busyAt(c.id, d), start: t, duration: dur, place, transit: c.rules.transit });
-            if (f.ok) {
+            if (f.ok && !overLimitAt(c, d, t)) {
               picked = t;
               break;
             }
@@ -1057,6 +1068,8 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       place_known: place.lat != null,
       kind: k,
       frequency: FREQ_LABEL[k],
+      // Cleaners with nothing offered because the visit is further than they will go, with the reason.
+      travel_left_out: [...tooFar.values()].filter((x) => !found.some((f) => f.cleaner.id === x.id)),
       duration: dur,
       customer: cu ? { id: cu.id, name: cu.name, main: main?.name || null } : null,
       // Who the client's tags ask for (ranked ahead of the usual cleaner).
@@ -1420,6 +1433,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       next14: { cleans: next14.length, hours: Math.round(next14.reduce((a, v) => a + v.duration, 0) / 6) / 10 },
       rules: [
         c.rules.maxTravelMin ? `Max ${c.rules.maxTravelMin} minutes travel to a booking` : null,
+        c.rules.maxTravelKm ? `Max ${c.rules.maxTravelKm} km to a booking` : null,
         ...c.rules.doNotPair.map((n) => `Never paired with ${n.replace(/\b\w/g, (x) => x.toUpperCase())} on a booking`),
         c.rules.noShort ? 'No short (2-hour) bookings' : null,
         c.rules.confirmFirst ? 'Call or text to confirm before giving them a new booking' : null,
