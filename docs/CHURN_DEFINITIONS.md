@@ -40,7 +40,7 @@ come out of Service churn but stay in Total churn.
 
 | Exclusion | Rule |
 | --- | --- |
-| `never_served` | No completed visit before the churn date: no visit completed in Launch27 and no time-tracking check-in. Worked out from the data, never from the text, and it beats every text rule. |
+| `never_served` | No completed visit before the churn date: no visit completed in Launch27 and no time-tracking check-in. Worked out from the data, never from the text, and it beats every text rule. The text's own code is kept as the stated reason ("Never served, by what they said" on the Service churn card). |
 | `signup_mismatch` | The client never meant to book recurring: "did not sign up / subscribe", a one-time clean only, a fixed package ("three cleaning summer special"). |
 | `moved_away` | Moving, moved out of Ottawa, relocating, sold the house. |
 | `nonpayment_blacklist` | Outstanding payment, non-payment, blacklisted. |
@@ -52,11 +52,11 @@ the service.
 | --- | --- |
 | `quality` | not satisfied, disappointed, poorly done, missed, complaint; found / try another cleaning service |
 | `price` | price increase, cheaper, expensive, budget, financial, can't afford, cost saving |
-| `availability_capacity` | cleaner not available, no replacement cleaner, arrival time doesn't work |
+| `availability_capacity` | cleaner not available, no replacement cleaner, arrival time doesn't work; also "not available", "unavailable", the time or day doesn't work, schedule change, work hours, shift work |
 | `policy` | 48-hour cancellation rule, cancellation fees, minimum hours |
 | `cleaner_change` | waiting for or expecting a named cleaner, preferred / regular cleaner, different cleaners |
 | `paused_no_need` | not needed right now, suspending, away, home not ready, taking a break, own cleaner back |
-| `plan_ended` | a prepaid plan ran out and was not renewed (also "will not be renewing"). A list for Sales renewals. |
+| `plan_ended` | "Not renewing (from the reason)": the reason says the plan ran out or they won't renew. Plans that actually ran out are counted apart, as "Prepaid plans ended, not renewed", the same number on every card. |
 | `unknown` | blank, ".", "Client canceled.", "Requested to cancel.", no clear reason |
 
 **Why the starting base changes too.** A client who never got a clean was never a real recurring

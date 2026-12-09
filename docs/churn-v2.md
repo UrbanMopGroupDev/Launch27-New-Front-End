@@ -39,6 +39,10 @@ Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
   months' base, until they come back.
 - Back after the 90 days (day 91 on): a **reactivation**, counted apart from new clients (owner
   confirmed, Dec 2026). It will get its own, lower card on the scorecard (Phase 5).
+- A client is back only on a **completed recurring clean**. A booking alone is not a return: Launch27
+  keeps making new booking records for a plan, so a lost client's old plan would look like a comeback
+  and cancelling it would count them lost twice (Phase 3 found 16 such clients). The reactivation is
+  dated that clean.
 - No exemption for pauses. (A recorded return date will create a follow-up reminder only: Phase 6.)
 - A loss is **provisional** until 90 days after it (the client can still come back and reverse it).
 
@@ -76,7 +80,7 @@ comparison is on: the month-by-month table (rate, lost and base under each rule)
 search (every month a client was counted lost under each rule), clients counted lost in more than one
 month under the current rules, and a month's detail (bridge, how lost, reasons, both lost lists). Two
 CSV downloads. Jan–Mar 2024 read low under the new rules: the data starts in Jan 2024, so the 90-day
-rule can't fire before April 2024.
+rule can't fire before April 2024. The name search ignores extra spaces (Launch27 names can carry two).
 
 ## Data flags
 
