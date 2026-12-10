@@ -6,6 +6,7 @@ import { useBrand } from '../brands/useBrand';
 import { CustomerTags } from '../components/CustomerTags';
 import { useActiveTeams, useCanWrite, useLocations } from '../hooks';
 import { fmtMoney, todayISO } from '../format';
+import { LatePanel } from '../components/LatePanel';
 import {
   blockMinutes,
   bookingKey,
@@ -342,6 +343,7 @@ export function DispatchPage() {
         <Stat label="Cleaners working" value={stats.working} sub={`${Math.round(stats.utilization * 100)}% booked`} />
       </div>
 
+      {isToday && <LatePanel />}
       {!canWrite && <div className="muted small">Read-only: editing is turned off on the server, so assignments can't be changed here.</div>}
       {loading && <div className="muted">Loading the day…</div>}
       {bookingsQ.error && <div className="error">{(bookingsQ.error as Error).message}</div>}
