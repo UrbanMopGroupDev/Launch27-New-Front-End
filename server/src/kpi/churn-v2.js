@@ -16,7 +16,7 @@
 // cancellations entered by mistake (admin error).
 // Residential only: test entries, institutional and homemaking clients are left out everywhere.
 import { KPI_RULES } from './config.js';
-import { addDays, dayOf, monthOf, monthStart, monthEnd, monthsBetween, isRecurring, isTest, isInstitutional, reasonCategory, churnSegment } from './calc.js';
+import { addDays, dayOf, monthOf, monthStart, monthEnd, monthsBetween, isRecurring, inResidentialScope, reasonCategory, churnSegment } from './calc.js';
 import { matchReason } from './churn-reason-rules.js';
 
 // Reason groups shown under Service churn. The first eight are the owner's list plus scheduling
@@ -31,28 +31,19 @@ export const V2_REASONS = {
   nonpayment: 'Non-payment',
   scheduling: 'Scheduling or availability',
   policy: 'Policy (cancellation fees, minimums)',
-  plan_ended: 'Prepaid plan ended, not renewed',
+  plan_ended: 'Plan not renewed (plan ended, or the reason says so)',
+  switched_provider: 'Switched to another provider',
   unknown: 'Unknown',
 };
-const FROM_RULE_CODE = { quality: 'quality_cleaner', cleaner_change: 'quality_cleaner', price: 'price_budget', paused_no_need: 'pause_no_need', signup_mismatch: 'signup_mismatch', moved_away: 'moved', nonpayment_blacklist: 'nonpayment', availability_capacity: 'scheduling', policy: 'policy', plan_ended: 'plan_ended' };
-// Words the current rules miss (finding g). Checked only when no other rule matched.
-const SCHEDULING_EXTRA = /\bnot available\b|\bunavailable\b|\bavailability\b|\b(time|day|date|slot)s? (do(es)?n'?t|does not|won'?t) work|schedule (conflict|change)|work(ing)? hours|shift work/i;
-
+const FROM_RULE_CODE = { quality: 'quality_cleaner', cleaner_change: 'quality_cleaner', price: 'price_budget', paused_no_need: 'pause_no_need', signup_mismatch: 'signup_mismatch', moved_away: 'moved', nonpayment_blacklist: 'nonpayment', availability_capacity: 'scheduling', policy: 'policy', plan_ended: 'plan_ended', switched_provider: 'switched_provider' };
 export function reasonGroup(text) {
   const rule = matchReason(text);
-  if (rule) return FROM_RULE_CODE[rule.code] || 'unknown';
-  if (SCHEDULING_EXTRA.test(String(text || '').replace(/[‘’]/g, "'"))) return 'scheduling';
-  return 'unknown';
+  return rule ? FROM_RULE_CODE[rule.code] || 'unknown' : 'unknown';
 }
 
 export const LOSS_KINDS = { cancelled_all: 'Cancelled all future visits', no_clean_90: 'No completed clean for 90 days', prepaid_ended: 'Prepaid plan ended, nothing else booked' };
 
-/** Residential scope: no test entries, institutional or homemaking clients, no homemaking or commercial services. */
-export function inResidentialScope(b, rules = KPI_RULES) {
-  if (isTest(b.customer, b.cancellation?.reason, rules) || isInstitutional(b.customer, rules)) return false;
-  if (b.service && /homemaking|commercial|janitorial/i.test(b.service)) return false;
-  return true;
-}
+export { inResidentialScope };
 
 const cancelDay = (b) => (b.cancellation ? dayOf(b.cancellation.at) : null);
 // The day a booking first counts: its visit date, or the day it was cancelled if that was earlier.
@@ -91,7 +82,7 @@ function followClient(list, today, rules) {
     return churnSegment((before.length ? before[before.length - 1] : recurring[0]).frequency);
   };
 
-  const out = { activations: [], losses: [], transfers: [], outs: [], untyped: cancelDays.filter((e) => !e.typed).length };
+  const out = { activations: [], losses: [], transfers: [], outs: [], untyped: cancelDays.filter((e) => !e.typed).length, segmentAt };
   const first = recurring.reduce((m, b) => (firstDay(b) < m ? firstDay(b) : m), '9999-12-31');
   let start = first; // active since
   out.activations.push({ day: start, kind: 'new' });
@@ -140,14 +131,15 @@ function followClient(list, today, rules) {
     const segment = c.kind === 'prepaid_ended' ? 'prepaid' : c.booking ? churnSegment(c.booking.frequency) : segmentAt(c.day);
     const event = { ...c, reversed: false, provisional: c.kind !== 'no_clean_90' && today < window, completed_before: completedBy(c.day), segment };
     (c.kind === 'transfer' ? out.transfers : out.losses).push(event);
-    // Back after the window (or, for no_clean_90, any later visit): a reactivation. It takes a
-    // visit that is still on, or a booking made after the loss: the rest of a cancelled plan, or a
-    // leftover booking cancelled later, is not a return.
+    // Back after the window (or, for no_clean_90, after the loss): a reactivation, on the day of
+    // their next completed recurring clean. A booking alone is not a return: Launch27 keeps making
+    // new booking records for a plan, so a lost client's old plan would look like a comeback, and
+    // cancelling it would count them lost a second time (Phase 3: 16 clients lost twice in 3 months).
     const after = c.kind === 'no_clean_90' ? c.day : window;
-    const next = recurring.filter((b) => firstDay(b) > after && (isLive(b) || (b.created_at && dayOf(b.created_at) > c.day))).sort((a, b) => (firstDay(a) < firstDay(b) ? -1 : 1))[0];
-    out.outs.push({ from: c.day, to: next ? firstDay(next) : null, kind: c.kind });
+    const next = recurring.filter((b) => b.completed && b.date > after && b.date <= today).sort((a, b) => (a.date < b.date ? -1 : 1))[0];
+    out.outs.push({ from: c.day, to: next ? next.date : null, kind: c.kind });
     if (!next) break;
-    start = firstDay(next);
+    start = next.date;
     out.activations.push({ day: start, kind: 'reactivated' });
   }
   return out;
@@ -155,8 +147,10 @@ function followClient(list, today, rules) {
 
 /** The whole history once per dataset: every client's timeline. */
 export function churnTimeline(ix, today, rules = KPI_RULES) {
-  const key = `${today}`;
-  if (rules === KPI_RULES && ix.churnV2?.key === key) return ix.churnV2.value;
+  // Memoised per dataset, per day and per rules object (the scorecard passes the same one each time).
+  ix.churnV2 = ix.churnV2 || new Map();
+  const hit = ix.churnV2.get(rules);
+  if (hit?.key === today) return hit.value;
   const clients = new Map();
   let skipped = 0;
   for (const [customerId, all] of ix.byCustomer) {
@@ -167,33 +161,52 @@ export function churnTimeline(ix, today, rules = KPI_RULES) {
     if (t) clients.set(customerId, { customer: list[list.length - 1].customer, ...t });
   }
   const value = { clients, skipped };
-  if (rules === KPI_RULES) ix.churnV2 = { key, value };
+  ix.churnV2.set(rules, { key: today, value });
   return value;
 }
 
+const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 const outOn = (t, d) => t.outs.some((o) => o.from <= d && (o.to == null || d < o.to));
 
 /**
  * One month under the new definitions.
- * Base: residential clients with a recurring booking in the month (not cancelled before the 1st)
- * that falls while they are a client, less anyone already lost; plus anyone lost in the month
- * (so every lost client is in the base: a client lost to 90 days with no clean often has no
- * booking that month). Total = service + non-delivery, always.
+ * Base: every residential recurring client who was a client at some point in the month: a client
+ * on the 1st (not lost or transferred before it), plus new and reactivated clients that month.
+ * Clients already lost are out; every client lost in the month is in it, whether or not they had
+ * a booking that month (owner's decision, Dec 2026). Total = service + non-delivery, always.
  */
-export function churnMonthV2(ix, month, today, rules = KPI_RULES) {
-  const { clients } = churnTimeline(ix, today, rules);
-  const from = monthStart(month);
-  const to = monthEnd(month);
+export function churnMonthV2(ix, month, today, rules = KPI_RULES, win = null) {
+  const tl = churnTimeline(ix, today, rules);
+  // A whole month is asked for many times per page (tiles, targets, trends): work it out once.
+  if (!win) {
+    tl.months = tl.months || new Map();
+    if (!tl.months.has(month)) tl.months.set(month, monthV2(tl, ix, month, today, rules, null));
+    return tl.months.get(month);
+  }
+  return monthV2(tl, ix, month, today, rules, win);
+}
+function monthV2({ clients }, ix, month, today, rules, win) {
+  // A custom date range (the scorecard's "range" mode) works the same way over its own days.
+  const from = win ? win.from : monthStart(month);
+  const to = win ? win.to : monthEnd(month);
   const lost = [];
   const base = new Map();
   let reversed = 0;
   let transfers = 0;
-  let addedForLoss = 0;
+  let noBooking = 0;
+  const reactivated = [];
   const bridge = { start: 0, new: 0, reactivated: 0, lost: 0, transferred: 0, end: 0 };
   for (const [id, t] of clients) {
     const isActive = (d) => t.activations.some((a) => a.day <= d) && !outOn(t, d);
     if (isActive(addDays(from, -1))) bridge.start++;
-    for (const a of t.activations) if (a.day >= from && a.day <= to) bridge[a.kind === 'new' ? 'new' : 'reactivated']++;
+    for (const a of t.activations) {
+      if (a.day < from || a.day > to) continue;
+      bridge[a.kind === 'new' ? 'new' : 'reactivated']++;
+      if (a.kind === 'reactivated') {
+        const out = t.outs.find((o) => o.to === a.day);
+        reactivated.push({ customer_id: id, customer: t.customer, day: a.day, lost_on: out?.from || null, lost_kind: out?.kind || null, days_away: out ? daysBetween(out.from, a.day) : null, segment: t.segmentAt(a.day) });
+      }
+    }
     for (const x of t.transfers) if (x.day >= from && x.day <= to) { transfers++; bridge.transferred++; }
     for (const l of t.losses) {
       if (l.day < from || l.day > to) continue;
@@ -202,18 +215,17 @@ export function churnMonthV2(ix, month, today, rules = KPI_RULES) {
       lost.push({ customer_id: id, customer: t.customer, ...l, booking: undefined, booking_id: l.booking?.id ?? null, service_date: l.booking?.date ?? null, frequency: l.booking?.frequency ?? '', cancelled_by: l.booking?.cancellation ? (l.booking.cancellation.by === 'staff' ? `Staff${l.booking.cancellation.by_name ? ` (${l.booking.cancellation.by_name})` : ''}` : 'Client') : '', cancel_type: l.booking?.cancellation?.type || '', class: l.completed_before > 0 ? 'service' : 'non_delivery', reason_group: l.kind === 'prepaid_ended' ? 'plan_ended' : reasonGroup(l.reason) });
     }
   }
-  // Base.
-  for (const b of ix.byMonth.get(month) || []) {
-    if (b.customer_id == null || !isRecurring(b.frequency, rules) || !inResidentialScope(b, rules)) continue;
-    if (b.cancellation && cancelDay(b) < from) continue;
-    const t = clients.get(b.customer_id);
-    if (!t || outOn(t, b.date)) continue; // a leftover booking of a lost client
-    if (!base.has(b.customer_id)) base.set(b.customer_id, { customer_id: b.customer_id, customer: b.customer, segment: churnSegment(b.frequency) });
+  // Base: a client at some point in the month, under the plan they were on at its end (or left).
+  const booked = new Set();
+  for (const m of monthsBetween(monthOf(from), monthOf(to))) for (const b of ix.byMonth.get(m) || []) if (b.date >= from && b.date <= to && !(b.cancellation && cancelDay(b) < from)) booked.add(b.customer_id);
+  for (const [id, t] of clients) {
+    const onFirst = t.activations.some((a) => a.day < from) && !outOn(t, addDays(from, -1));
+    const joined = t.activations.some((a) => a.day >= from && a.day <= to);
+    if (!onFirst && !joined) continue;
+    base.set(id, { customer_id: id, customer: t.customer, segment: t.segmentAt(to) });
+    if (!booked.has(id)) noBooking++;
   }
-  for (const l of lost) {
-    if (!base.has(l.customer_id)) { base.set(l.customer_id, { customer_id: l.customer_id, customer: l.customer, segment: l.segment }); addedForLoss++; }
-    else base.get(l.customer_id).segment = l.segment; // a lost client sits in the base under the plan they left
-  }
+  for (const l of lost) base.get(l.customer_id).segment = l.segment; // a lost client sits in the base under the plan they left
   bridge.end = bridge.start + bridge.new + bridge.reactivated - bridge.lost - bridge.transferred;
   const den = base.size;
   const pct = (n, d) => (d ? (n / d) * 100 : null);
@@ -241,11 +253,80 @@ export function churnMonthV2(ix, month, today, rules = KPI_RULES) {
     provisional: count((l) => l.provisional),
     reversed,
     transfers,
-    added_for_loss: addedForLoss,
+    no_booking_in_month: noBooking,
     bridge,
     lost,
+    reactivated,
     base: [...base.values()],
   };
+}
+
+/**
+ * The bridge check: a month's end must equal the next month's start. Returns null when the next
+ * month has not started yet, else { next_start, ok }.
+ */
+export function bridgeCheck(ix, month, today, rules = KPI_RULES) {
+  const next = monthOf(addDays(monthEnd(month), 1));
+  if (next > monthOf(today)) return null;
+  const end = churnMonthV2(ix, month, today, rules).bridge.end;
+  const nextStart = churnMonthV2(ix, next, today, rules).bridge.start;
+  return { month, next, end, next_start: nextStart, ok: end === nextStart };
+}
+
+/**
+ * At risk (a call list, never part of the churn rate): residential recurring clients who are
+ * still clients today, with no completed clean in the last atRiskDays days (counted from the later
+ * of their last clean and the day they started or came back), or whose last visit was cancelled.
+ */
+export function atRiskClients(ix, today, rules = KPI_RULES, pauses = []) {
+  const { clients } = churnTimeline(ix, today, rules);
+  const rows = [];
+  for (const [id, t] of clients) {
+    const since = t.activations.filter((a) => a.day <= today).map((a) => a.day).sort().pop();
+    if (!since || outOn(t, today)) continue;
+    const list = (ix.byCustomer.get(id) || []).filter((b) => inResidentialScope(b, rules));
+    const lastClean = list.filter((b) => b.completed && b.date <= today).map((b) => b.date).sort().pop() || null;
+    const ref = lastClean && lastClean > since ? lastClean : since;
+    const days = daysBetween(ref, today);
+    const past = list.filter((b) => b.date <= today).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const last = past[past.length - 1] || null;
+    const lastCancelled = !!(last && last.cancellation && !last.completed);
+    const quiet = days >= rules.atRiskDays;
+    if (!quiet && !lastCancelled) continue;
+    const next = list.filter((b) => b.date > today && isLive(b)).map((b) => b.date).sort()[0] || null;
+    const recurring = list.filter((b) => isRecurring(b.frequency, rules));
+    rows.push({
+      customer_id: id,
+      customer: t.customer,
+      why: quiet && lastCancelled ? 'both' : quiet ? 'no_clean' : 'last_cancelled',
+      segment: t.segmentAt(today),
+      frequency: recurring.length ? recurring[recurring.length - 1].frequency : '',
+      last_clean: lastClean,
+      days_since_clean: days,
+      last_visit: last?.date || null,
+      last_visit_cancelled: lastCancelled,
+      cancel_reason: lastCancelled ? last.cancellation.reason || '' : '',
+      cancelled_on: lastCancelled ? cancelDay(last) : null,
+      next_booking: next,
+    });
+  }
+  // Temporary pauses picked on the portal: from 7 days before the return date (and up to 30 days
+  // after it) until they have a completed clean again. They come first: a call to restart the plan.
+  const paused = [];
+  for (const p of pauses) {
+    if (addDays(p.return_date, -7) > today || addDays(p.return_date, 30) < today) continue;
+    const list = (ix.byCustomer.get(p.customer_id) || []).filter((b) => inResidentialScope(b, rules));
+    if (list.some((b) => b.completed && b.date > p.cancel_day && b.date <= today)) continue;
+    const lastClean = list.filter((b) => b.completed && b.date <= today).map((b) => b.date).sort().pop() || null;
+    const next = list.filter((b) => b.date > today && isLive(b)).map((b) => b.date).sort()[0] || null;
+    const i = rows.findIndex((r) => String(r.customer_id) === String(p.customer_id));
+    if (i >= 0) rows.splice(i, 1);
+    const t = clients.get(p.customer_id);
+    paused.push({ customer_id: p.customer_id, customer: p.customer || t?.customer || '', why: 'pause_ending', return_date: p.return_date, segment: t ? t.segmentAt(today) : 'payg', frequency: '', last_clean: lastClean, days_since_clean: lastClean ? daysBetween(lastClean, today) : null, last_visit: null, last_visit_cancelled: true, cancel_reason: p.reason_text || '', cancelled_on: p.cancel_day, next_booking: next });
+  }
+  paused.sort((a, b) => (a.return_date < b.return_date ? -1 : 1));
+  rows.sort((a, b) => b.days_since_clean - a.days_since_clean || String(a.customer).localeCompare(String(b.customer)));
+  return [...paused, ...rows];
 }
 
 /** Months from firstMonth to the last full month: current rules beside the new ones. */
@@ -254,18 +335,28 @@ export function churnCompare(ix, today, { churnMonth, serviceChurn, churnForSegm
   const { clients, skipped } = churnTimeline(ix, today, rules);
   let untyped = 0;
   for (const t of clients.values()) untyped += t.untyped;
+  // Every client counted lost at least once, under either rules: the months each counted them.
+  const byClient = new Map();
+  const entry = (id, name) => {
+    if (!byClient.has(id)) byClient.set(id, { customer_id: id, customer: name, old: [], new: [] });
+    return byClient.get(id);
+  };
   const rows = monthsBetween(rules.firstMonth, last).map((m) => {
     const o = churnMonth(ix, m, today);
+    for (const e of o.events) if (e.counted) entry(e.customer_id, e.customer).old.push({ month: m, day: e.cancelled_on, reason: e.reason, scope: e.scope || (e.completion ? 'Prepaid plan ended' : '') });
     const s = serviceChurn(o);
     const p = churnForSegment(o, 'prepaid');
     const g = churnForSegment(o, 'payg');
     const n = churnMonthV2(ix, m, today, rules);
+    for (const l of n.lost) entry(l.customer_id, l.customer).new.push({ month: m, day: l.day, kind: l.kind, reason: l.reason, class: l.class, provisional: l.provisional });
     const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
     return {
       month: m,
       old: { lost: o.num, base: o.den, total: r1(o.value), service_lost: s.num, service_base: s.den, service: r1(s.value), prepaid_lost: p.num, prepaid_base: p.den, prepaid: r1(p.value), payg_lost: g.num, payg_base: g.den, payg: r1(g.value), non_delivery_lost: o.service.exclusions.never_served, non_delivery: r1(o.den ? (o.service.exclusions.never_served / o.den) * 100 : null) },
-      new: { lost: n.num, base: n.den, total: r1(n.value), service_lost: n.service.num, service: r1(n.service.value), non_delivery_lost: n.non_delivery.num, non_delivery: r1(n.non_delivery.value), prepaid_lost: n.segments.prepaid.num, prepaid_base: n.segments.prepaid.den, prepaid: r1(n.segments.prepaid.value), payg_lost: n.segments.payg.num, payg_base: n.segments.payg.den, payg: r1(n.segments.payg.value), provisional: n.provisional, reversed: n.reversed, transfers: n.transfers, added_for_loss: n.added_for_loss },
+      new: { lost: n.num, base: n.den, total: r1(n.value), service_lost: n.service.num, service: r1(n.service.value), non_delivery_lost: n.non_delivery.num, non_delivery: r1(n.non_delivery.value), prepaid_lost: n.segments.prepaid.num, prepaid_base: n.segments.prepaid.den, prepaid: r1(n.segments.prepaid.value), payg_lost: n.segments.payg.num, payg_base: n.segments.payg.den, payg: r1(n.segments.payg.value), provisional: n.provisional, reversed: n.reversed, transfers: n.transfers, no_booking_in_month: n.no_booking_in_month },
     };
   });
-  return { rows, flags: { cancellation_days_without_type: untyped, bookings_without_client: skipped } };
+  const lostClients = [...byClient.values()].sort((a, b) => String(a.customer).localeCompare(String(b.customer)));
+  const repeat = (k) => lostClients.filter((c) => c[k].length > 1).length;
+  return { rows, clients: lostClients, flags: { cancellation_days_without_type: untyped, bookings_without_client: skipped, counted_in_two_or_more_months: { old: repeat('old'), new: repeat('new') } } };
 }
