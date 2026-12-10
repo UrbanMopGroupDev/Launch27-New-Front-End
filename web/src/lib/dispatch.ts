@@ -2,6 +2,7 @@
 // visits outside a cleaner's hours, and ranks cleaners for a booking (free → working → nearest).
 
 import { TIMEZONE } from '../format';
+import { cleanerAvoids, homeClash, homeFacts, petsAnswer } from './cleanerPrefs';
 import { noArea } from './dispatchArea';
 
 type BookedItem = { id?: number; name?: string; quantity?: number };
@@ -37,6 +38,8 @@ export interface DispatchTeam {
   longitude?: number | null;
   share?: number;
   locations?: { id: number; name: string }[];
+  /** Their Launch27 tags (the list already carries them): their own pet and smoking rules are read from these. */
+  tags_info?: { id?: number; name: string }[] | null;
 }
 
 export interface AvailabilityRow {
@@ -184,6 +187,8 @@ export interface Candidate {
   note: string;
   km: number | null;
   bookedMin: number;
+  /** Their own pet or smoking rule against what this home is known to have ("Pet allergy: the home has a dog"). */
+  homeClash: string | null;
 }
 
 /**
@@ -201,6 +206,10 @@ export function rankCandidates(
   const span = { start, end: start + blockMinutes(booking, null) };
   const already = new Set((booking.teams || []).map((t) => t.id));
   const order = { free: 0, outside: 1, unknown: 2, busy: 3, off: 4 } as const;
+  // A cleaner whose own pet or smoking rule clashes with this home: after everyone free, before those
+  // not working then. Flagged and not free: after the others in the same group.
+  const rank = (c: Candidate) => (c.homeClash ? (order[c.fit] < 1 ? 0.5 : order[c.fit] + 0.5) : order[c.fit]);
+  const home = homeFacts(petsAnswer(booking.custom_fields), booking.user?.tags_info || []);
   return teams
     .filter((t) => !already.has(t.id))
     .filter((t) => !booking.location?.id || !t.locations?.length || t.locations.some((l) => l.id === booking.location!.id))
@@ -227,7 +236,7 @@ export function rankCandidates(
         fit = 'free';
         note = blocks.length ? `Free · ${blocks.length} other job${blocks.length > 1 ? 's' : ''} today` : 'Free all day';
       }
-      return { team, fit, note, km: distanceKm(team, booking.address || {}), bookedMin };
+      return { team, fit, note, km: distanceKm(team, booking.address || {}), bookedMin, homeClash: homeClash(cleanerAvoids(team.tags_info || []), home) };
     })
-    .sort((a, b) => order[a.fit] - order[b.fit] || Number(noArea(a.team)) - Number(noArea(b.team)) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
+    .sort((a, b) => rank(a) - rank(b) || Number(noArea(a.team)) - Number(noArea(b.team)) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
 }

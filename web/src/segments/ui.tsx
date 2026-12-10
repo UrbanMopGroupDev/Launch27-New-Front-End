@@ -26,6 +26,7 @@ export const TRAIT_LABEL: Record<TraitId, string> = {
   converted: 'Converted from one-time',
   vip: 'VIP',
   cancelled: 'Cancelled in last 12 months',
+  not_in_kpi: 'Not in the KPI scorecard (test or partner)',
 };
 
 export const OUTCOME_LABEL: Record<Outcome, string> = {
