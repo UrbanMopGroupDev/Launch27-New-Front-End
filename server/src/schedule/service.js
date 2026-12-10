@@ -3,6 +3,7 @@
 import { SAMPLE_VERSION } from '../mock/launch27.js';
 import { VERIFIED, excludeRequest, weeklyRequest } from './availability.js';
 import { torontoInstant } from '../reports/raise.js';
+import { avoidsList, homeClash, homeFacts, petsAnswer } from './home-prefs.js';
 import { UTILIZATION } from '../reports/utilization-config.js';
 import { clientId, clientLabel, harmonizePartners, noteHints, partnerOf } from '../commercial/partners.js';
 import {
@@ -122,7 +123,18 @@ export function slimVisit(b) {
     tags: [...(u.tags_info || []).map((t) => t.name).filter(Boolean), ...noteHints(b.staff_notes)],
     // The note wishes on their own, so profile tags read live can replace the synced ones.
     note_tags: noteHints(b.staff_notes),
+    // The booking form's "Any Pets?" answer ("Yes - Dog"), for cleaners who can't work around pets.
+    pets: petsAnswer(b.custom_fields),
   };
+}
+// What a client's home is known to have: pets from their next visit's "Any Pets?" answer (else
+// their latest past one) and their tags; smoking from their tags only (Launch27 has no question).
+export function homeOf(cu, tags = cu?.tags || []) {
+  const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  const answered = (list) => list.filter((v) => v.pets);
+  const next = answered(cu?.future || []).sort(byDate)[0];
+  const last = answered(cu?.past || []).sort(byDate).at(-1);
+  return homeFacts((next || last)?.pets || null, tags);
 }
 
 // dataTag (dev/QA): names the data underneath (sample version or QA copy) so a switch is noticed.
@@ -223,6 +235,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       c.history = new Map();
       for (const v of c.past) for (const id of v.team_ids) c.history.set(id, (c.history.get(id) || 0) + 1);
       c.prefs = resolvePrefs(customerPrefs(c.tags || []), cleaners);
+      c.prefs.home = homeOf(c);
     }
     return { ...data, byId, future, past, busy, customers };
   }
@@ -886,10 +899,11 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     }
     if (!live) return cu ? { prefs: cu.prefs, source: 'synced' } : null;
     // Snapshots from before note wishes were kept apart: keep everything synced, to be safe.
-    return { prefs: resolvePrefs(customerPrefs([...live, ...(cu ? cu.noteTags ?? cu.tags ?? [] : [])]), s.cleaners), source: 'profile' };
+    const tags = [...live, ...(cu ? cu.noteTags ?? cu.tags ?? [] : [])];
+    return { prefs: { ...resolvePrefs(customerPrefs(tags), s.cleaners), home: homeOf(cu, tags) }, source: 'profile' };
   }
   // Why this cleaner must not be sent to a client with these wishes (null = fine).
-  const blockedWhy = (prefs, c) => (rulesOut(prefs, c) ? 'Client asked never to have them' : prefs?.femaleOnly && c.gender !== 'F' ? 'Client wants a female cleaner only' : null);
+  const blockedWhy = (prefs, c) => (rulesOut(prefs, c) ? 'Client asked never to have them' : prefs?.femaleOnly && c.gender !== 'F' ? 'Client wants a female cleaner only' : homeClash(c.rules.avoids, prefs?.home));
   // For screens that pick a cleaner by hand (the booking form): the wishes, and who they rule in or out.
   async function clientWishesOut(customerId, bearer) {
     const s = await need();
@@ -1009,7 +1023,9 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     const moving = booking_id ? String(booking_id) : null;
     const ignore = moving ? new Set(s.future.filter((v) => v.key === moving || v.key.startsWith(`f${moving}-`)).map((v) => v.key)) : null;
     const busyAt = withHeld(held, (id, d) => { const b = busyFor(s)(id, d); return ignore ? b.filter((v) => !ignore.has(v.key)) : b; });
-    const rankCtx = ignore || held?.length ? { ...ctx, busyFor: busyAt } : ctx;
+    // Cleaners left out by their own pet or smoking rule against this client's home, with the reason.
+    const homeOut = new Map();
+    const rankCtx = { ...ctx, ...(ignore || held?.length ? { busyFor: busyAt } : {}), onHomeClash: (c, reason) => homeOut.set(c.id, { id: c.id, name: c.name, reason }) };
     const found = [];
     for (let i = 0; i < Math.min(Number(days) || 14, 31); i++) {
       const d = addDays(start, i);
@@ -1057,6 +1073,9 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       place_known: place.lat != null,
       kind: k,
       frequency: FREQ_LABEL[k],
+      // Cleaners not offered because of their own pet or smoking rule, and what is known about the home.
+      home_left_out: [...homeOut.values()],
+      home: prefs?.home || null,
       duration: dur,
       customer: cu ? { id: cu.id, name: cu.name, main: main?.name || null } : null,
       // Who the client's tags ask for (ranked ahead of the usual cleaner).
@@ -1112,7 +1131,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       const why = blockedWhy((await clientWishes(s, cid, bearer))?.prefs, c);
       if (!why) continue;
       const who = s.customers.get(cid)?.name || 'This client';
-      const msg = why.startsWith('Client asked') ? `${who} asked never to have ${c.name} ("do not assign" tag). Pick another cleaner, or remove the tag in Launch27 if that has changed.` : `${who} wants a female cleaner only, so ${c.name} can't take this.`;
+      const msg = why.startsWith('Client asked') ? `${who} asked never to have ${c.name} ("do not assign" tag). Pick another cleaner, or remove the tag in Launch27 if that has changed.` : why.startsWith('Client wants') ? `${who} wants a female cleaner only, so ${c.name} can't take this.` : `${c.name} can't take ${who}'s visit. ${why} (from ${c.name}'s tags in Launch27).`;
       await logWrite({ outcome: 'blocked', status: 409, body: { visit_keys, cleaner_id }, error: msg });
       throw Object.assign(new Error(msg), { status: 409, code: 'client_wishes' });
     }
@@ -1420,6 +1439,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       next14: { cleans: next14.length, hours: Math.round(next14.reduce((a, v) => a + v.duration, 0) / 6) / 10 },
       rules: [
         c.rules.maxTravelMin ? `Max ${c.rules.maxTravelMin} minutes travel to a booking` : null,
+        ...avoidsList(c.rules.avoids).map((x) => `${x}: not sent to a home that clashes`),
         ...c.rules.doNotPair.map((n) => `Never paired with ${n.replace(/\b\w/g, (x) => x.toUpperCase())} on a booking`),
         c.rules.noShort ? 'No short (2-hour) bookings' : null,
         c.rules.confirmFirst ? 'Call or text to confirm before giving them a new booking' : null,
