@@ -30,6 +30,12 @@ export interface Incident { date: string; visit_date: string | null; customer: s
 export interface Reliability extends RowReliability {
   known: boolean; with_notice: number | null; sick_days: number | null; late: number; pattern: string | null;
   incidents: Incident[]; weeks: { week: string; drops: number | null; missing: number }[];
+  time_off?: TimeOff;
+}
+// Working days off in the period: 1 for a day off, ½ for a day cut to under half the usual hours.
+export interface TimeOff {
+  known: boolean; covers_from: string | null; partial: boolean; days: number | null; full_days: number | null; half_days: number | null;
+  dates: { date: string; part: number; usual_hours: number; hours: number }[];
 }
 export interface Factor { key: string; label: string; grade: Grade; value: string; need: string | null; link: string | null; uses?: 'happy' | 'stars'; other?: string | null }
 export interface RaiseReview {
