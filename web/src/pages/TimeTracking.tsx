@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { LatePanel } from '../components/LatePanel';
 import { l27All } from '../api';
 import { fmtDateTime, fmtTime, todayISO } from '../format';
 
@@ -178,6 +179,7 @@ export function TimeTrackingPage() {
         </div>
       </header>
 
+      <LatePanel />
       {data.isLoading && <div className="muted">Loading…</div>}
       {data.error && <div className="error">{(data.error as Error).message}</div>}
 

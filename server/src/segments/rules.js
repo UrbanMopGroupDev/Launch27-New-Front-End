@@ -1,6 +1,8 @@
 // Customer segments: pure rules over a customer's Launch27 bookings.
 // Every customer is in exactly one segment; traits stack on top.
 
+import { isRecurring, isTest, isInstitutional } from '../kpi/calc.js';
+
 export const SEGMENTS = [
   { id: 'recurring', label: 'Recurring', group: 'active' },
   { id: 'risk', label: 'At risk', group: 'active' },
@@ -16,6 +18,7 @@ export const TRAITS = [
   { id: 'converted', label: 'Converted from one-time' },
   { id: 'vip', label: 'VIP' },
   { id: 'cancelled', label: 'Cancelled in last 12 months' },
+  { id: 'not_in_kpi', label: 'Not in the KPI scorecard (test or partner)' },
 ];
 
 export const DEFAULT_SEGMENT_SETTINGS = {
@@ -43,7 +46,9 @@ export const torontoDate = (t) => TORONTO.format(new Date(t));
 export const addDays = (d, n) => new Date(Date.parse(`${d}T12:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 export const daysBetween = (a, b) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / DAY);
 
-const isOneTime = (name) => /one\s*-?\s*time/i.test(name || '');
+// One meaning of "recurring" for the scorecard and Customer insights (Phase 4, finding h): weekly,
+// biweekly, triweekly, monthly or prepaid, never one-time (KPI_RULES.recurringWords).
+const isOneTime = (name) => !isRecurring(name);
 const isPrepaid = (name) => /prepaid/i.test(name || '');
 const isVipTag = (t) => /^#?\s*vip\b/i.test(String(t?.name || '').trim());
 
@@ -110,6 +115,9 @@ export function classify(bookings, t, { settings = DEFAULT_SEGMENT_SETTINGS, kno
   if ((segment === 'recurring' || segment === 'risk') && firstPlan && list.some((b) => b.one && b.day < firstPlan.day)) traits.push('converted');
   if (list.some((b) => b.vip)) traits.push('vip');
   if (cancelled > 0) traits.push('cancelled');
+  // Test entries and partner / program clients: the scorecard leaves them out (finding h).
+  const named = list.find((b) => b.name)?.name || '';
+  if (named && (isTest(named) || isInstitutional(named))) traits.push('not_in_kpi');
 
   const latest = list.at(-1) || {};
   return {

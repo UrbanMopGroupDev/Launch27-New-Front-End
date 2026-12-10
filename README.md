@@ -32,15 +32,19 @@ real messages; only production touches the real Launch27.
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | What runs where, and which services we chose not to add |
 | [docs/environments.md](docs/environments.md) | Dev / QA / production differences, variables, data rules |
+| [docs/late-alerts.md](docs/late-alerts.md) | Late / not checked in: what is flagged on Dispatch and Time tracking, how often it is read, the optional Slack post |
 | [docs/deployment.md](docs/deployment.md) | Branch flow, CI/CD, QA approval, GitHub + Railway settings, rollback, domains |
 | [docs/database.md](docs/database.md) | Migrations, failed-migration plan, indexing, backups, restore |
+| [docs/booking-changes.md](docs/booking-changes.md) | Booking page › Changes: who did what to a booking, what is listed, and what Launch27's own Changes list still needs |
 | [docs/security.md](docs/security.md) | Secrets, sessions, least privilege, log redaction |
 | [docs/email.md](docs/email.md) | Email channel: Gmail setup, threading, sandbox in dev/QA, troubleshooting |
+| [docs/time-off.md](docs/time-off.md) | Cleaner report › Reliability: time off in days and notice in days, what counts and where it comes from |
 | [docs/sms.md](docs/sms.md) | SMS through Twilio: setup, matching, webhook and recovery, troubleshooting |
 | [docs/kustomer-migration.md](docs/kustomer-migration.md) | Kustomer history: encrypted export, dry-run matching report, the import (every conversation onto someone's Story) |
 | [docs/kustomer-routing.md](docs/kustomer-routing.md) | Queues, routing rules and teams taken from Kustomer: rule order, how conditions translate, what was left out |
 | [docs/service-areas.md](docs/service-areas.md) | Who is offered for a visit: only cleaners who work in the visit's Launch27 location (Find a Slot, planner suggestions, Dispatch), and how the ones left out are shown |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failed deploys, health checks, sign-in problems |
+| [docs/cleaner-preferences.md](docs/cleaner-preferences.md) | Cleaners' own pet and smoking rules from their Launch27 tags, checked against the booking's Any Pets? answer and the client's tags |
 | [docs/kpi.md](docs/kpi.md) | KPI scorecard: metric definitions, sources, refresh schedule, how to add a brand |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
 | [docs/move-a-visit.md](docs/move-a-visit.md) | Reschedule a visit: the call questions, this visit or all future ones, Ottawa stat holidays |
