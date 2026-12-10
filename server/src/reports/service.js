@@ -10,6 +10,7 @@ import { FIELD_COLUMNS, fieldDaily, PERIODS, V2, recleanMaps, cleanerRow, cleane
 import { CHANGE_LOG_START, CHURN, DROP_REASONS, RAISE_THRESHOLDS } from './raise-config.js';
 import { createSheetReader, nameMatcher, parseAdjustmentRows } from './adjustments.js';
 import { ladderOf, raiseReview, rateHistory, reliability, reliabilityWeeks, restrictiveTags, slackSummary } from './raise.js';
+import { timeOff, timeOffUnknown } from './time-off.js';
 
 
 const DAYS_BACK = 365;
@@ -747,6 +748,21 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
     };
   }
 
+  // Time off in days for the Reliability card, from the planner's copy of the cleaner's hours.
+  // Unknown (never zero) when the planner isn't running or doesn't have this cleaner.
+  async function timeOffFor(cid, from, to) {
+    try {
+      const src = schedule?.utilizationSource ? await schedule.utilizationSource() : null;
+      const c = src?.cleaners.find((x) => x.id === cid);
+      if (!c || c.availability_error) return timeOffUnknown();
+      const mine = new Set(c.location_ids || []);
+      const closed = new Set((src.holidays || []).filter((h) => !h.start_time && (!mine.size || mine.has(h.location_id))).map((h) => h.date));
+      return timeOff({ availability: c.availability, unavailable: src.unavailable?.get(cid) || null, closed, from, to, knownFrom: src.history_from });
+    } catch {
+      return timeOffUnknown();
+    }
+  }
+
   async function cleaner2(id, period = '13w', { admin = false, locations = null } = {}) {
     const s = await needScoped(locations);
     const cid = Number(id);
@@ -800,7 +816,7 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
       lost: (base.lost || []).map((l) => ({ customer: l.customer, stopped: l.stopped, to: l.to != null ? (ov?.rows.find((r) => r.id === l.to)?.name || 'another cleaner') : null })),
       ratings: lastRatings,
       last40: [...(base.last40 || [])].reverse(),
-      reliability: { ...rel, weeks: reliabilityWeeks(rel, from, today, adj.connected ? '2000-01-01' : undefined) },
+      reliability: { ...rel, weeks: reliabilityWeeks(rel, from, today, adj.connected ? '2000-01-01' : undefined), time_off: await timeOffFor(cid, from, today) },
       sheet_reviews: sheetReviews(adj.by.get(cid), from, today),
       adjustments: adjustmentsInfo(side, adj, admin),
       finished_early: [...base.earlyList].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 30),

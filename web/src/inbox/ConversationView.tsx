@@ -650,6 +650,7 @@ export function DonePanel({ initial, roles, meta, busy, onCancel, onSave }: { in
   const guess = roles.includes('cleaner') ? 'Cleaner' : roles.includes('applicant') ? 'Applicant' : roles.includes('customer') ? 'Customer' : undefined;
   const [d, setD] = useState<Disposition>({ audience: guess, ...initial });
   const set = (k: keyof Disposition) => (e: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) => setD({ ...d, [k]: e.target.value || undefined });
+  const needsNote = d.reason === 'Cancellation' && /^Other\b/.test(d.cancellation_reason || '');
   return (
     <div className="inline-panel">
       <div className="grid-3">
@@ -658,12 +659,13 @@ export function DonePanel({ initial, roles, meta, busy, onCancel, onSave }: { in
         <label>Outcome<select value={d.outcome || ''} onChange={set('outcome')}><option value="">Pick…</option>{meta.outcome.map((x) => <option key={x}>{x}</option>)}</select></label>
       </div>
       {d.reason === 'Cancellation' && (
-        <label>Cancellation reason<select value={d.cancellation_reason || ''} onChange={set('cancellation_reason')}><option value="">Pick…</option>{meta.cancellationReasons.map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Cancellation reason (required)<select required value={d.cancellation_reason || ''} onChange={set('cancellation_reason')}><option value="">Pick…</option>{meta.cancellationReasons.map((x) => <option key={x}>{x}</option>)}</select></label>
       )}
-      <label>Note (optional)<input className="full" value={d.note || ''} onChange={set('note')} /></label>
+      {/* "Other" needs a note, as on the booking's Cancel. */}
+      <label>{needsNote ? 'Note (required for Other)' : 'Note (optional)'}<input className="full" value={d.note || ''} onChange={set('note')} /></label>
       <div className="actions end">
         <button className="secondary" onClick={onCancel}>Cancel</button>
-        <button disabled={busy || !d.audience || !d.reason || !d.outcome} onClick={() => onSave(d)}>Mark done</button>
+        <button disabled={busy || !d.audience || !d.reason || !d.outcome || (d.reason === 'Cancellation' && !d.cancellation_reason) || (needsNote && !d.note?.trim())} onClick={() => onSave(d)}>Mark done</button>
       </div>
     </div>
   );

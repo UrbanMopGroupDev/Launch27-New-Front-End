@@ -5,6 +5,7 @@ import { l27, l27All } from '../api';
 import { crewFor, recommendedMinutes, type CatalogParam, type CatalogService } from '../lib/duration';
 import type { Booking, BookingComment, Charge } from '../types';
 import { BookingActions } from '../components/BookingActions';
+import { BookingChanges } from '../components/BookingChanges';
 import { CallButton } from '../components/CallButton';
 import { CustomerTags } from '../components/CustomerTags';
 import { Icon } from '../components/Icon';
@@ -40,6 +41,8 @@ export function BookingDetailPage() {
   const canWrite = useCanWrite();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Booking | Changes (who did what to this booking, like Launch27's Changes tab).
+  const [tab, setTab] = useState<'booking' | 'changes'>('booking');
 
   if (booking.isLoading) return <div className="muted">Loading…</div>;
   if (booking.error) return <div className="error">{(booking.error as Error).message}</div>;
@@ -88,7 +91,7 @@ export function BookingDetailPage() {
   ]);
 
   return (
-    <div className="bk">
+    <div className={tab === 'changes' ? 'bk bk-on-changes' : 'bk'}>
       <div className="crumbs small">
         {fromDispatch && (
           <>
@@ -131,6 +134,10 @@ export function BookingDetailPage() {
             {cancellation.reason && <span className="muted"> · “{cancellation.reason}”</span>}
           </div>
         )}
+        <div className="tabs bk-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === 'booking'} className={tab === 'booking' ? 'tab active' : 'tab'} onClick={() => setTab('booking')}>Booking</button>
+          <button type="button" role="tab" aria-selected={tab === 'changes'} className={tab === 'changes' ? 'tab active' : 'tab'} onClick={() => setTab('changes')}>Changes</button>
+        </div>
       </section>
       {error && <div className="error">{error}</div>}
 
@@ -348,6 +355,7 @@ export function BookingDetailPage() {
           </section>
         </aside>
       </div>
+      {tab === 'changes' && <BookingChanges booking={b} comments={comments.data} />}
     </div>
   );
 }
