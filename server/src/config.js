@@ -234,10 +234,11 @@ export function loadConfig(env = process.env) {
     utilizationEmails: String(env.UTILIZATION_EMAILS || '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean),
     // KPI scorecard (Reports → KPI scorecard). Dev and QA: everyone, synthetic data. Production:
     // only these logins (comma-separated); empty = nobody.
-    // Churn under the new definitions (docs/churn-v2.md): 'current' (production default) keeps them
-    // hidden; 'compare' serves the read-only old-vs-new comparison (on in dev and QA). The scorecard
-    // keeps the current rules either way until the owner switches it.
-    kpiChurnModel: ['current', 'compare'].includes(env.KPI_CHURN_MODEL) ? env.KPI_CHURN_MODEL : isProd ? 'current' : 'compare',
+    // Churn rules (docs/churn-v2.md): the new definitions everywhere since Phase 7 (Dec 2026), with
+    // the old-vs-new comparison page kept for reference. KPI_CHURN_MODEL=current is the rollback:
+    // the old rules on the tiles, no comparison. Any other value (including the retired 'compare')
+    // means the new rules.
+    kpiChurnModel: env.KPI_CHURN_MODEL === 'current' ? 'current' : 'new',
     // The one mailbox that receives the monthly Syft management report (read-only, production only).
     kpiSyftMailbox: isProd ? String(env.KPI_SYFT_MAILBOX || '').trim().toLowerCase() || null : null,
     // Live Google reviews (Google Business Profile API, read-only, production only). The OAuth
@@ -294,6 +295,11 @@ export function loadConfig(env = process.env) {
     kustomerExportRpm: Math.min(1000, Math.max(10, Number(env.KUSTOMER_EXPORT_RPM) || 300)),
     slackBotToken: isProd ? env.SLACK_BOT_TOKEN || null : null,
     slackChannels: parseSlackChannels(env.COMPLAINT_SLACK_CHANNELS),
+    // Check-in and late-arrival alerts (docs/late-alerts.md): the Slack channel a "not checked in"
+    // line is posted to. Off unless set; production only, like the Slack token.
+    lateAlertsSlackChannel: isProd ? (env.LATE_ALERTS_SLACK_CHANNEL || '').trim() || null : null,
+    // This app's own address, for links in those posts (Railway sets RAILWAY_PUBLIC_DOMAIN).
+    publicUrl: env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : null,
     // Claude classification of redacted complaint text. Optional; rules-only without it.
     anthropicApiKey: isProd ? env.ANTHROPIC_API_KEY || null : null,
     warnings,

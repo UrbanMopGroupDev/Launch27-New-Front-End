@@ -730,6 +730,7 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
                   : ` ${slots.data.customer.main} (usual cleaner) isn't free at those times: try other days or times to keep them.`)}
               </>
             )}
+            {homeNote((slots.data as { home_left_out?: LeftOut[] }).home_left_out)}
           </p>
           <SlotArea area={slots.data.area} leftOut={slots.data.left_out} otherArea={slots.data.other_area} />
           {slots.data.cleaner === 'same' && !slots.data.slots.length && !!slots.data.any_count && (
@@ -758,6 +759,10 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
   );
 }
 
+
+// Cleaners not offered because of their own pet or smoking rule against this home (their Launch27 tags).
+type LeftOut = { id: number; name: string; reason: string };
+const homeNote = (list?: LeftOut[]) => (list?.length ? ` Not offered: ${list.map((x) => `${x.name} (${x.reason})`).join('; ')}.` : null);
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const RHYTHM_TEXT = RHYTHM_LABEL;

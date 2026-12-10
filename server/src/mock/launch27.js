@@ -79,10 +79,12 @@ const dateOf = (index) => new Date(DAY0 + index * 86_400_000).toISOString().slic
 // (3) not ready, (X) off schedule, "ON HOLD" in front = not taking bookings; (F)/(M), (FT)/(PT).
 // 14-16: homemaking cleaners for the commercial partners and hospital programs.
 const TEAM_CODES = ['(1)(F)', '(1)(M)', '(1)(F)(FT)', '(1)(F)', '(2)(F)', '(1)(M)(PT)', '(1)(F)', '(2)(M)', '(1)(F)(PT)', '(3)(F)', '(1)(M)', 'ON HOLD(1)(F)', '(X)(1)(M)', '(1)(F)', '(1)(F)(FT)', '(1)(F)', '(2)(F)(FT)'];
+// The booking form's "Any Pets?" answers, by client: most have none.
+const PETS = { 0: { id: 36, label: 'No Pets', name: 'no', other: '' }, 1: { id: 33, label: 'Yes - Dog', name: 'yes_dog', other: '' }, 2: { id: 32, label: 'Yes - Cat', name: 'yes_cat', other: '' }, 3: { id: 34, label: 'Yes - Cat and Dog', name: 'yes_cat_and_dog', other: '' } };
 const TEAM_TAGS = [
   ['Own Equipment', 'Vehicle', 'Female', 'Best for homemaking/recurring clients'],
   ['Own Equipment', 'Vehicle', 'Male', 'Can take last minute bookings'],
-  ['Own Equipment', 'Vehicle', 'Female', 'Speaks French'],
+  ['Own Equipment', 'Vehicle', 'Female', 'Speaks French', 'Non-smoking only'],
   ['Own Equipment', 'Public transit', 'Female'],
   ['Own Equipment', 'Vehicle', 'Female'],
   ['Own Equipment', 'Vehicle', 'Male', 'Maximum of 45 mins travel time to a booking'],
@@ -90,7 +92,7 @@ const TEAM_TAGS = [
   ['Own Equipment', 'Vehicle', 'Male', 'No 2-HOUR Booking'],
   ['Own Equipment', 'Vehicle', 'Female', 'Afraid of dogs'],
   ['Own Equipment', 'Vehicle', 'Female'],
-  ['Own Equipment', 'Vehicle', 'Male'],
+  ['Own Equipment', 'Vehicle', 'Male', 'Pet allergy'],
   ['Own Equipment', 'Vehicle', 'Female'],
   ['Own Equipment', 'Vehicle', 'Male'],
   ['Own Equipment', 'Vehicle', 'Female', 'Do not assign new booking without cleaner\'s confirmation via call or text'],
@@ -263,6 +265,7 @@ function buildCustomers() {
         i % 7 === 3 ? `Prefers ${FIRST[(i * 3 + 3) % FIRST.length]}` : null,
         i % 8 === 4 ? `DO NOT assign ${FIRST[(i * 3 + 6) % FIRST.length]}` : null,
         i % 13 === 5 ? '#female cleaner only' : null,
+        i % 19 === 6 ? 'Smoker' : null,
       ].filter(Boolean).map((name, k) => ({ id: 800 + i * 10 + k, name, type: 'regular', color: null })),
       // Mix like the real business: 20% weekly, 45% biweekly, 15% monthly, 20% one-time.
       // Commercial clients are mostly weekly contracts; a few every two weeks.
@@ -614,8 +617,17 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
     // About half of visits have the cleaner tapping 'en route' (as in real data), with a drive distance.
     const tapsEnroute = r.next() < 0.5;
     const driveKm = Math.round((2 + r.next() * 22) * 10) / 10;
-    const tracking = !unassigned && (past || checkin.getTime() < now())
-      ? [{ id: id * 10, booking_id: id, team: { id: team.id, title: team.title, image: null }, state: 'draft', enroute_started_at: tapsEnroute ? iso(new Date(checkin.getTime() - (10 + Math.round(driveKm * 2)) * 60_000)) : null, enroute_finished_at: tapsEnroute ? iso(checkin) : null, checkin_at: iso(checkin), checkin_latitude: c.latitude, checkin_longitude: c.longitude, checkout_at: past && !forgotCheckout ? iso(checkout) : null, distance: tapsEnroute ? driveKm : null, distance_unit: 'km', active: true }]
+    // A visit under way shows what the cleaner has tapped so far: "en route" first, then the
+    // check-in. About 1 in 6 of the visits not yet finished runs late (checks in 100 minutes after
+    // the start), so the "Late / not checked in" panel has something to show. Finished visits are
+    // unchanged.
+    const runningLate = !past && h % 6 === 1;
+    const seenCheckin = runningLate ? new Date(start.getTime() + 100 * 60_000) : checkin;
+    const enrouteAt = tapsEnroute ? new Date(seenCheckin.getTime() - (10 + Math.round(driveKm * 2)) * 60_000) : null;
+    const arrived = past || seenCheckin.getTime() < now();
+    const onTheWay = !arrived && !!enrouteAt && enrouteAt.getTime() < now();
+    const tracking = !unassigned && (arrived || onTheWay)
+      ? [{ id: id * 10, booking_id: id, team: { id: team.id, title: team.title, image: null }, state: 'draft', enroute_started_at: enrouteAt ? iso(enrouteAt) : null, enroute_finished_at: arrived && tapsEnroute ? iso(seenCheckin) : null, checkin_at: arrived ? iso(seenCheckin) : null, checkin_latitude: arrived ? c.latitude : null, checkin_longitude: arrived ? c.longitude : null, checkout_at: past && !forgotCheckout ? iso(checkout) : null, distance: arrived && tapsEnroute ? driveKm : null, distance_unit: 'km', active: true }]
       : [];
     const rated = past && r.next() < 0.15;
     const rating = r.next() < 0.78 ? 2 : r.next() < 0.5 ? 1 : 0;
@@ -645,7 +657,8 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
       created_by: { id: 1, name: 'Synthetic Data' },
       custom_fields: [
         { id: 267, title: 'Parking on Premise?', type: 'drop_down', values: [{ id: 16, label: 'Yes', name: 'yes', other: '' }] },
-        { id: 270, title: 'Any Pets?', type: 'drop_down', values: [{ id: 36, label: 'No Pets', name: 'no', other: '' }] },
+        // Some homes have a dog, a cat or both (cleaners tagged "Pet allergy", "Afraid of dogs" are kept away).
+        { id: 270, title: 'Any Pets?', type: 'drop_down', values: [PETS[c.id % 6] || PETS[0]] },
       ],
       summary: isReclean ? { services: 0, pricing_parameters: 0, extras: 0, discount: 0, adjustment: 0, revenue: 0, tax: { before_tax: 0, tax_percent: 13, tax_amount: 0, after_tax: 0 }, tip: 0, total: 0 } : { services: svc.price, pricing_parameters: pp.reduce((s, p) => s + p.total, 0), extras: extras.reduce((s, x) => s + x.price, 0), discount, adjustment: 0, revenue, tax: { before_tax: revenue, tax_percent: 13, tax_amount: tax, after_tax: revenue + tax }, tip: 0, total: Math.round((revenue + tax) * 100) / 100 },
       actions: { edit: !past, cancel: !past, late_cancel: false, recurring_cancel: c.frequency.id !== 171 && !past, complete: past },
