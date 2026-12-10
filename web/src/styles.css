@@ -492,6 +492,8 @@ input.qty { width: 64px; padding: 3px 6px; }
 .candidate { display: flex; justify-content: space-between; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .candidate.fit-free { border-left: 4px solid var(--ok); }
 .candidate.fit-busy, .candidate.fit-off { opacity: .7; }
+/* A cleaner's own pet or smoking rule clashes with this home: the reason, on its own line. */
+.chip.cand-clash { display: block; width: fit-content; margin: 4px 0 0; font-weight: 600; white-space: normal; }
 .fit-free { color: var(--ok); } .fit-busy, .fit-off { color: var(--danger); } .fit-outside, .fit-unknown { color: var(--warn); }
 .small-btn { padding: 5px 10px; font-size: 13px; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 10px 16px; border-radius: 8px; color: white; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: 90vw; }
