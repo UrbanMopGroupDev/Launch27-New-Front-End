@@ -4,7 +4,7 @@
 // Brands shown on the scorecard. To add a brand: add an entry here, give its connectors data
 // (connectors.js) and list which KPIs apply. No UI change is needed.
 export const KPI_BRANDS = [
-  { key: 'urbanmop', name: 'UrbanMop', detail: 'Ottawa Residential', locations: /^ottawa$/i, complaintBrand: 'residential', googleExport: 'google-reviews-urbanmop.json', googleLocation: /ottawa/i, googlePlaceQuery: 'UrbanMop Cleaning Services Ottawa', syftReport: /(urban ?mop|um canada).*(management|monthly|syft) report/i, syftNotReport: /luxo|clean ?bee|\b(urban ?mop|um) us\b/i, syftEntity: /urban ?mop|um canada/i, syftQuery: 'from:indep.so has:attachment filename:pdf ("Management Report" OR "Management Reports" OR "Monthly Report") newer_than:1100d', syftScope: 'Whole company (UM Canada: Residential and Commercial)', kpis: ['ocr', 'churn', 'churn_service', 'churn_prepaid', 'churn_payg', 'first_visit', 'fulfilment', 'complaints', 'reviews', 'billing'] },
+  { key: 'urbanmop', name: 'UrbanMop', detail: 'Ottawa Residential', locations: /^ottawa$/i, complaintBrand: 'residential', googleExport: 'google-reviews-urbanmop.json', googleLocation: /ottawa/i, googlePlaceQuery: 'UrbanMop Cleaning Services Ottawa', syftReport: /(urban ?mop|um canada).*(management|monthly|syft) report/i, syftNotReport: /luxo|clean ?bee|\b(urban ?mop|um) us\b/i, syftEntity: /urban ?mop|um canada/i, syftQuery: 'from:indep.so has:attachment filename:pdf ("Management Report" OR "Management Reports" OR "Monthly Report") newer_than:1100d', syftScope: 'Whole company (UM Canada: Residential and Commercial)', kpis: ['ocr', 'churn', 'churn_service', 'churn_prepaid', 'churn_payg', 'first_visit', 'fulfilment', 'complaints', 'reviews', 'reactivations', 'billing'] },
   // { key: 'cleanbee', name: 'Clean Bee', detail: 'Spokane', kpis: ['ocr', 'churn', 'complaints', 'reviews', 'billing'] },
 ];
 
@@ -18,6 +18,7 @@ export const KPI_LABELS = {
   fulfilment: 'Service fulfilment',
   complaints: 'Complaint rate',
   reviews: 'Google reviews',
+  reactivations: 'Reactivations',
   billing: 'Billing cash conversion',
 };
 
@@ -26,6 +27,11 @@ export const KPI_SUBTITLES = {
   churn: 'All recurring clients lost (headline)',
   churn_service: 'Losses our service could have affected',
   first_visit: 'Sales · recurring sign-ups with no first clean',
+  reactivations: 'Lost clients who came back after 90 days',
+};
+// Under the new churn rules (Phase 7): Service churn is every client lost after a completed clean.
+export const KPI_SUBTITLES_V2 = {
+  churn_service: 'Clients lost after at least one clean',
 };
 
 export const KPI_RULES = {
@@ -48,6 +54,17 @@ export const KPI_RULES = {
   // The return window. Back on a recurring visit within this many days of cancelling (or of the
   // last prepaid visit) = not permanent churn; no return by then = permanent churn.
   temporaryReturnDays: 90,
+  // New churn definitions (churn-v2.js, docs/churn-v2.md): 'current' keeps the scorecard on the
+  // rules above; 'compare' also shows the comparison page; 'new' puts the four churn tiles on the
+  // new rules (with the client bridge) and keeps the comparison page. Set by KPI_CHURN_MODEL
+  // (the service passes KPI_RULES_NEW for 'new').
+  churnModel: 'current',
+  // At risk (a call list, not in any rate): a client still on the books with no completed clean
+  // in this many days, or whose last visit was cancelled.
+  atRiskDays: 45,
+  // Services that are not residential cleaning (Launch27 service name): out of every residential count.
+  nonResidentialService: /homemaking|commercial|janitorial/i,
+  inactiveDays: 90, // no completed clean for this many days = lost; back within it = the loss is reversed
   // Temporary churn = back inside the return window after more than this many days between
   // cleans. A shorter gap is a skipped or moved visit, not churn of either kind.
   temporaryGapDays: 60,
@@ -127,3 +144,7 @@ export const KPI_SOURCES = {
   qbo: { label: 'QuickBooks Online', daily: false },
   syft: { label: 'Syft report (Gmail)', daily: false },
 };
+
+// The same rules with the churn tiles on the new definitions (KPI_CHURN_MODEL=new). One object, so
+// the per-dataset churn timeline is built once for it.
+export const KPI_RULES_NEW = { ...KPI_RULES, churnModel: 'new' };

@@ -1,5 +1,10 @@
 # Churn definitions: Total churn, Service churn and First-visit drop-off
 
+> **Since Phase 7 (Dec 2026) the churn tiles use the new definitions in `docs/churn-v2.md`.** Each
+> client is followed through time and lost at most once; Service churn is every client lost after at
+> least one completed clean. This page describes the **old** rules, kept for the comparison page and
+> the rollback (`KPI_CHURN_MODEL=current`). Targets and First-visit drop-off below still apply.
+
 The KPI scorecard (`/reports/kpi`, UrbanMop Ottawa Residential) shows three related numbers. All
 three come from the same Launch27 data, and the two churn numbers come from the same churn events,
 so they always add up.
@@ -7,7 +12,7 @@ so they always add up.
 | Metric | What it answers | Who owns it | Target |
 | --- | --- | --- | --- |
 | **Total churn** (headline) | How many recurring clients did we lose? | Portfolio Operations | Last 12 months to Nov 2026, less 1 pp |
-| **Service churn** | How many did we lose for reasons our service could have affected? | Portfolio Operations / office manager | Last 12 months to Nov 2026, less 1 pp |
+| **Service churn** | How many did we lose after serving them at least once? (old rules: for reasons our service could have affected) | Portfolio Operations / office manager | Last 12 months to Nov 2026, less 1 pp |
 | Prepaid churn | Total churn, prepaid plans only | Portfolio Operations | 4.5% or lower |
 | Pay-as-you-go churn | Total churn, every other recurring plan | Portfolio Operations | 10% or lower (stretch 8.5%) |
 | **First-visit drop-off** | How many clients booked recurring and never got a first clean? | Sales | Not set yet |
@@ -40,7 +45,7 @@ come out of Service churn but stay in Total churn.
 
 | Exclusion | Rule |
 | --- | --- |
-| `never_served` | No completed visit before the churn date: no visit completed in Launch27 and no time-tracking check-in. Worked out from the data, never from the text, and it beats every text rule. |
+| `never_served` | No completed visit before the churn date: no visit completed in Launch27 and no time-tracking check-in. Worked out from the data, never from the text, and it beats every text rule. The text's own code is kept as the stated reason ("Never served, by what they said" on the Service churn card). |
 | `signup_mismatch` | The client never meant to book recurring: "did not sign up / subscribe", a one-time clean only, a fixed package ("three cleaning summer special"). |
 | `moved_away` | Moving, moved out of Ottawa, relocating, sold the house. |
 | `nonpayment_blacklist` | Outstanding payment, non-payment, blacklisted. |
@@ -52,11 +57,11 @@ the service.
 | --- | --- |
 | `quality` | not satisfied, disappointed, poorly done, missed, complaint; found / try another cleaning service |
 | `price` | price increase, cheaper, expensive, budget, financial, can't afford, cost saving |
-| `availability_capacity` | cleaner not available, no replacement cleaner, arrival time doesn't work |
+| `availability_capacity` | cleaner not available, no replacement cleaner, arrival time doesn't work; also "not available", "unavailable", the time or day doesn't work, schedule change, work hours, shift work |
 | `policy` | 48-hour cancellation rule, cancellation fees, minimum hours |
 | `cleaner_change` | waiting for or expecting a named cleaner, preferred / regular cleaner, different cleaners |
 | `paused_no_need` | not needed right now, suspending, away, home not ready, taking a break, own cleaner back |
-| `plan_ended` | a prepaid plan ran out and was not renewed (also "will not be renewing"). A list for Sales renewals. |
+| `plan_ended` | "Not renewing (from the reason)": the reason says the plan ran out or they won't renew. Plans that actually ran out are counted apart, as "Prepaid plans ended, not renewed", the same number on every card. |
 | `unknown` | blank, ".", "Client canceled.", "Requested to cancel.", no clear reason |
 
 **Why the starting base changes too.** A client who never got a clean was never a real recurring
@@ -64,7 +69,9 @@ service relationship, so they come out of the starting count as well as the even
 mismatches, moves and non-payment stay in the base, because those were real clients. The card shows
 the rate on both bases; the setting is `serviceChurnAdjustBase` in `server/src/kpi/config.js` (on).
 
-**How reasons are assigned.** Keyword rules on the Launch27 cancellation reason, first match wins:
+**How reasons are assigned.** A reason picked from the list (portal Cancel or Needs a reason;
+`docs/cancellation-reasons.md`) decides first. Otherwise keyword rules on the Launch27 cancellation
+reason, first match wins:
 never served (data) › non-payment › signup mismatch › moved › quality › price › policy › cleaner
 change › availability › plan ended › paused › "another service" (quality) › unknown. Phrases that
 say the opposite ("no complaints", "not related to quality", "moving forward") are ignored. The
@@ -77,7 +84,8 @@ rules and their comments are in `server/src/kpi/churn-reason-rules.js`; tune the
 - **Rule hits** (View rows › Rule hits): each rule and how many events it decided over the last 90
   days, with an example, to spot a rule that is too broad.
 - Reasons are worked out fresh from the daily Launch27 snapshot each time, so a booking whose
-  reason or visits change gets its new reason on the next refresh. No manual overrides for now.
+  reason or visits change gets its new reason on the next refresh. A reason picked on Needs a reason
+  overrides Launch27's text in the reports (the latest pick wins).
 
 ## 3. First-visit drop-off (Sales, not churn)
 
