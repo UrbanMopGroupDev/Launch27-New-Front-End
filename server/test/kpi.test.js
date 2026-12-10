@@ -1,7 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { indexDataset, isRecurring, isTest, isInstitutional, reasonCategory, churnBand, isOverCancel, cancellationCause, churnMonth, churnSegment, churnForSegment, fulfilmentMonth, complaintsMonth, reviewsMonth, ocrMonth, fulfilmentRange, scorecard, drill, lastClosedMonth, sourceState, ocrStatus, fulfilmentStatus } from '../src/kpi/calc.js';
-import { KPI_BRANDS, KPI_RULES } from '../src/kpi/config.js';
+import { KPI_BRANDS, KPI_RULES, KPI_RULES_NEW } from '../src/kpi/config.js';
+import { churnTileV2 } from '../src/kpi/calc.js';
 import { buildSyntheticDataset } from '../src/kpi/synthetic.js';
 import { createKpi, canSeeKpi } from '../src/kpi/service.js';
 import { createKpiConnectors } from '../src/kpi/connectors.js';
@@ -307,6 +308,12 @@ describe('service fulfilment', () => {
   test('status against the 98.5% target: on track, within 5% below, beyond', () => {
     assert.deepEqual([99, 98.5, 98.4, 93.6, 93.5].map((v) => fulfilmentStatus(v).label), ['On track', 'On track', 'Warning', 'Warning', 'Off track']);
   });
+  test('residential only: homemaking, commercial and partner visits are out of fulfilment and the complaints visit count (finding d)', () => {
+    const data = ix([b(1, 'Done', '2026-10-05'), b(3, 'Home Care', '2026-10-06', { service: 'Homemaking' }), b(4, 'Office Co', '2026-10-07', { service: 'Commercial cleaning' }), b(5, 'Carefor Health', '2026-10-08'), b(6, 'Late Partner', '2026-10-09', { service: 'Homemaking', cancellation: { at: '2026-10-08T20:00', reason: 'Cleaner sick', by: 'staff' } })]);
+    const r = fulfilmentMonth(data, '2026-10', TODAY);
+    assert.deepEqual([r.num, r.den], [1, 1]);
+    assert.equal(complaintsMonth(data, '2026-10', TODAY).den, 1);
+  });
   test('late threshold is configurable', () => {
     assert.equal(fulfilmentMonth(ix(rows()), '2026-10', TODAY, { ...KPI_RULES, lateMinutes: 45 }).late, 0);
     assert.equal(fulfilmentMonth(ix(rows()), '2026-10', TODAY, { ...KPI_RULES, lateMinutes: 20 }).late, 2);
@@ -436,12 +443,19 @@ describe('scorecard', () => {
     }
     // The same two reference lines, in the same words, on every tile.
     const targets = c.tiles.map((t) => t.target);
-    assert.deepEqual([targets[0], ...targets.slice(3)], ['63–68%', '4.5% or lower', '10% or lower', null, '98.5% or higher', null, null, null]);
+    assert.deepEqual([targets[0], ...targets.slice(3)], ['63–68%', '4.5% or lower', '10% or lower', null, '98.5% or higher', null, null, null, null]);
     assert.match(targets[1], /^\d+\.\d% or lower$/);
     assert.match(targets[2], /^\d+\.\d% or lower$/);
     for (const t of c.tiles.filter((y) => y.kpi !== 'billing')) assert.ok(t.last12, t.kpi);
     assert.ok(!c.tiles.some((t) => t.details.some((d) => /north star|baseline|^target$/i.test(d.label))));
     assert.deepEqual([tile(c, 'billing').state, tile(c, 'billing').note, tile(c, 'billing').value], ['disabled', 'Coming later', null]);
+  });
+  test('prepaid plans ended: one name, one number on the Service, Total and Prepaid cards (finding e)', () => {
+    const data = build();
+    const c = scorecard(data, { brand, month: '2026-10', now: NOW, today: TODAY });
+    const ends = churnMonth(data, '2026-10', TODAY).plan_ends;
+    const line = tile(c, 'churn_service').details.find((d) => d.label === 'Prepaid plans ended, not renewed (for Sales renewals)');
+    assert.ok(line.value.startsWith(`${ends} · reason says not renewing:`), line.value);
   });
   test('month-over-month change is in percentage points and says which way is better', () => {
     const data = build();
@@ -607,7 +621,95 @@ describe('kpi service', () => {
     assert.notEqual((await kpi.scorecard()).tiles.find((t) => t.kpi === 'reviews').value, 7);
     await db.close();
   });
-  test('churn comparison: on in dev, off in production unless KPI_CHURN_MODEL=compare; the scorecard is unchanged', async () => {
+  test('new churn rules (KPI_CHURN_MODEL=new): the bridge balances, at risk and reactivations are shown, months are provisional for 90 days', async () => {
+    const db = await openDb({});
+    const kpi = createKpi({ db, config: loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), log: quiet, now: () => NOW });
+    assert.equal(loadConfig({ APP_ENV: 'development' }).kpiChurnModel, 'new', 'dev and QA preview the new rules');
+    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'new' }).kpiChurnModel, 'new');
+    const c = await kpi.scorecard({ month: '2026-09' });
+    assert.equal(c.churn_model, 'new');
+    assert.equal(c.churn_compare, true, 'the comparison page stays on');
+    const churn = c.tiles.find((t) => t.kpi === 'churn');
+    const br = churn.bridge;
+    assert.equal(br.end, br.start + br.new + br.reactivated - br.lost - br.transferred);
+    assert.equal(br.next_month, '2026-10');
+    assert.equal(br.next_start, br.end);
+    assert.equal(br.ok, true);
+    assert.ok(!churn.badges.some((x) => x.tone === 'critical'));
+    assert.equal(br.lost, churn.details[0].value.split(' ÷ ')[0] * 1);
+    assert.ok(churn.badges.some((x) => /^Provisional until Dec 29, 2026/.test(x.text)), 'Sep ends Sep 30; final 90 days later');
+    assert.ok(churn.details.some((d) => d.drill === 'at_risk'));
+    assert.ok(churn.calculated_at && churn.calculated_at === c.calculated_at);
+    // The last 12 months: the start of the first month to the end of the last.
+    const t12 = (await kpi.scorecard({ month: '2026-09', mode: 't12' })).tiles.find((t) => t.kpi === 'churn').bridge;
+    assert.equal(t12.end, br.end);
+    assert.equal(t12.end, t12.start + t12.new + t12.reactivated - t12.lost - t12.transferred);
+    // Reactivations: its own card, below the main ones.
+    const kpis = c.tiles.map((t) => t.kpi);
+    assert.ok(kpis.indexOf('reactivations') > kpis.indexOf('reviews'));
+    const re = c.tiles.find((t) => t.kpi === 'reactivations');
+    assert.equal(re.unit, 'count');
+    assert.equal((await kpi.drill({ kpi: 'reactivations', month: '2026-09' })).tabs[0].rows.length, re.value);
+    // Service + never served = Total, under the new rules.
+    const svc = c.tiles.find((t) => t.kpi === 'churn_service');
+    assert.ok(svc.details.some((d) => /^Total churn = service \+ never served$/.test(d.label)));
+    // At risk: today's call list.
+    const risk = await kpi.drill({ kpi: 'at_risk', month: '2026-09' });
+    assert.ok(risk.tabs[0].rows.length > 0 && risk.tabs[0].rows.every((r) => r.days_since_clean >= 45 || r.last_visit_cancelled));
+    // Since inception: every month from January 2024, only when asked.
+    assert.equal(c.trends_all, null);
+    const all = await kpi.scorecard({ month: '2026-09', trend: 'all' });
+    assert.equal(all.trends_all.churn[0].month, '2024-01');
+    assert.equal(all.trends_all.churn.at(-1).month, '2026-09');
+    assert.deepEqual(all.trends_all.churn.slice(-12), all.trends.churn);
+    assert.equal(all.trends.churn.at(-1).flag, 'Provisional');
+    // A drill on a new-rules churn tile lists the lost clients.
+    const d = await kpi.drill({ kpi: 'churn', month: '2026-09' });
+    assert.equal(d.tabs[0].rows.length, br.lost);
+    await db.close();
+  });
+  test('bridge warning: a month that does not end where the next one starts is flagged', () => {
+    const part = (start, end) => ({ lost: [], bridge: { start, new: 0, reactivated: 0, lost: 0, transferred: 0, end }, by_kind: {}, segments: { prepaid: { num: 0, den: 0 }, payg: { num: 0, den: 0 } }, service: { num: 0 }, reversed: 0, transfers: 0 });
+    const tile = { badges: [], details: [{}], period: 'x' };
+    churnTileV2(tile, { num: 0, den: 10, parts: [part(10, 10), part(12, 12)] }, 'churn', { ix: null, today: '2026-11-19', rules: KPI_RULES_NEW, isRange: true, span: 12, months: ['2026-01', '2026-02'] });
+    assert.equal(tile.bridge.ok, false);
+    assert.ok(tile.badges.some((x) => x.tone === 'critical' && /Jan 2026 ends with 10 clients but Feb 2026 starts with 12/.test(x.text)));
+  });
+  test('snapshots: a dated copy of each month is saved when it changes; the movement view lists them', async () => {
+    const db = await openDb({});
+    let now = NOW;
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' });
+    const kpi = createKpi({ db, config, log: quiet, now: () => now });
+    await kpi.scorecard({ month: '2026-09' });
+    await kpi.snapshotsSaved();
+    const count = async () => Number((await db.query('SELECT count(*) AS n FROM kpi_month_figures')).rows[0].n);
+    const first = await count();
+    assert.ok(first > 0);
+    assert.equal((await db.query("SELECT DISTINCT model FROM kpi_month_figures")).rows[0].model, 'new');
+    assert.equal((await db.query("SELECT count(*) AS n FROM kpi_month_figures WHERE month >= '2026-11'")).rows[0].n * 1, 0, 'full months only');
+    // The next day: the cache is rebuilt, nothing moved for old months, so only changed months add rows.
+    now += 86_400_000;
+    await kpi.scorecard({ month: '2026-09' });
+    await kpi.snapshotsSaved();
+    // (Synthetic OCR and review figures are drawn per day, so those move; churn for June 2024 does not.)
+    const old = await db.query("SELECT kpi, count(*) AS n FROM kpi_month_figures WHERE month = '2024-06' AND kpi LIKE 'churn%' GROUP BY kpi");
+    assert.equal(old.rows.length, 4);
+    assert.ok(old.rows.every((r) => Number(r.n) === 1), 'an unchanged month keeps one copy');
+    // A figure that moved gets a new dated row; the movement view shows both, newest first.
+    await db.query("UPDATE kpi_month_figures SET value = value + 1, calculated_at = calculated_at - interval '10 days' WHERE kpi = 'churn' AND month = '2024-06'");
+    now += 86_400_000;
+    await kpi.scorecard({ month: '2026-09' });
+    await kpi.snapshotsSaved();
+    const h = await kpi.drill({ kpi: 'history:churn', month: '2024-06' });
+    assert.match(h.title, /Total churn · Jun 2024 · how it has moved · Final since Sep 28, 2024/);
+    assert.equal(h.tabs[0].rows.length, 2);
+    assert.match(h.tabs[0].rows[0].change, /^−1\.0 pp$/);
+    assert.equal(h.tabs[0].rows[1].change, 'First copy');
+    assert.match((await kpi.drill({ kpi: 'history:churn', month: '2026-09' })).title, /Provisional until Dec 29, 2026/);
+    await assert.rejects(kpi.drill({ kpi: 'history:at_risk', month: '2026-09' }), { status: 400 });
+    await db.close();
+  });
+  test('churn comparison: on with the new rules (everywhere since Phase 7), off on the rollback; the scorecard is unchanged', async () => {
     const db = await openDb({});
     const kpi = createKpi({ db, config: loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), log: quiet, now: () => NOW });
     const before = JSON.stringify((await kpi.scorecard()).tiles.map((t) => [t.kpi, t.value]));
@@ -623,8 +725,10 @@ describe('kpi service', () => {
     assert.equal(cmp.detail.num, cmp.detail.service.num + cmp.detail.non_delivery.num);
     assert.equal(JSON.stringify((await kpi.scorecard()).tiles.map((t) => [t.kpi, t.value])), before);
     await assert.rejects(kpi.churnCompare({ month: '2023-12' }), { status: 400 });
-    assert.equal(loadConfig({ APP_ENV: 'production' }).kpiChurnModel, 'current');
-    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'compare' }).kpiChurnModel, 'compare');
+    // Phase 7: production is on the new rules; 'compare' (retired) reads as new; 'current' is the rollback.
+    assert.equal(loadConfig({ APP_ENV: 'production' }).kpiChurnModel, 'new');
+    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'compare' }).kpiChurnModel, 'new');
+    assert.equal(loadConfig({ APP_ENV: 'production', KPI_CHURN_MODEL: 'current' }).kpiChurnModel, 'current');
     const prod = createKpi({ db, config: { ...loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), kpiChurnModel: 'current' }, log: quiet, now: () => NOW });
     await assert.rejects(prod.churnCompare({}), { status: 404 });
     await db.close();

@@ -1,8 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { indexDataset, churnMonth, churnForSegment, serviceChurn, addDays } from '../src/kpi/calc.js';
+import { indexDataset, churnMonth, churnForSegment, serviceChurn, addDays, monthsBetween } from '../src/kpi/calc.js';
 import { KPI_RULES } from '../src/kpi/config.js';
-import { churnMonthV2, churnTimeline, churnCompare, reasonGroup, inResidentialScope } from '../src/kpi/churn-v2.js';
+import { churnMonthV2, churnTimeline, churnCompare, reasonGroup, inResidentialScope, bridgeCheck, atRiskClients } from '../src/kpi/churn-v2.js';
 import { buildSyntheticDataset } from '../src/kpi/synthetic.js';
 
 const TODAY = '2026-11-19';
@@ -51,6 +51,24 @@ describe('churn, new definitions', () => {
     for (const m of ['2026-04', '2026-05', '2026-06']) assert.equal(churnMonthV2(data, m, TODAY).den, 2, m);
     assert.equal(churnMonthV2(data, '2026-05', TODAY).no_booking_in_month, 1);
     assert.equal(churnMonthV2(data, '2026-07', TODAY).den, 1);
+  });
+
+  test('a booking alone is not a return: lost to 90 days, then the old plan cancelled, is one loss', () => {
+    // Last clean 2026-03-30; visits cancelled one at a time; Launch27 makes new records for the plan
+    // after the loss (created 2026-07-15), and those are cancelled all on 2026-08-10.
+    const zombie = [
+      ...plan(14, 'Mo Example', '2026-01-05', '2026-03-30'),
+      ...every14('2026-04-13', '2026-06-22').map((d) => b(14, 'Mo Example', d, { cancellation: cx(addDays(d, -2), 'Away') })),
+      ...every14('2026-07-20', '2026-12-28').map((d) => b(14, 'Mo Example', d, { created_at: '2026-07-15T10:00', cancellation: cx('2026-08-10', 'Too expensive', 'all') })),
+    ];
+    const data = ix([...plan(1, 'Ada Example', '2026-01-05', '2026-12-28'), ...zombie]);
+    const t = churnTimeline(data, TODAY).clients.get(14);
+    assert.deepEqual(t.losses.filter((l) => !l.reversed).map((l) => [l.day, l.kind]), [[addDays('2026-03-30', 90), 'no_clean_90']]);
+    assert.equal(t.activations.length, 1, 'never reactivated');
+    assert.equal(churnMonthV2(data, '2026-08', TODAY).num, 0);
+    // A real return (a completed clean) is a reactivation on that clean's day.
+    const back = ix([...plan(14, 'Mo Example', '2026-01-05', '2026-03-30'), ...plan(14, 'Mo Example', '2026-08-03', '2026-12-28')]);
+    assert.deepEqual(churnTimeline(back, TODAY).clients.get(14).activations.map((a) => [a.day, a.kind]), [['2026-01-05', 'new'], ['2026-08-03', 'reactivated']]);
   });
 
   test('one cancelled visit is not a loss', () => {
@@ -156,6 +174,50 @@ describe('churn, new definitions', () => {
       const backs = t.activations.filter((a) => a.kind === 'reactivated').length;
       assert.ok(days.length <= backs + 1, `client ${id}`);
     }
+  });
+
+  test('bridge check: every month since January 2024 ends where the next one starts', () => {
+    const data = ix(buildSyntheticDataset({ today: TODAY }).bookings);
+    for (const m of monthsBetween('2024-01', '2026-10')) {
+      const c = bridgeCheck(data, m, TODAY);
+      assert.ok(c.ok, `${m}: end ${c.end} vs next start ${c.next_start}`);
+    }
+    assert.equal(bridgeCheck(data, '2026-11', TODAY), null, 'the month in progress has no next month yet');
+  });
+
+  test('reactivations: who came back, when they were lost and how long they were away', () => {
+    // Ivy: last clean 2026-02-16, nothing for 90 days (lost 2026-05-17), back on a clean 2026-07-06.
+    const ivy = [...plan(9, 'Ivy Example', '2026-01-05', '2026-02-23'), ...plan(9, 'Ivy Example', '2026-07-06', '2026-12-28', { created_at: '2026-06-30T10:00' })];
+    const data = ix([...plan(1, 'Ada Example', '2026-01-05', '2026-12-28'), ...ivy]);
+    const jul = churnMonthV2(data, '2026-07', TODAY);
+    assert.equal(jul.bridge.reactivated, 1);
+    assert.deepEqual(jul.reactivated.map((r) => [r.customer, r.day, r.lost_on, r.lost_kind, r.days_away]), [['Ivy Example', '2026-07-06', '2026-05-17', 'no_clean_90', 50]]);
+    // A custom range works the same way over its own days.
+    assert.equal(churnMonthV2(data, '2026-06', TODAY, KPI_RULES, { from: '2026-06-15', to: '2026-07-10' }).bridge.reactivated, 1);
+    assert.equal(churnMonthV2(data, '2026-07', TODAY, KPI_RULES, { from: '2026-07-07', to: '2026-07-31' }).bridge.reactivated, 0);
+  });
+
+  test('at risk: still a client, no clean in 45+ days or last visit cancelled; never the lost or the busy', () => {
+    const today = '2026-11-19';
+    const at = (cid, name, dates, over = {}) => dates.map((d) => b(cid, name, d, over));
+    const data = ix([
+      // Quiet: last clean 2026-10-01 (49 days ago), next visit on the books.
+      ...at(1, 'Ada Example', ['2026-08-20', '2026-09-03', '2026-09-17', '2026-10-01']), b(1, 'Ada Example', '2026-11-26'),
+      // Last visit cancelled (one visit, not the plan), last clean 2026-11-03.
+      ...at(2, 'Ben Example', ['2026-10-06', '2026-10-20', '2026-11-03']), b(2, 'Ben Example', '2026-11-17', { cancellation: cx('2026-11-16', 'Sick kid') }), b(2, 'Ben Example', '2026-12-01'),
+      // Busy: cleaned a week ago.
+      ...at(3, 'Cy Example', ['2026-10-29', '2026-11-12']), b(3, 'Cy Example', '2026-11-26'),
+      // Lost: cancelled all future visits; not a call-list client (already lost).
+      ...at(4, 'Dee Example', ['2026-09-01', '2026-09-15']), ...['2026-09-29', '2026-10-13'].map((d) => b(4, 'Dee Example', d, { cancellation: cx('2026-09-20', 'Too expensive', 'all') })),
+      // One-time only: not recurring, never listed.
+      b(5, 'Eve Example', '2026-08-01', { frequency: 'One Time' }),
+    ]);
+    const rows = atRiskClients(data, today);
+    assert.deepEqual(rows.map((r) => [r.customer, r.why]), [['Ada Example', 'no_clean'], ['Ben Example', 'last_cancelled']]);
+    assert.equal(rows[0].days_since_clean, 49);
+    assert.equal(rows[0].next_booking, '2026-11-26');
+    assert.equal(rows[1].cancel_reason, 'Sick kid');
+    assert.equal(rows[1].next_booking, '2026-12-01');
   });
 
   test('comparison: one row a month, old beside new', () => {

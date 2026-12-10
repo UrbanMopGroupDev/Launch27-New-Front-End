@@ -2,7 +2,7 @@
 import { ApiError, describeErrors } from '../api';
 
 export type SegmentId = 'recurring' | 'risk' | 'repeat' | 'first' | 'lapsedRec' | 'lapsedOne';
-export type TraitId = 'prepaid' | 'newplan' | 'converted' | 'vip' | 'cancelled';
+export type TraitId = 'prepaid' | 'newplan' | 'converted' | 'vip' | 'cancelled' | 'not_in_kpi';
 export type Outcome = 'rebooked' | 'pause' | 'price' | 'quality' | 'cleaner' | 'moved' | 'no_answer' | 'other' | 'snoozed';
 
 export interface SegmentSettings {

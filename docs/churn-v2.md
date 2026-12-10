@@ -1,17 +1,20 @@
-# Churn: new definitions (behind a flag)
+# Churn: new definitions
 
-Built beside the current churn rules so the two can be compared month by month. **The scorecard still
-shows the current rules.** Nothing switches until the owner approves it (Phase 7).
+**Live on the scorecard since Phase 7 (Dec 2026)**, in every environment. The old rules are kept only
+for the comparison page and as a rollback. Release notes: `docs/churn-release-notes.md`.
 
 Code: `server/src/kpi/churn-v2.js`. Tests: `server/test/churn-v2.test.js`.
 
-## Turning it on
+## The switch
 
 `KPI_CHURN_MODEL`:
 
-- `current` (production default): the comparison is off; `GET /api/kpi/churn-compare` answers 404.
-- `compare` (dev and QA default): `GET /api/kpi/churn-compare` serves the comparison, read-only.
-  `?month=YYYY-MM` adds that month's detail under the new rules: lost clients, reasons, bridge.
+- not set, or anything but `current` (default): the four churn tiles use these rules, with the client
+  bridge on Total churn, Reactivations and At risk; `GET /api/kpi/churn-compare` serves the old-vs-new
+  comparison (`?month=YYYY-MM` adds that month's detail). The retired value `compare` reads as this.
+- `current`: **rollback only**. The tiles go back to the old rules and the comparison is off (404).
+
+Dated snapshots (`kpi_month_figures`) are kept per model, so "How it moved" starts fresh under `new`.
 
 Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
 
@@ -39,6 +42,10 @@ Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
   months' base, until they come back.
 - Back after the 90 days (day 91 on): a **reactivation**, counted apart from new clients (owner
   confirmed, Dec 2026). It will get its own, lower card on the scorecard (Phase 5).
+- A client is back only on a **completed recurring clean**. A booking alone is not a return: Launch27
+  keeps making new booking records for a plan, so a lost client's old plan would look like a comeback
+  and cancelling it would count them lost twice (Phase 3 found 16 such clients). The reactivation is
+  dated that clean.
 - No exemption for pauses. (A recorded return date will create a follow-up reminder only: Phase 6.)
 - A loss is **provisional** until 90 days after it (the client can still come back and reverse it).
 
@@ -69,6 +76,26 @@ Launch27 syncs; older rows without it are kept unless the client is institutiona
 - **Bridge**: clients at the start + new + reactivated − lost − transferred = clients at the end; the
   end is the next month's start.
 
+## On the scorecard (Phase 5)
+
+- **Client bridge** on Total churn (new rules): start + new + back − lost − to LuxoClean = end, then the
+  next month's start beside it with ✓. If any month in the period does not end where the next one starts,
+  the tile shows a red badge naming the months.
+- **Reactivations**: its own card, below the main ones. Lost clients whose first completed recurring clean
+  after the window falls in the period (`reactivated` in `churnMonthV2`). Shown under every model.
+- **At risk** (`atRiskClients`): a call list, never in a rate. Recurring clients still on the books today
+  (not lost) with no completed clean in 45 days (from the later of their last clean and the day they
+  started or came back; `atRiskDays`), or whose last visit was cancelled. Total churn › Details › At risk.
+- **Provisional**: a churn or reactivations month can still move for 90 days after it ends (a loss reversed,
+  a return counted). Tiles say "Provisional until <date>"; trend dots for those months are hollow.
+- A custom date range works the same way over its own days (`churnMonthV2(..., win)`).
+
+## Cancellation reasons (Phase 6)
+
+See `docs/cancellation-reasons.md`. Picked reasons replace Launch27's text before the rules run, so a
+pick moves a loss between service and excluded codes. New code `switched_provider` (service). Temporary
+pauses picked with a return date appear first on At risk from 7 days before that date.
+
 ## Comparison page
 
 KPI scorecard › "Churn: current rules vs new rules" (`/reports/kpi/churn-compare`), shown while the
@@ -76,7 +103,7 @@ comparison is on: the month-by-month table (rate, lost and base under each rule)
 search (every month a client was counted lost under each rule), clients counted lost in more than one
 month under the current rules, and a month's detail (bridge, how lost, reasons, both lost lists). Two
 CSV downloads. Jan–Mar 2024 read low under the new rules: the data starts in Jan 2024, so the 90-day
-rule can't fire before April 2024.
+rule can't fire before April 2024. The name search ignores extra spaces (Launch27 names can carry two).
 
 ## Data flags
 
