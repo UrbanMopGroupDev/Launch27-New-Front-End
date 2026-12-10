@@ -17,6 +17,7 @@ const LAST_DAYS = [30, 60, 90];
 const daysBack = (today: string, n: number) => new Date(Date.parse(`${today}T12:00:00Z`) - (n - 1) * 86_400_000).toISOString().slice(0, 10);
 const longMonth = (m: string) => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-CA', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 const UNIT_NOTE: Record<string, string> = { per100: 'per 100 visits', count: 'new this period' };
+const unitNote = (t: Tile) => (t.kpi === 'reactivations' ? 'clients came back' : t.unit ? UNIT_NOTE[t.unit] : undefined);
 const TONE_ICON: Record<Tone, string> = { good: '●', warning: '⚠', critical: '🔴', neutral: '' };
 
 export function KpiScorecardPage() {
@@ -25,14 +26,16 @@ export function KpiScorecardPage() {
   const [mode, setMode] = useState<Mode>('month');
   const [outage, setOutage] = useState<string | null>(null);
   const [drill, setDrill] = useState<string | null>(null);
+  // Trends: the last 12 months, or every month since the dashboard starts (January 2024).
+  const [trendAll, setTrendAll] = useState(false);
   // Summary for a quick read; Detailed opens every tile's breakdown. Remembered per browser.
   const [view, setView] = useState<'summary' | 'detailed'>(() => { try { return localStorage.getItem('kpi:view') === 'detailed' ? 'detailed' : 'summary'; } catch { return 'summary'; } });
   const pickView = (v: 'summary' | 'detailed') => { setView(v); try { localStorage.setItem('kpi:view', v); } catch { /* storage unavailable */ } };
   // Custom dates: the request goes out once both dates are set and in order.
   const [range, setRange] = useState<{ from: string; to: string }>({ from: '', to: '' });
   const rangeReady = mode !== 'range' || (!!range.from && !!range.to && range.from <= range.to);
-  const query: Query = { brand, month, mode, outage, from: range.from, to: range.to };
-  const q = useQuery({ queryKey: ['kpi', 'scorecard', brand, month, mode, outage, mode === 'range' ? range.from : '', mode === 'range' ? range.to : ''], queryFn: () => kpiApi.scorecard(query), retry: false, placeholderData: (p) => p, enabled: rangeReady, refetchInterval: (x) => (x.state.data?.refresh.running ? 20_000 : false) });
+  const query: Query = { brand, month, mode, outage, from: range.from, to: range.to, trend: trendAll ? 'all' : null };
+  const q = useQuery({ queryKey: ['kpi', 'scorecard', brand, month, mode, outage, mode === 'range' ? range.from : '', mode === 'range' ? range.to : '', trendAll], queryFn: () => kpiApi.scorecard(query), retry: false, placeholderData: (p) => p, enabled: rangeReady, refetchInterval: (x) => (x.state.data?.refresh.running ? 20_000 : false) });
   const s = q.data;
   const lastDays = s && mode === 'range' && range.to === s.today ? LAST_DAYS.find((n) => range.from === daysBack(s.today, n)) || null : null;
   const stale = s ? s.sources.filter((x) => x.state === 'stale') : [];
@@ -43,7 +46,7 @@ export function KpiScorecardPage() {
           <span className="small muted">Reports</span>
           <h1>KPI scorecard{s && <span className="muted"> · {s.brand.name}</span>}</h1>
           <p className="muted">{s ? `${s.brand.detail} · ${s.period}` : 'Monthly scorecard'}{s?.synthetic && <span className="sc-synthetic"> Synthetic data: not real numbers</span>}</p>
-          {s?.churn_compare && <p className="small"><Link className="link" to="/reports/kpi/churn-compare">Churn: current rules vs new rules</Link></p>}
+          <p className="small">{s?.churn_compare && <><Link className="link" to="/reports/kpi/churn-compare">Churn: old rules vs new rules</Link> · </>}<Link className="link" to="/reports/kpi/cancellation-reasons">Cancellations that need a reason</Link></p>
         </div>
         {s && (
           <div className="sc-controls">
@@ -105,12 +108,18 @@ export function KpiScorecardPage() {
             <p className="notice sc-fresh" role="status">{stale.map((x) => `${x.label} was last updated ${when(x.refreshed_at)}`).join(' · ')}. The figures below are as of then.</p>
           )}
           <section className="sc-tiles" aria-label="KPIs">
-            {s.tiles.map((t) => <TileCard key={t.kpi} tile={t} detailed={view === 'detailed'} onDrill={setDrill} />)}
+            {s.tiles.map((t) => <TileCard key={t.kpi} tile={t} detailed={view === 'detailed'} onDrill={setDrill} canHistory={mode === 'month' && s.month < s.today.slice(0, 7)} />)}
           </section>
-          <section aria-label="12-month trends">
-            <h2 className="sc-section">12-month trend <span className="muted small">to {longMonth(s.month)}</span></h2>
+          <section aria-label="Trends">
+            <div className="sc-section-row">
+              <h2 className="sc-section">{trendAll ? 'Since January 2024' : '12-month trend'} <span className="muted small">to {longMonth(s.month)}{trendAll && !s.trends_all ? ' · loading…' : ''}</span></h2>
+              <div className="seg-period" role="group" aria-label="Trend length">
+                <button className={!trendAll ? 'active' : ''} aria-pressed={!trendAll} onClick={() => setTrendAll(false)}>12 months</button>
+                <button className={trendAll ? 'active' : ''} aria-pressed={trendAll} onClick={() => setTrendAll(true)}>Since Jan 2024</button>
+              </div>
+            </div>
             <div className="sc-trends">
-              {s.tiles.filter((t) => t.state !== 'disabled').map((t) => <TrendCard key={t.kpi} tile={t} points={s.trends[t.kpi] || null} reference={s.references[t.kpi] || null} />)}
+              {s.tiles.filter((t) => t.state !== 'disabled').map((t) => <TrendCard key={t.kpi} tile={t} points={(trendAll ? s.trends_all?.[t.kpi] : null) || s.trends[t.kpi] || null} reference={s.references[t.kpi] || null} />)}
             </div>
           </section>
           <SourcesCard s={s} outage={outage} setOutage={setOutage} />
@@ -124,7 +133,7 @@ export function KpiScorecardPage() {
 // ---------- tile ----------
 // Summary (the default): the number, its status, the change, Target and Last 12 months.
 // "Details" (or the page's Detailed view) adds the breakdown; "View rows" goes to the bookings.
-function TileCard({ tile: t, detailed, onDrill }: { tile: Tile; detailed: boolean; onDrill: (kpi: string) => void }) {
+function TileCard({ tile: t, detailed, onDrill, canHistory }: { tile: Tile; detailed: boolean; onDrill: (kpi: string) => void; canHistory: boolean }) {
   const [info, setInfo] = useState(false);
   const [open, setOpen] = useState(false);
   const live = t.state === 'ok';
@@ -142,7 +151,7 @@ function TileCard({ tile: t, detailed, onDrill }: { tile: Tile; detailed: boolea
         <>
           <div className="sc-value-row">
             <span className="sc-value">{fmtValue(t, t.value)}</span>
-            {t.unit && UNIT_NOTE[t.unit] && <span className="muted small">{UNIT_NOTE[t.unit]}</span>}
+            {unitNote(t) && <span className="muted small">{unitNote(t)}</span>}
             {t.status && <span className={`sc-status sc-status-${t.status.tone}`}>{TONE_ICON[t.status.tone]} {t.status.label}</span>}
           </div>
           <div className="sc-delta">
@@ -159,6 +168,7 @@ function TileCard({ tile: t, detailed, onDrill }: { tile: Tile; detailed: boolea
             <div><dt>Target</dt><dd>{t.target || <span className="muted">Not set</span>}</dd></div>
             <div><dt>Last 12 months</dt><dd>{t.last12 || <span className="muted">—</span>}</dd></div>
           </dl>
+          {t.bridge && <Bridge b={t.bridge} />}
           {t.badges.map((b) => <p key={b.text} className={`sc-badge sc-status-${b.tone}`}>{TONE_ICON[b.tone]} {b.text}</p>)}
           {more && (
             <div className="sc-more">
@@ -253,9 +263,10 @@ function TileCard({ tile: t, detailed, onDrill }: { tile: Tile; detailed: boolea
       )}
       {t.state !== 'disabled' && (
         <footer className="sc-foot">
-          <span className="small muted">{t.period} · {t.sources.map((x) => x.label).join(' + ')} · refreshed {when(t.refreshed_at)}</span>
+          <span className="small muted">{t.period} · {t.sources.map((x) => x.label).join(' + ')} · refreshed {when(t.refreshed_at)}{t.calculated_at && <> · calculated {when(t.calculated_at)}</>}</span>
           {live && (
             <span className="sc-foot-actions">
+              {canHistory && <button className="link" title="Every dated copy of this month's figure" onClick={() => onDrill(`history:${t.kpi}`)}>How it moved</button>}
               {!detailed && <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide details' : 'Details'}</button>}
               <button className="link" onClick={() => onDrill(t.kpi)}>View rows</button>
             </span>
@@ -266,7 +277,24 @@ function TileCard({ tile: t, detailed, onDrill }: { tile: Tile; detailed: boolea
   );
 }
 
-// ---------- 12-month trend: one small line chart per KPI (single series, shared style) ----------
+// Total churn, new rules: where the month's clients came from and went. The end must equal the
+// next month's start; the server adds a red badge when it does not.
+function Bridge({ b }: { b: NonNullable<Tile['bridge']> }) {
+  const n = (v: number) => v.toLocaleString('en-CA');
+  return (
+    <div className={`sc-bridge${b.ok ? '' : ' sc-bridge-off'}`} aria-label="Client bridge">
+      <span><b>{n(b.start)}</b><i>start</i></span>
+      <span>+<b>{n(b.new)}</b><i>new</i></span>
+      <span>+<b>{n(b.reactivated)}</b><i>back</i></span>
+      <span>−<b>{n(b.lost)}</b><i>lost</i></span>
+      {b.transferred > 0 && <span>−<b>{n(b.transferred)}</b><i>to LuxoClean</i></span>}
+      <span>=<b>{n(b.end)}</b><i>end</i></span>
+      {b.next_month && <span className={b.ok ? 'sc-status-good' : 'sc-status-critical'} title={b.ok ? `The end equals ${longMonth(b.next_month)}'s start` : `${longMonth(b.next_month)} starts with ${b.next_start}`}>{b.ok ? '✓' : '≠'}<b>{n(b.next_start ?? 0)}</b><i>{shortMonth(b.next_month)} start</i></span>}
+    </div>
+  );
+}
+
+// ---------- trend: one small line chart per KPI (single series, shared style) ----------
 const W = 340, H = 132, L = 38, R = 14, T = 12, B = 22;
 function TrendCard({ tile, points, reference }: { tile: Tile; points: TrendPoint[] | null; reference: Reference | null }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -308,13 +336,13 @@ function TrendCard({ tile, points, reference }: { tile: Tile; points: TrendPoint
   const last = points.length - 1;
   return (
     <div className="card sc-trend">
-      <h3>{tile.label} <span className="muted small">{tile.unit === 'per100' ? 'per 100 visits' : tile.unit === 'count' ? 'new reviews' : ''}</span></h3>
+      <h3>{tile.label} <span className="muted small">{tile.unit === 'per100' ? 'per 100 visits' : tile.unit === 'count' ? (tile.kpi === 'reactivations' ? 'clients came back' : 'new reviews') : ''}</span></h3>
       <div className="sc-chart">
         <svg ref={ref} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${tile.label}, ${longMonth(points[0].month)} to ${longMonth(points[last].month)}: ${points.map((p) => (p.value == null ? 'no data' : fmt(p.value))).join(', ')}`} onMouseMove={move} onMouseLeave={() => setHover(null)} onTouchStart={move} onTouchMove={move}>
           {band && <rect x={L} y={y(band[1])} width={W - L - R} height={y(band[0]) - y(band[1])} className="sc-band" />}
           {refLine != null && <line x1={L} x2={W - R} y1={y(refLine)} y2={y(refLine)} className="sc-ref" />}
           {[lo, hi].map((v) => <g key={v}><line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className="sc-grid" /><text x={L - 6} y={y(v) + 3} textAnchor="end" className="sc-axis">{axis(v)}</text></g>)}
-          {[0, Math.floor(last / 2), last].map((i) => <text key={i} x={x(i)} y={H - 6} textAnchor={i === 0 ? 'start' : i === last ? 'end' : 'middle'} className="sc-axis">{shortMonth(points[i].month)}{i !== Math.floor(last / 2) ? ` ’${points[i].month.slice(2, 4)}` : ''}</text>)}
+          {[0, Math.floor(last / 2), last].map((i) => <text key={i} x={x(i)} y={H - 6} textAnchor={i === 0 ? 'start' : i === last ? 'end' : 'middle'} className="sc-axis">{shortMonth(points[i].month)}{i !== Math.floor(last / 2) || points.length > 12 ? ` ’${points[i].month.slice(2, 4)}` : ''}</text>)}
           {segs.map((sg) => <polyline key={sg} points={sg} className="sc-line" />)}
           {points.map((p, i) => p.value != null && (p.flag || i === last) && <circle key={p.month} cx={x(i)} cy={y(p.value)} r={4} className={p.flag ? 'sc-dot sc-dot-flag' : 'sc-dot'} />)}
           {h && h.value != null && <g><line x1={x(hover!)} x2={x(hover!)} y1={T} y2={H - B} className="sc-cross" /><circle cx={x(hover!)} cy={y(h.value)} r={5} className="sc-dot" /></g>}

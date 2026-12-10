@@ -2,12 +2,14 @@
 // as the rest of the app); the agent's Launch27 token is used for lookups so Launch27
 // keeps enforcing their permissions.
 import { canSeeUtilization } from '../config.js';
+import { registerBookingChangeRoutes } from './booking-changes.js';
 import { canSeeKpi } from '../kpi/service.js';
 import { registerComplaintRoutes } from '../complaints/api.js';
 import { registerKustomerRoutes } from '../kustomer-migration/api.js';
 import { registerTrackerRoutes } from '../tracker/api.js';
 import express from 'express';
 import { json as toJson } from '../db/index.js';
+import { registerLateAlertRoutes } from '../alerts/late.js';
 import { lintRules, route } from './routing.js';
 import { DISPOSITIONS, OUR_IDENTITIES, UM } from './seed.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
@@ -31,7 +33,7 @@ export function diffRules(before, after) {
 }
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
-export function createInboxRouter({ db, sessions, cookieName, config, l27, connectors = {}, log = (lvl, msg, f) => console.error(msg, f), qa = {}, segments = null, schedule = null, reports = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null }) {
+export function createInboxRouter({ db, sessions, cookieName, config, l27, connectors = {}, log = (lvl, msg, f) => console.error(msg, f), qa = {}, segments = null, schedule = null, reports = null, lateAlerts = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null }) {
   const r = express.Router();
   // A reply can carry email files (about 18 MB, a third more as base64); everything else is small.
   r.post('/conversations/:id/messages', express.json({ limit: '26mb' }));
@@ -1661,6 +1663,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       res.status(202).json({ running: true });
     }));
   }
+  // Booking page › Changes: the platform's own record of one booking (everyone signed in; docs/booking-changes.md).
+  registerBookingChangeRoutes(r, { db, wrap, schedule });
 
   if (complaints) registerComplaintRoutes(r, { complaints, needRole, wrap });
   if (kustomerMigration) registerKustomerRoutes(r, { migration: kustomerMigration, needRole, wrap });
@@ -1677,10 +1681,18 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
         throw err;
       }
     });
-    const q = (req) => ({ brand: req.query.brand ? String(req.query.brand) : null, month: req.query.month ? String(req.query.month) : null, mode: String(req.query.mode || 'month'), outage: req.query.outage ? String(req.query.outage) : null, from: req.query.from ? String(req.query.from) : null, to: req.query.to ? String(req.query.to) : null });
+    const q = (req) => ({ brand: req.query.brand ? String(req.query.brand) : null, month: req.query.month ? String(req.query.month) : null, mode: String(req.query.mode || 'month'), outage: req.query.outage ? String(req.query.outage) : null, from: req.query.from ? String(req.query.from) : null, to: req.query.to ? String(req.query.to) : null, trend: req.query.trend === 'all' ? 'all' : null });
     r.get('/kpi/scorecard', k(async (req) => ({ ...(await kpi.scorecard({ ...q(req), bearer: req.bearer })), can_connect_google: req.user.role === 'admin' })));
     r.get('/kpi/drill', k((req) => kpi.drill({ ...q(req), kpi: String(req.query.kpi || '') })));
     r.get('/kpi/churn-compare', k((req) => kpi.churnCompare(q(req))));
+    // Cancellation reasons (docs/cancellation-reasons.md): the list, a pick, and Needs a reason.
+    r.get('/cancellations/reasons', k(async () => kpi.cancellations.reasons()));
+    r.post('/cancellations/reasons', k(async (req) => {
+      const row = await kpi.cancellations.pick(req.body || {}, { id: req.user.id, name: req.user.name, email: req.user.email });
+      await svc.audit(db, req.user.id, 'cancellation.reason', 'booking', row.booking_id ?? row.customer_id, { code: row.code, scope: row.scope, source: row.source }).catch(() => {});
+      return row;
+    }));
+    r.get('/kpi/cancellation-review', k((req) => kpi.cancellationReview({ brand: req.query.brand ? String(req.query.brand) : null, days: String(req.query.days || '90') })));
     r.post('/kpi/refresh', k((req) => kpi.refresh({ bearer: req.bearer })));
     // Live Google reviews: an admin who can see the scorecard signs in to Google once (docs/kpi.md).
     // Google sends the person back to the callback with a code; nothing is sent to Google but GETs after that.
@@ -1724,6 +1736,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     r.put('/kpi/reviews/:month', k((req) => kpi.saveManualReviews({ brand: req.body?.brand, month: req.params.month, entry: req.body, email: req.user.email })));
     r.delete('/kpi/reviews/:month', k((req) => kpi.clearManualReviews({ brand: req.query.brand ? String(req.query.brand) : null, month: req.params.month })));
   }
+
+  // Late / not checked in panel (everyone signed in; docs/late-alerts.md).
+  if (lateAlerts) registerLateAlertRoutes(r, { late: lateAlerts, wrap });
 
   return r;
 }

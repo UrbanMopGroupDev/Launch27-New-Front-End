@@ -85,6 +85,52 @@ The windows are `temporaryReturnDays` (90) and `temporaryGapDays` (60) in `KPI_R
 Test and institutional clients are also left out of the base. The event is dated by the
 cancellation date, and the last cleaner is the one on the client's last completed visit.
 
+**Phase 4 fixes (Dec 2026).**
+
+- **Residential only in visit counts (d).** Service fulfilment, the complaint rate's visits and reviews per
+  100 visits leave out test entries, institutional clients and visits whose Launch27 service is homemaking
+  or commercial (`inResidentialScope`, `nonResidentialService`). The service name is kept from Launch27
+  syncs from Dec 2026; older visits are filtered by client name only. Complaints from institutional
+  clients are left out too.
+- **"Prepaid plans ended" is one number (e).** The Service churn card shows the same count as the Total and
+  Prepaid cards (plans that ran out), and beside it, under its own name, the cancellations whose reason
+  says "not renewing" (reason code "Not renewing (from the reason)").
+- **Never served keeps what the client said (f).** Never served still wins the reason code, but each event
+  keeps its stated reason (`stated_reason_code`), and the Service churn card lists "Never served, by what
+  they said" (e.g. Price 3).
+- **Scheduling reasons (g).** "Not available", "unavailable", "the time doesn't work", schedule change, work
+  hours and shift work count as Availability / capacity, not Unknown.
+- **Customer insights (h).** Customer insights uses the scorecard's meaning of recurring (weekly, biweekly,
+  triweekly, monthly or prepaid; never one-time), and marks test and partner clients "Not in the KPI
+  scorecard". Two differences stay by design: Customer insights is today's list (a recurring booking
+  ahead), the scorecard is a month (a booking in the month); and Customer insights' "At risk" (no clean
+  for 45 days) are still clients on the scorecard until they are lost.
+
+## Snapshots, trends and calculated dates (Phase 5, Dec 2026)
+
+- **Calculated**: every tile's footer says when its figures were last worked out (the server rebuilds them
+  when a source refreshes).
+- **Snapshots** (`kpi_month_figures`, migration 0060): after each rebuild, every full month's figure for
+  every KPI is compared with its last copy; a new dated row is added only when the value, numerator or
+  denominator changed. The rows say which churn rules made them (`current` or `new`). Derived from the
+  read-only sources; nothing is written back.
+- **How it moved**: in Month view, a tile's "How it moved" lists that month's dated copies, newest first,
+  with the change between them, and for churn and reactivations "Provisional until <month end + 90 days>"
+  or "Final since". (`GET /api/kpi/drill?kpi=history:<kpi>&month=YYYY-MM`.)
+- **Trends**: 12 months, or "Since Jan 2024" (every month from the first, `trend=all`).
+
+## Churn rules (Phase 7, Dec 2026)
+
+The churn tiles use the new definitions (`docs/churn-v2.md`) everywhere; the tile "i" text describes
+them. Targets re-baseline by themselves: Total and Service are the last 12 months to Nov 2026 under the
+new rules, less 1 pp; Prepaid 4.5% and Pay-as-you-go 10% are fixed. What changed and why the history
+moved: `docs/churn-release-notes.md`. Rollback: `KPI_CHURN_MODEL=current`.
+
+## Cancellation reasons (Phase 6, Dec 2026)
+
+Reasons picked from the required list (portal Cancel, Needs a reason) are applied to the bookings at each
+rebuild, and the cache is rebuilt when a pick is saved. Details: `docs/cancellation-reasons.md`.
+
 ## Periods
 
 - **Month**: any month from January 2024, including the month in progress (shown "to date").
