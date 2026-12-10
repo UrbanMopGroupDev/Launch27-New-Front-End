@@ -39,8 +39,11 @@ describe('churn reason codes', () => {
     assert.equal(reasonCategory('Transferred to LC.').key, 'luxo_transfer');
     assert.equal(reasonCategory('Client is moving'), null);
   });
-  test('zero completed visits is never served, excluded, even when the reason says price', () => {
-    assert.deepEqual(classifyChurn({ reason: 'Price increase', completedBefore: 0 }), { churn_class: 'excluded', churn_reason_code: 'never_served', matched_rule: 'never_served' });
+  test('zero completed visits is never served, excluded, even when the reason says price; what they said is kept', () => {
+    assert.deepEqual(classifyChurn({ reason: 'Price increase', completedBefore: 0 }), { churn_class: 'excluded', churn_reason_code: 'never_served', matched_rule: 'never_served', stated_reason_code: 'price' });
+  });
+  test('scheduling words count as availability (finding g)', () => {
+    for (const r of ['Not available at 1 pm anymore', 'The time doesn\'t work for her', 'Schedule change at work', 'Works shift work now']) assert.equal(code(r), 'availability_capacity', r);
   });
   test('service reasons stay in Service churn', () => {
     assert.equal(code('Not satisfied with our service. He decided to hire another cleaning company, declined reduced offer.'), 'quality');

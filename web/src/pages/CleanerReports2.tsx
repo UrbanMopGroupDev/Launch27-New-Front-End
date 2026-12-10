@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { reportsApi, money, pct, type AdjustmentsInfo, type CleanerReport2, type CleanerRow2, type RecleanEvent, type ChurnClient, type Factor, type Grade, type Period, type RaiseReview, type Verdict } from '../reports/api';
 import { Kpi, NotBuilt, PeriodPicker, ReportStatusLine, Spark, monthYear, weekLabel } from '../reports/ui';
+import { daysText, noticeText } from '../lib/timeOff';
 
 // Cleaner reports 2.0: Leslie's Cleaner reports plus engagement, churn, margin, re-cleans and
 // reliability. Leslie's page (/reports/cleaners) is unchanged.
@@ -458,6 +459,7 @@ function RaisePanel({ r, name }: { r: RaiseReview; name: string }) {
 
 function ReliabilityCard({ r }: { r: CleanerReport }) {
   const rel = r.reliability;
+  const off = rel.time_off;
   const [all, setAll] = useState(false);
   const shown = rel.incidents.filter((i) => all || i.kind !== 'late');
   const n = (x: number | null) => (x == null ? '—' : String(x));
@@ -471,7 +473,17 @@ function ReliabilityCard({ r }: { r: CleanerReport }) {
         <div><span className="muted small">Missing check-in/out</span><b>{rel.missing_checks}</b></div>
         <div><span className="muted small">Late arrivals</span><b>{rel.late}</b></div>
         <div><span className="muted small">Sick days</span><b>{n(rel.sick_days)}</b></div>
+        <div title="Working days off in this period. A day cut to under half the usual hours counts as half a day."><span className="muted small">Time off</span><b>{off?.known && off.days != null ? daysText(off.days) : '—'}</b></div>
       </div>
+      {off?.known && off.days ? (
+        <p className="small rep-timeoff">
+          <b>Time off: {daysText(off.days)}</b>
+          {off.partial && off.covers_from ? <span className="muted"> since {shortDate(off.covers_from)}</span> : null}
+          <span className="muted"> · {off.dates.slice(0, 14).map((d) => `${shortDate(d.date)}${d.part < 1 ? ' (½ day)' : ''}`).join(', ')}{off.dates.length > 14 ? `, and ${off.dates.length - 14} more` : ''}</span>
+        </p>
+      ) : null}
+      {off && !off.known && <p className="small muted">Time off isn't known yet: the planner has no hours for this cleaner.</p>}
+      {off?.known && off.partial && !off.days && off.covers_from ? <p className="small muted">Time off is counted from {shortDate(off.covers_from)}; days off before that aren't kept.</p> : null}
       {rel.pattern && <p className="rep-raise-note rep-bad">Pattern: {rel.pattern}. Penalised even with notice.</p>}
       {rel.uncoded ? <p className="small warn">{rel.uncoded} time{rel.uncoded === 1 ? '' : 's'} taken off a visit without a reason yet. Pick one on the Changes card in Scheduling; until then it doesn't count either way.</p> : null}
       <div className="rep-strip" role="img" aria-label="Drops per week">
@@ -487,7 +499,7 @@ function ReliabilityCard({ r }: { r: CleanerReport }) {
             <tr key={k} className={i.counted ? '' : 'muted'}>
               <td>{shortDate(i.date)}</td>
               <td>{i.customer || '—'}</td>
-              <td>{i.label}{i.lead_hours != null && ['last_minute', 'short_notice', 'notice', 'uncoded', 'not_cleaner'].includes(i.kind) ? <span className="muted small"> · {i.lead_hours} h notice</span> : null}</td>
+              <td>{i.label}{i.lead_hours != null && ['last_minute', 'short_notice', 'notice', 'uncoded', 'not_cleaner'].includes(i.kind) ? <span className="muted small"> · {noticeText(i.lead_hours)}</span> : null}</td>
               <td>{i.reason || '—'}{i.note ? <span className="muted small"> · {i.note}</span> : null}</td>
             </tr>
           ))}
