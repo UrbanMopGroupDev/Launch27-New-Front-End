@@ -2,6 +2,7 @@
 // as the rest of the app); the agent's Launch27 token is used for lookups so Launch27
 // keeps enforcing their permissions.
 import { canSeeUtilization } from '../config.js';
+import { registerBookingChangeRoutes } from './booking-changes.js';
 import { canSeeKpi } from '../kpi/service.js';
 import { registerComplaintRoutes } from '../complaints/api.js';
 import { registerKustomerRoutes } from '../kustomer-migration/api.js';
@@ -1607,6 +1608,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       res.status(202).json({ running: true });
     }));
   }
+  // Booking page › Changes: the platform's own record of one booking (everyone signed in; docs/booking-changes.md).
+  registerBookingChangeRoutes(r, { db, wrap, schedule });
 
   if (complaints) registerComplaintRoutes(r, { complaints, needRole, wrap });
   if (kustomerMigration) registerKustomerRoutes(r, { migration: kustomerMigration, needRole, wrap });
