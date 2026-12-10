@@ -9,6 +9,7 @@ import { registerKustomerRoutes } from '../kustomer-migration/api.js';
 import { registerTrackerRoutes } from '../tracker/api.js';
 import express from 'express';
 import { json as toJson } from '../db/index.js';
+import { registerLateAlertRoutes } from '../alerts/late.js';
 import { lintRules, route } from './routing.js';
 import { DISPOSITIONS, OUR_IDENTITIES, UM } from './seed.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
@@ -32,7 +33,7 @@ export function diffRules(before, after) {
 }
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
-export function createInboxRouter({ db, sessions, cookieName, config, l27, connectors = {}, log = (lvl, msg, f) => console.error(msg, f), qa = {}, segments = null, schedule = null, reports = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null }) {
+export function createInboxRouter({ db, sessions, cookieName, config, l27, connectors = {}, log = (lvl, msg, f) => console.error(msg, f), qa = {}, segments = null, schedule = null, reports = null, lateAlerts = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null }) {
   const r = express.Router();
   // A reply can carry email files (about 18 MB, a third more as base64); everything else is small.
   r.post('/conversations/:id/messages', express.json({ limit: '26mb' }));
@@ -1755,6 +1756,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     r.put('/kpi/reviews/:month', k((req) => kpi.saveManualReviews({ brand: req.body?.brand, month: req.params.month, entry: req.body, email: req.user.email })));
     r.delete('/kpi/reviews/:month', k((req) => kpi.clearManualReviews({ brand: req.query.brand ? String(req.query.brand) : null, month: req.params.month })));
   }
+
+  // Late / not checked in panel (everyone signed in; docs/late-alerts.md).
+  if (lateAlerts) registerLateAlertRoutes(r, { late: lateAlerts, wrap });
 
   return r;
 }

@@ -32,6 +32,7 @@ real messages; only production touches the real Launch27.
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | What runs where, and which services we chose not to add |
 | [docs/environments.md](docs/environments.md) | Dev / QA / production differences, variables, data rules |
+| [docs/late-alerts.md](docs/late-alerts.md) | Late / not checked in: what is flagged on Dispatch and Time tracking, how often it is read, the optional Slack post |
 | [docs/deployment.md](docs/deployment.md) | Branch flow, CI/CD, QA approval, GitHub + Railway settings, rollback, domains |
 | [docs/database.md](docs/database.md) | Migrations, failed-migration plan, indexing, backups, restore |
 | [docs/booking-changes.md](docs/booking-changes.md) | Booking page › Changes: who did what to a booking, what is listed, and what Launch27's own Changes list still needs |

@@ -14,6 +14,7 @@ import { tick } from './inbox/service.js';
 import { createSegments } from './segments/service.js';
 import { createSchedule } from './schedule/service.js';
 import { createReports } from './reports/service.js';
+import { createLateAlerts } from './alerts/late.js';
 import { createKpi } from './kpi/service.js';
 import { localDate } from './schedule/rules.js';
 import { createWriteLog } from './writes.js';
@@ -60,6 +61,8 @@ const writes = createWriteLog({ db, log });
 const segments = createSegments({ db, config, fetchImpl, log });
 const schedule = createSchedule({ db, config, fetchImpl, log, writes, dataTag: () => (qaStore?.summary()?.created_at ? `qa:${qaStore.summary().created_at}:v8` : SAMPLE_VERSION) });
 const reports = createReports({ db, config, fetchImpl, schedule, log });
+// Check-in and late-arrival alerts: reads today's check-ins every few minutes (read-only).
+const lateAlerts = createLateAlerts({ db, config, fetchImpl, syncBearer: createSyncBearer({ config, fetchImpl }), schedule, log });
 const commercial = createCommercial({ reports, schedule });
 const commercialPlan = createWorkforce({ db, schedule });
 const placement = createPlacement({ db, config, fetchImpl, schedule, writes, log });
@@ -170,7 +173,7 @@ const trackerTeams = async () => {
   return bearer ? migrationL27.teams(bearer) : null;
 };
 const adjustments = createAdjustments({ db, config, fetchImpl, log });
-const app = createApp(config, { db, sessions, fetchImpl, log, jobs, connectors, qa: { store: qaStore, sender: qaSender }, segments, schedule, reports, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker, adjustments });
+const app = createApp(config, { db, sessions, fetchImpl, log, jobs, connectors, qa: { store: qaStore, sender: qaSender }, segments, schedule, reports, lateAlerts, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker, adjustments });
 if (config.sampleData && config.l27Mode === 'mock') {
   await loadSampleInbox(db, { fetchImpl, baseUrl: config.l27BaseUrl, log: (level, msg, fields) => log[level](msg, fields) }).catch((err) => log.error('sample inbox failed', { error: err.message }));
 }
@@ -199,6 +202,7 @@ const worker = setInterval(async () => {
     await kpi.cancellations.pauseTick(localDate(Date.now())).catch((err) => log.error('pause reminders failed', { error: err.message }));
     complaints.maybeRun().catch((err) => log.error('complaints automatic update failed', { error: err.message }));
     tracker.maybeSync({ teams: trackerTeams });
+    lateAlerts.maybeRun().catch((err) => log.error('late alerts failed', { error: err.message }));
     await reports.raiseDigest().catch((err) => log.error('monthly raise check failed', { error: err.message }));
     await placement.purge();
     if (jobs.consecutiveFailures) log.info('worker recovered', { after: jobs.consecutiveFailures });

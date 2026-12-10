@@ -761,6 +761,16 @@ button .icon { margin-right: 2px; }
 .chip.warn { background: var(--warn-soft); color: var(--warn-ink); }
 .chip.neg { background: var(--danger-soft); color: var(--danger-ink); }
 .chip.accent { background: var(--accent-soft); color: var(--accent-ink); }
+/* Late / not checked in panel (Dispatch, Time tracking) */
+.late-panel { padding: 8px 12px; margin-bottom: 12px; }
+.late-panel.has-open { border-color: var(--danger-ink); }
+.late-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.late-more { margin-left: auto; }
+.late-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.late-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.late-row.handled { opacity: .65; }
+.late-win { min-width: 132px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.late-act { margin-left: auto; }
 .chip + .chip, strong + .chip { margin-left: 6px; }
 button, .button { border-radius: 8px; font-weight: 500; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 button.secondary, .secondary-link { border-color: var(--border-strong); }
