@@ -1,3 +1,4 @@
+import { PLAN_REASONS } from '../cancellations/reasons.js';
 import { seedWorkforce } from './workforce.js';
 // Starting configuration for UrbanMop: queues and routing rules as they are in Kustomer
 // (routing export of Nov 25, 2026: 14 live queues, 22 queue rules, 18 teams with routing
@@ -246,7 +247,8 @@ export const DISPOSITIONS = {
     'Awaiting customer',
     'No action needed',
   ],
-  cancellationReasons: ['Quality of service', 'Budget', 'Schedule change', 'Moving', 'Illness', 'Not disclosed', 'Other'],
+  // The plan list from cancellations/reasons.js, so a conversation and the booking use the same words.
+  cancellationReasons: PLAN_REASONS.map((r) => r.label),
 };
 
 export const CANNED = [
