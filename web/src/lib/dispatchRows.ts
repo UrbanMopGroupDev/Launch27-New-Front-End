@@ -102,3 +102,14 @@ export function splitRows<R extends RowLike>(rows: R[], showOff: boolean): { sho
   }
   return { shown, hidden };
 }
+
+/**
+ * The words across a row's timeline when the whole day is blocked out: a day off, no hours set for
+ * that weekday, or a cleaner who is not active. Null when they work that day, and when their hours
+ * couldn't be read (unknown is never shown as off).
+ */
+export function trackNote(win: WorkingWindow | 'off' | null, why: RowWhy | null, hoursUnknown?: boolean): string | null {
+  if (win === 'off') return 'Day off';
+  if (win || hoursUnknown) return null;
+  return why === 'inactive' ? 'Not active' : 'No hours set';
+}
