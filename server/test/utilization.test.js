@@ -15,9 +15,9 @@ const visit = (key, date, start, end, team, over = {}) => ({ key, date, start, e
 
 // Monday Nov 9 to Sunday Nov 15, 2026; cleaners work 9 to 5 every day, Sunday included.
 const TODAY = '2026-11-09';
-const A = { id: 1, name: 'A', area: 'Central', assignable: true, location_ids: [1], ...HOME, rules: {}, availability: [...week(), { id: 99, date: '2026-11-12', weekday: null, dayoff: false, start_time: '09:00', end_time: '13:00' }] };
-const B = { id: 2, name: 'B', area: 'Central', assignable: true, location_ids: [1, 2], ...HOME, rules: {}, availability: week() };
-const OFF = { id: 3, name: 'On hold', area: 'Central', assignable: false, location_ids: [1], ...HOME, rules: {}, availability: week() };
+const A = { id: 1, name: 'A', area: 'Central', assignable: true, gender: 'F', location_ids: [1], ...HOME, rules: {}, availability: [...week(), { id: 99, date: '2026-11-12', weekday: null, dayoff: false, start_time: '09:00', end_time: '13:00' }] };
+const B = { id: 2, name: 'B', area: 'Central', assignable: true, gender: 'F', location_ids: [1, 2], ...HOME, rules: {}, availability: week() };
+const OFF = { id: 3, name: 'On hold', area: 'Central', assignable: false, gender: 'F', location_ids: [1], ...HOME, rules: {}, availability: week() };
 const VISITS = [
   visit('v1', '2026-11-09', 540, 720, [1, 2], { team_hours: { 1: 3, 2: 3 } }), // two cleaners, Monday 9–12
   visit('v2', '2026-11-15', 600, 720, [1]), // Sunday: left out
@@ -161,7 +161,7 @@ describe('utilization: on the sample Launch27', () => {
 
 describe('utilization: data check', () => {
   test('flags refused hours, booked with no hours, booked while not taking, no hours set, no home location', () => {
-    const NOHOURS = { id: 4, name: 'No hours', area: 'Unknown', assignable: true, location_ids: [1], lat: null, lng: null, rules: {}, availability: [] };
+    const NOHOURS = { id: 4, name: 'No hours', area: 'Unknown', assignable: true, gender: 'F', location_ids: [1], lat: null, lng: null, rules: {}, availability: [] };
     const REFUSED = { ...NOHOURS, id: 5, name: 'Refused', ...HOME, area: 'Central', availability_error: 'Launch27 refused: not allowed for this login (403)' };
     const visits = [...VISITS, visit('v8', '2026-11-10', 600, 720, [4]), visit('v9', '2026-11-11', 600, 720, [5])];
     const all = [A, B, OFF, NOHOURS, REFUSED].map((c) => ({ ...c, weekly_hours: c.availability.length ? 8 * 7 : 0, status_label: c.assignable ? 'Active' : 'On hold' }));
@@ -190,6 +190,20 @@ describe('utilization: data check', () => {
     assert.ok(!kinds(7).includes('no_location'), 'not taking bookings: nothing to place');
     assert.equal(dc.counts.no_location, 1);
     assert.equal(dc.labels.no_location, 'No service area set in Launch27');
+  });
+
+  test('flags a cleaner taking bookings whose gender is not set in Launch27 (no (F)/(M) code, no tag)', () => {
+    const NOGENDER = { ...A, id: 8, name: 'No code', gender: null };
+    const HELD = { ...OFF, id: 9, name: 'Held, no code', gender: null };
+    const all = [A, NOGENDER, HELD].map((c) => ({ ...c, weekly_hours: 8 * 7, status_label: c.assignable ? 'Active' : 'On hold' }));
+    const f = utilizationFacts({ today: TODAY, cleaners: all, visits: VISITS, holidays: HOLIDAYS, until: '2026-11-15' });
+    const dc = dataCheck({ facts: f, inWin: (d) => d >= TODAY && d <= '2026-11-15', cleaners: all });
+    const kinds = (id) => (dc.cleaners.find((c) => c.cleaner_id === id)?.flags || []).map((x) => x.kind);
+    assert.ok(kinds(8).includes('no_gender'));
+    assert.ok(!kinds(1).includes('no_gender'));
+    assert.ok(!kinds(9).includes('no_gender'), 'not taking bookings: not on the board');
+    assert.equal(dc.counts.no_gender, 1);
+    assert.equal(dc.labels.no_gender, 'Gender not set in Launch27');
   });
 
   test('the planner records a refusal instead of hiding it, and retries a temporary one', async () => {

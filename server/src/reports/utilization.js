@@ -379,6 +379,7 @@ const FLAG = {
   no_hours: 'No hours set in Launch27',
   no_home: 'No home location (area Unknown)',
   no_location: 'No service area set in Launch27',
+  no_gender: 'Gender not set in Launch27',
 };
 const FLAG_ORDER = Object.keys(FLAG);
 export const LOW_HOURS_SHARE = 0.6;
@@ -434,6 +435,9 @@ export function dataCheck({ facts, inWin, cleaners = [], source = {}, from = nul
     if (c.lat == null || c.lng == null) flags.push('no_home');
     // Taking bookings, but Launch27 has no location for them: no search can place them anywhere.
     if (taking && !(c.location_ids || []).length) flags.push('no_location');
+    // Taking bookings, but neither (F) / (M) in the title nor a Female / Male tag: the Dispatch board
+    // lists them last, and "female cleaner" requests can't count them.
+    if (taking && !c.gender) flags.push('no_gender');
     rows.push({
       cleaner_id: c.id, name: c.name, status_label: c.status_label || null, taking, area: c.area || 'Unknown',
       home_location: c.lat != null && c.lng != null, weekly_hours: weeklyH, weekly_rows: weekly.length, dated_rows: (c.availability || []).length - weekly.length,
