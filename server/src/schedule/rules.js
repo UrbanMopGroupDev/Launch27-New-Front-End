@@ -90,6 +90,8 @@ export function parseCleaner(t) {
     gender: codes.includes('F') || has(/^female$/) ? 'F' : codes.includes('M') || has(/^male$/) ? 'M' : null,
     hoursType: codes.includes('FT') ? 'FT' : codes.includes('PT') ? 'PT' : null,
     color: t.bg_color || '#94A3B8',
+    // Launch27's "Exclude from Schedule": not offered in booking spots.
+    excluded: !!t.options?.excluded_from_spots,
     phone: t.phone || null,
     lat: Number.isFinite(Number(t.latitude)) && t.latitude !== null ? Number(t.latitude) : null,
     lng: Number.isFinite(Number(t.longitude)) && t.longitude !== null ? Number(t.longitude) : null,
@@ -336,6 +338,8 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
   const out = [];
   for (const c of cleaners) {
     if (!c.assignable) continue;
+    // Excluded from schedule in Launch27: not suggested for anything until put back.
+    if (c.excluded) continue;
     if (rulesOut(job.prefs, c)) continue;
     // Joining cleaners already on the visit (job.withIds): never one tagged "do not pair with" any of them.
     if (job.withIds?.some((id) => id !== c.id && ctx.pairs?.with?.get(c.id)?.has(id))) continue;

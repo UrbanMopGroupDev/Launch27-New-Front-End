@@ -114,7 +114,9 @@ export function utilizationFacts({ today, start = today, cleaners, visits, holid
       const un = unavailable.get(c.id);
       const w = workingWindow(c.availability, d, un);
       const allBlocks = workingBlocks(c.availability, d, un);
-      const out = !!excluded.get(c.id)?.has(d); // excluded from booking that day in Launch27
+      // Excluded from booking in Launch27: that day (Daily spots), or the cleaner altogether
+      // (Exclude from schedule). Their hours are not capacity.
+      const out = !!c.excluded || !!excluded.get(c.id)?.has(d);
       const blocks = out ? [] : allBlocks;
       const blocksMin = total(allBlocks);
       const excludedMin = out ? blocksMin : 0;

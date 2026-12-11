@@ -742,6 +742,11 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
           {slots.data.cleaner === 'same' && !slots.data.slots.length && !!slots.data.any_count && (
             <button className="secondary sch-any-instead" onClick={anyInstead}>Show slots with any cleaner</button>
           )}
+          {((slots.data as { excluded_out?: { id: number; name: string }[] }).excluded_out || []).length > 0 && (
+            <p className="muted small">
+              Not offered: {((slots.data as { excluded_out?: { id: number; name: string }[] }).excluded_out || []).map((x) => x.name).join(', ')} (excluded from schedule in Launch27).
+            </p>
+          )}
           {slots.data.slots.map((s) => (
             <article key={`${s.cleaner.id}-${s.date}`} className="card sch-slot">
               <div className="sch-slot-when">
