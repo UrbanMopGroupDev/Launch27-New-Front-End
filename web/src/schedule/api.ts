@@ -1,5 +1,6 @@
 // Client for the scheduling planner (/api/schedule on our own server).
 import { ApiError, describeErrors } from '../api';
+import type { PairsReport } from '../lib/pairs';
 
 export type Tone = 'good' | 'neutral' | 'warn';
 export interface Reason { text: string; tone: Tone }
@@ -191,6 +192,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const scheduleApi = {
   status: () => call<Status>('GET', '/status'),
+  pairs: () => call<PairsReport>('GET', '/pairs'),
   overview: (locations?: number[] | null) => call<Overview>('GET', `/overview${locations ? `?locations=${locations.join(',')}` : ''}`),
   plan: (id: number) => call<Plan>('GET', `/plan/${id}`),
   cleanerProfile: (id: number) => call<CleanerProfileData>('GET', `/cleaner/${id}/profile`),

@@ -473,6 +473,12 @@ input.qty { width: 64px; padding: 3px 6px; }
 .legend-chip.conflict, .chip.conflict { background: #fff; color: var(--danger); border-color: var(--danger); box-shadow: none; }
 .outside { background-image: repeating-linear-gradient(45deg, transparent, transparent 5px, rgba(198,40,40,.12) 5px, rgba(198,40,40,.12) 10px); }
 .legend-chip.outside, .chip.outside { border-color: #f19a90; color: var(--danger); }
+/* Two cleaners tagged "do not pair" in Launch27 */
+.chip.pair { background: var(--danger-soft); color: var(--danger-ink); font-weight: 600; }
+.cand-pair { margin-top: 4px; }
+.pair-warn { color: var(--danger-ink); }
+.pair-list { padding: 10px 16px 14px; margin: 0; }
+.tl-pair { position: absolute; top: 2px; right: 2px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 600; line-height: 14px; border-radius: 999px; padding: 0 5px; }
 .legend-chip.off-hours { background: repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 4px, #e9ebee 4px, #e9ebee 8px); border-color: #d4d8de; }
 .dispatch-drawer { width: min(460px, 100vw); z-index: 25; }
 .drawer-links { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; }
