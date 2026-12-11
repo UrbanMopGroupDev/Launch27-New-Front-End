@@ -50,6 +50,7 @@ real messages; only production touches the real Launch27.
 | [docs/do-not-pair.md](docs/do-not-pair.md) | Cleaners tagged "Do not pair with …": how the tag is matched, the Dispatch warning, the Data check |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
 | [docs/dispatch-order.md](docs/dispatch-order.md) | Dispatch board: the order of the cleaner rows (female first A–Z by default), where gender comes from |
+| [docs/dispatch-rows.md](docs/dispatch-rows.md) | Dispatch board: who gets a row (anyone on a booking that day, with a chip when they are inactive or from another location) and how cleaners left off are named |
 | [docs/move-a-visit.md](docs/move-a-visit.md) | Reschedule a visit: the call questions, this visit or all future ones, Ottawa stat holidays |
 
 ## Setup
