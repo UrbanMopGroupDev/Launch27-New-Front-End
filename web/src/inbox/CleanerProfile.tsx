@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27 } from '../api';
 import { CallButton } from '../components/CallButton';
+import { PinnedNotes } from '../components/PinnedNotes';
 import { scheduleApi, type CleanerProfileData } from '../schedule/api';
 import { reportsApi } from '../reports/api';
 import { FreqPill } from '../schedule/ui';
@@ -107,6 +108,9 @@ function InactiveProfile({ tid, contact, onText, onEmail, editContact, report }:
           </div>
         )}
       </section>
+      <section className="card pn-card">
+        <PinnedNotes teamId={tid} who={name.split(' ')[0]} />
+      </section>
       {contact && (
         <section className="card cp-card">
           <div className="cp-card-head"><h2>Messages with {name.split(' ')[0]}</h2></div>
@@ -168,6 +172,10 @@ export function CleanerProfile({ tid, contact, onText, onEmail, editContact }: {
           <div><span className="eyebrow">Regular clients</span><b>{r ? r.clients.length : '—'}</b><span className="small">{r?.stats.clients_started ? `kept ${pct(r.stats.keeps)} this quarter` : ''}</span></div>
           <div><span className="eyebrow">Next 14 days</span><b>{p.next14.cleans} cleans</b><span className="small">{p.next14.hours}h booked</span></div>
         </div>
+      </section>
+
+      <section className="card pn-card">
+        <PinnedNotes teamId={c.id} who={c.name.split(' ')[0]} />
       </section>
 
       <div className="cp-cols">
@@ -305,7 +313,7 @@ export function CleanerPanel({ tid, contact, onInsert }: { tid: number; contact:
   const { profile, report, trackingFor } = useCleanerData(tid);
   const p = profile.data;
   const r = report.data;
-  if (profile.isError) return <div className="p360"><section className="p360-block"><h3>{contact.name}</h3><p className="small muted">Not in the planner's active list (on hold, off schedule or not ready).</p></section></div>;
+  if (profile.isError) return <div className="p360"><section className="p360-block"><h3>{contact.name}</h3><p className="small muted">Not in the planner's active list (on hold, off schedule or not ready).</p></section><section className="p360-block"><PinnedNotes teamId={tid} compact /></section></div>;
   if (!p) return <div className="p360"><p className="muted small">Loading…</p></div>;
   const c = p.cleaner;
   const withStatus = p.today.map((v) => ({ v, st: statusOf(trackingFor(v.id)) }));
@@ -324,6 +332,9 @@ export function CleanerPanel({ tid, contact, onInsert }: { tid: number; contact:
           {now ? <span><b>{now.st.tone === 'live' ? `On site at ${now.v.customer}` : `On the way to ${now.v.customer}`}</b> · {now.st.label.replace(/^On site |^On the way /, '')}</span> : <span><b>{p.today.length ? 'Between cleans' : 'No cleans today'}</b></span>}
           {next && <span className="muted small">Next: {next.v.time} {next.v.customer}{next.v.area ? `, ${next.v.area}` : ''}{next.v.drive_before ? ` (${next.v.drive_before} min drive)` : ''}</span>}
         </div>
+      </section>
+      <section className="card cpp-card">
+        <PinnedNotes teamId={c.id} compact who={c.name.split(' ')[0]} />
       </section>
       {onInsert && (
         <section className="card cpp-card">
