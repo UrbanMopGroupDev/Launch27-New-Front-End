@@ -63,30 +63,37 @@ describe('short a cleaner', () => {
   const name = (t = '') => t.replace(/^\(\w\)\s*/, '');
   const before = Date.parse('2026-12-12T12:00:00Z'); // two hours before the booking starts
   const after = Date.parse('2026-12-13T12:00:00Z'); // the day after
+  const rule = { two: 5, three: 9 };
   const forTwo = { services: [{ id: 1, name: 'Hourly Cleaning', hourly: { quantity: 2, minutes: 120 } }] };
 
   test('booked for two with one on it: the marker says "needs 2"', () => {
-    expect(teamLabel(booking({ ...forTwo, teams: [ada] }), 5, before)).toBe('Solo · needs 2');
-    expect(teamLabel(booking({ ...forTwo, teams: [ada, ben] }), 5, before)).toBe('Team of 2');
-    expect(teamLabel(booking({ ...forTwo }), 5, before)).toBeNull();
-    expect(teamNote(booking({ ...forTwo, teams: [ada] }), 1, name, 5, before)).toBe('Solo. Short a cleaner: 1 of 2 (booked for 2 cleaners)');
+    expect(teamLabel(booking({ ...forTwo, teams: [ada] }), rule, before)).toBe('Solo · needs 2');
+    expect(teamLabel(booking({ ...forTwo, teams: [ada, ben] }), rule, before)).toBe('Team of 2');
+    expect(teamLabel(booking({ ...forTwo }), rule, before)).toBeNull();
+    expect(teamNote(booking({ ...forTwo, teams: [ada] }), 1, name, rule, before)).toBe('Solo. Short a cleaner: 1 of 2 (booked for 2 cleaners)');
   });
 
   test('a long booking with one cleaner, from the length set on the server', () => {
-    expect(teamLabel(booking({ duration: 360, teams: [ada] }), 5, before)).toBe('Solo · needs 2');
-    expect(teamNote(booking({ duration: 360, teams: [ada] }), 1, name, 5, before)).toBe('Solo. Short a cleaner: 1 of 2 (5 hours or longer)');
-    expect(teamLabel(booking({ duration: 240, teams: [ada] }), 5, before)).toBe('Solo');
-    expect(teamLabel(booking({ duration: 360, teams: [ada] }), 0, before)).toBe('Solo');
+    expect(teamLabel(booking({ duration: 360, teams: [ada] }), rule, before)).toBe('Solo · needs 2');
+    expect(teamNote(booking({ duration: 360, teams: [ada] }), 1, name, rule, before)).toBe('Solo. Short a cleaner: 1 of 2 (5 hours or longer)');
+    expect(teamLabel(booking({ duration: 240, teams: [ada] }), rule, before)).toBe('Solo');
+    expect(teamLabel(booking({ duration: 360, teams: [ada] }), { two: 0, three: 0 }, before)).toBe('Solo');
+  });
+
+  test('over nine hours calls for three: a team of two is short one', () => {
+    expect(teamLabel(booking({ duration: 600, teams: [ada, ben] }), rule, before)).toBe('Team of 2 · needs 3');
+    expect(teamNote(booking({ duration: 600, teams: [ada, ben] }), 1, name, rule, before)).toBe('Team of 2: with Ben Test. Short a cleaner: 2 of 3 (over 9 hours)');
+    expect(teamLabel(booking({ duration: 540, teams: [ada, ben] }), rule, before)).toBe('Team of 2');
   });
 
   test('a visit that is over is left alone', () => {
-    expect(shortOn(booking({ ...forTwo, teams: [ada] }), 5, after)).toBeNull();
-    expect(teamLabel(booking({ ...forTwo, teams: [ada] }), 5, after)).toBe('Solo');
+    expect(shortOn(booking({ ...forTwo, teams: [ada] }), rule, after)).toBeNull();
+    expect(teamLabel(booking({ ...forTwo, teams: [ada] }), rule, after)).toBe('Solo');
   });
 
   test('the Short a cleaner filter picks them out', () => {
-    expect(showsBooking(booking({ ...forTwo, teams: [ada] }), 'short', 5, before)).toBe(true);
-    expect(showsBooking(booking({ teams: [ada] }), 'short', 5, before)).toBe(false);
-    expect(showsBooking(booking(), 'short', 5, before)).toBe(false);
+    expect(showsBooking(booking({ ...forTwo, teams: [ada] }), 'short', rule, before)).toBe(true);
+    expect(showsBooking(booking({ teams: [ada] }), 'short', rule, before)).toBe(false);
+    expect(showsBooking(booking(), 'short', rule, before)).toBe(false);
   });
 });

@@ -48,6 +48,11 @@ describe('Changes to handle: short a cleaner', () => {
     const e = explain(base('short_team', { detail: { needed: 2, have: 1, why: 'long', visit_hours: 6, long_hours: 5 } }));
     expect(e.why).toBe("It is 6 hours long, and a booking of 5 hours or more calls for two cleaners. If one cleaner is right for this visit, click Dismiss and it won't be flagged again.");
   });
+  it('over nine hours with two cleaners: short one of three', () => {
+    const e = explain(base('short_team', { detail: { needed: 3, have: 2, why: 'long', visit_hours: 10, long_hours: 9 } }));
+    expect(e.headline).toBe("Skyler Smith's clean has 2 of 3 cleaners");
+    expect(e.why).toBe("It is 10 hours long, and a booking over 9 hours calls for three cleaners. If 2 cleaners are right for this visit, click Dismiss and it won't be flagged again.");
+  });
   it('a repeating client: Dismiss covers their repeat visits', () => {
     const e = explain(base('short_team', { detail: { needed: 2, have: 1, why: 'hourly', repeats: '5|bi|2|780' } }));
     expect(e.why).toBe("It is booked for 2 cleaners in Launch27. If one cleaner is right for this client, click Dismiss and their repeat visits won't be flagged again.");

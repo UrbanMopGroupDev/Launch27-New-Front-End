@@ -1,6 +1,6 @@
 // How many cleaners a booking calls for (docs/short-a-cleaner.md). Launch27 has no field for it, so:
 //   1. an hourly service says it ("2 Cleaners x 3.00 Hours": hourly.quantity), and that is final;
-//   2. otherwise a long booking (longHours or more) calls for two.
+//   2. otherwise its length decides: over rule.three hours calls for three, rule.two hours or longer for two.
 // The server's copy of this rule is server/src/schedule/crew.js; keep the two the same.
 
 export interface CrewBooking {
@@ -8,7 +8,11 @@ export interface CrewBooking {
   services?: { hourly?: { quantity?: number | null } | null }[] | null;
   teams?: unknown[] | null;
 }
-export interface Short { needed: number; have: number; why: 'hourly' | 'long' }
+/** The lengths (hours) the server sets: two cleaners from `two` hours, three over `three`. 0 turns a step off. */
+export interface CrewRule { two: number; three: number }
+export const NO_CREW_RULE: CrewRule = { two: 0, three: 0 };
+/** hours: the length that decided it (long only). */
+export interface Short { needed: number; have: number; why: 'hourly' | 'long'; hours: number | null }
 
 /** The cleaners an hourly service line asks for, or null when the booking has no hourly service. */
 export function hourlyCleaners(services: CrewBooking['services'] = []): number | null {
@@ -16,22 +20,25 @@ export function hourlyCleaners(services: CrewBooking['services'] = []): number |
   return n.length ? Math.max(...n) : null;
 }
 
-/** The cleaners the booking calls for when that is more than one, else null. longHours 0 turns the length rule off. */
-export function cleanersNeeded(b: CrewBooking, longHours = 0): { needed: number; why: Short['why'] } | null {
+/** The cleaners the booking calls for when that is more than one, else null. */
+export function cleanersNeeded(b: CrewBooking, rule: CrewRule = NO_CREW_RULE): Omit<Short, 'have'> | null {
   const hourly = hourlyCleaners(b.services);
-  if (hourly != null) return hourly > 1 ? { needed: hourly, why: 'hourly' } : null;
-  if (longHours > 0 && Number(b.duration) >= longHours * 60) return { needed: 2, why: 'long' };
+  if (hourly != null) return hourly > 1 ? { needed: hourly, why: 'hourly', hours: null } : null;
+  const minutes = Number(b.duration);
+  if (rule.three > 0 && minutes > rule.three * 60) return { needed: 3, why: 'long', hours: rule.three };
+  if (rule.two > 0 && minutes >= rule.two * 60) return { needed: 2, why: 'long', hours: rule.two };
   return null;
 }
 
 /** Set when the booking has a cleaner but fewer than it calls for (none at all is "Needs a cleaner"). */
-export function shortBy(b: CrewBooking, longHours = 0): Short | null {
+export function shortBy(b: CrewBooking, rule: CrewRule = NO_CREW_RULE): Short | null {
   const have = (b.teams || []).length;
-  const crew = have ? cleanersNeeded(b, longHours) : null;
+  const crew = have ? cleanersNeeded(b, rule) : null;
   return crew && have < crew.needed ? { ...crew, have } : null;
 }
 
-/** Why, in a few words: "Booked for 2 cleaners" or "5 hours or longer". */
-export function shortWhy(s: Short, longHours = 0): string {
-  return s.why === 'hourly' ? `Booked for ${s.needed} cleaners` : `${longHours} hours or longer`;
+/** Why, in a few words: "Booked for 2 cleaners", "5 hours or longer", "Over 9 hours". */
+export function shortWhy(s: Short): string {
+  if (s.why === 'hourly') return `Booked for ${s.needed} cleaners`;
+  return s.needed >= 3 ? `Over ${s.hours} hours` : `${s.hours} hours or longer`;
 }

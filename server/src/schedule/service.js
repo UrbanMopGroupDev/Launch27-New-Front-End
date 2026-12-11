@@ -333,10 +333,10 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
           out.push({ ...base, cleaner_id: id, kind: 'double_booked', key: `double_booked:${v.key}:${id}`, title: `${c.name} is double-booked · ${when}`, detail: { with: same.map((o) => o.customer) } });
         }
       }
-      // Booked for more cleaners than are on it (an hourly service's count, or a long booking with one).
-      const short = shortBy(v, config.twoCleanerHours);
+      // Booked for more cleaners than are on it (an hourly service's count, or the booking's length).
+      const short = shortBy(v, config.crewHours);
       if (short) {
-        out.push({ ...base, cleaner_id: v.team_ids[0], kind: 'short_team', key: `short_team:${v.key}:${short.have}of${short.needed}`, title: `Short a cleaner: ${v.customer} · ${when} · ${short.have} of ${short.needed}`, detail: { needed: short.needed, have: short.have, why: short.why, visit_hours: Math.round(v.duration / 6) / 10, long_hours: short.why === 'long' ? config.twoCleanerHours : null, repeats: v.kind !== 'one' ? `${v.customer_id}|${v.kind}|${weekday(v.date)}|${v.start}` : null } });
+        out.push({ ...base, cleaner_id: v.team_ids[0], kind: 'short_team', key: `short_team:${v.key}:${short.have}of${short.needed}`, title: `Short a cleaner: ${v.customer} · ${when} · ${short.have} of ${short.needed}`, detail: { needed: short.needed, have: short.have, why: short.why, visit_hours: Math.round(v.duration / 6) / 10, long_hours: short.hours, repeats: v.kind !== 'one' ? `${v.customer_id}|${v.kind}|${weekday(v.date)}|${v.start}` : null } });
       }
       if (cust?.main && v.kind !== 'one' && !v.team_ids.includes(cust.main.id)) {
         // Only when the usual cleaner could take it back: that is the one dispatch can act on.
