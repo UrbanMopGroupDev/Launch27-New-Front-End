@@ -125,6 +125,7 @@ function CandidateRow({ c, onAssign, busy, label = 'Assign' }: { c: Candidate; o
 const KIND_LABEL: Record<ChangeKind, string> = {
   unassigned: 'Needs a cleaner',
   double_booked: 'Clash',
+  short_team: 'Short a cleaner',
   outside_hours: 'Outside hours',
   cleaner_unavailable: 'Cleaner unavailable',
   different_cleaner: 'Usual cleaner free',
@@ -133,7 +134,7 @@ const KIND_LABEL: Record<ChangeKind, string> = {
   cleaner_changed: 'Cleaner changed',
   availability: 'Hours changed',
 };
-const KIND_ORDER: ChangeKind[] = ['unassigned', 'cleaner_unavailable', 'double_booked', 'outside_hours', 'moved', 'cancelled', 'cleaner_changed', 'availability', 'different_cleaner'];
+const KIND_ORDER: ChangeKind[] = ['unassigned', 'cleaner_unavailable', 'double_booked', 'short_team', 'outside_hours', 'moved', 'cancelled', 'cleaner_changed', 'availability', 'different_cleaner'];
 const first = (name?: string | null) => String(name || '').split(' ')[0] || 'them';
 const list = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -157,6 +158,12 @@ export function explain(c: Change): { headline: string; why: string } {
       };
     case 'double_booked':
       return { headline: `${first(cl?.name)} is booked for two cleans at the same time`, why: `${client} (${when}) overlaps with ${list(d.with || []) || 'another clean'}.` };
+    case 'short_team': {
+      const needed = d.needed || 2;
+      const have = d.have || 1;
+      const reason = d.why === 'long' ? `It is ${d.visit_hours ?? ''} hours long, and a booking of ${d.long_hours ?? ''} hours or more calls for two cleaners.` : `It is booked for ${needed} cleaners in Launch27.`;
+      return { headline: `${client}'s clean has ${have} of ${needed} cleaners`, why: `${reason} If ${have === 1 ? 'one cleaner' : `${have} cleaners`} is right for ${d.repeats ? 'this client' : 'this visit'}, click Dismiss and ${d.repeats ? 'their repeat visits' : 'it'} won't be flagged again.` };
+    }
     case 'cleaner_unavailable':
       return { headline: `${first(cl?.name)} can't do ${client}'s clean`, why: `${cl?.name || 'The cleaner'} is ${d.why || 'unavailable'}, so this clean needs someone else.` };
     case 'different_cleaner':
@@ -246,6 +253,7 @@ function ChangesTab({ initialKind = null }: { initialKind?: ChangeKind | null })
 const REC_LABEL: Partial<Record<ChangeKind, string>> = {
   unassigned: 'Recommended cleaner',
   double_booked: 'Recommended: move this clean to',
+  short_team: 'Free to join this clean',
   outside_hours: 'Recommended: move this clean to',
   cleaner_unavailable: 'Recommended: move this clean to',
   different_cleaner: 'Recommended: back to their usual cleaner',
@@ -316,7 +324,29 @@ function ChangeCard({ c, onResolve, onAssign, busy }: { c: Change; onResolve: (r
       )}
       <div className="sch-change-body">
         <ClientWants client={c.client} />
-        {rec ? (
+        {c.kind === 'short_team' ? (
+          // The planner's own Assign swaps the cleaner. Adding one is done on the Dispatch board, so this card
+          // only says who is free and opens the board on the booking.
+          <div className={c.suggestions.length ? 'sch-rec' : 'sch-rec empty'}>
+            <span className="eyebrow accent">{c.suggestions.length ? REC_LABEL.short_team : 'Recommended'}</span>
+            {c.suggestions.length > 0 ? (
+              <div className="sch-cands">
+                {c.suggestions.map((o) => (
+                  <div className="sch-cand" key={o.cleaner_id}>
+                    <div className="sch-cand-head">
+                      <CleanerDot color={o.color} />
+                      <Link to={`/schedule/cleaner/${o.cleaner_id}`} className="sch-cand-name">{o.name}</Link>
+                    </div>
+                    <Reasons reasons={o.reasons} />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="small">Nobody else is free at this time.</p>
+            )}
+            {v && <Link className="button secondary-link" to={`/dispatch?date=${v.date}${v.id ? `&open=${v.id}` : ''}`}>Add a cleaner on the Dispatch board</Link>}
+          </div>
+        ) : rec ? (
           <div className="sch-rec">
             <span className="eyebrow accent">{REC_LABEL[c.kind] || 'Recommended'}</span>
             <div className="sch-who"><CleanerDot color={rec.color} /><b className="sch-rec-name">{rec.name}</b></div>

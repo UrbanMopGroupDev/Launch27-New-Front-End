@@ -51,6 +51,7 @@ real messages; only production touches the real Launch27.
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
 | [docs/dispatch-order.md](docs/dispatch-order.md) | Dispatch board: the order of the cleaner rows (female first A–Z by default), where gender comes from |
 | [docs/dispatch-rows.md](docs/dispatch-rows.md) | Dispatch board: who gets a row (anyone on a booking that day, with a chip when they are inactive or from another location), how cleaners left off are named, the Active / Inactive / All toggle, the booking filter, Solo / Team |
+| [docs/short-a-cleaner.md](docs/short-a-cleaner.md) | Short a cleaner: a booking for two cleaners with one on it, flagged on the Scheduling planner and the Dispatch board; the two rules, and how Dismiss sticks |
 | [docs/move-a-visit.md](docs/move-a-visit.md) | Reschedule a visit: the call questions, this visit or all future ones, Ottawa stat holidays |
 
 ## Setup
