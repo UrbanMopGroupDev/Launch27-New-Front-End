@@ -338,6 +338,8 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
   const out = [];
   for (const c of cleaners) {
     if (!c.assignable) continue;
+    // Excluded from schedule in Launch27: not suggested for anything until put back.
+    if (c.excluded) continue;
     if (rulesOut(job.prefs, c)) continue;
     // Joining cleaners already on the visit (job.withIds): never one tagged "do not pair with" any of them.
     if (job.withIds?.some((id) => id !== c.id && ctx.pairs?.with?.get(c.id)?.has(id))) continue;
