@@ -82,11 +82,13 @@ const TEAM_CODES = ['(1)(F)', '(1)(M)', '(1)(F)(FT)', '(1)(F)', '(2)(F)', '(1)(M
 // The booking form's "Any Pets?" answers, by client: most have none.
 const PETS = { 0: { id: 36, label: 'No Pets', name: 'no', other: '' }, 1: { id: 33, label: 'Yes - Dog', name: 'yes_dog', other: '' }, 2: { id: 32, label: 'Yes - Cat', name: 'yes_cat', other: '' }, 3: { id: 34, label: 'Yes - Cat and Dog', name: 'yes_cat_and_dog', other: '' } };
 const TEAM_TAGS = [
-  ['Own Equipment', 'Vehicle', 'Female', 'Best for homemaking/recurring clients'],
+  // "Do not pair with": Avery and Quinn (the third cleaner) must not share a visit.
+  ['Own Equipment', 'Vehicle', 'Female', 'Best for homemaking/recurring clients', 'Do not pair with Quinn'],
   ['Own Equipment', 'Vehicle', 'Male', 'Can take last minute bookings'],
   ['Own Equipment', 'Vehicle', 'Female', 'Speaks French', 'Non-smoking only'],
   ['Own Equipment', 'Public transit', 'Female'],
-  ['Own Equipment', 'Vehicle', 'Female'],
+  // A name no cleaner has: listed in the Data check as a tag to fix.
+  ['Own Equipment', 'Vehicle', 'Female', 'Do not pair with Zed'],
   ['Own Equipment', 'Vehicle', 'Male', 'Maximum of 45 mins travel time to a booking'],
   ['Own Equipment', 'Vehicle', 'Female', 'Deep cleaning cleaner', 'Move in/out cleaner'],
   ['Own Equipment', 'Vehicle', 'Male', 'No 2-HOUR Booking'],
