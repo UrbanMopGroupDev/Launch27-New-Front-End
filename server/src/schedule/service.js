@@ -1478,7 +1478,6 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       today_drive_min: today.reduce((a, v) => a + (v.drive_before || 0), 0),
       next14: { cleans: next14.length, hours: Math.round(next14.reduce((a, v) => a + v.duration, 0) / 6) / 10 },
       rules: [
-        c.rules.maxTravelMin ? `Max ${c.rules.maxTravelMin} minutes travel to a booking` : null,
         ...avoidsList(c.rules.avoids).map((x) => `${x}: not sent to a home that clashes`),
         ...c.rules.doNotPair.map((n) => `Never paired with ${n.replace(/\b\w/g, (x) => x.toUpperCase())} on a booking`),
         c.rules.noShort ? 'No short (2-hour) bookings' : null,

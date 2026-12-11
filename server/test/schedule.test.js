@@ -25,7 +25,7 @@ describe('schedule: cleaner codes and tags', () => {
   });
   test('tags become rules', () => {
     const c = parseCleaner({ id: 1, title: '(1)(M)Karlo', tags_info: ['Maximum of 45 mins travel time to a booking', 'Do not pair with Jean', 'Can take last minute bookings', 'No 2-HOUR Booking', "Do not assign new booking without cleaner's confirmation via call or text", 'Public transit', 'Move in/out cleaner'].map((name) => ({ name })) });
-    assert.equal(c.rules.maxTravelMin, 45);
+    assert.equal('maxTravelMin' in c.rules, false, 'a travel tag is not a rule: distance only ranks');
     assert.deepEqual(c.rules.doNotPair, ['jean']);
     assert.ok(c.rules.lastMinute && c.rules.noShort && c.rules.confirmFirst && c.rules.transit && c.rules.moveOut);
   });
@@ -137,6 +137,18 @@ describe('schedule: fitting and ranking', () => {
     assert.ok(ranked[0].reasons.some((r) => r.text === 'Usual cleaner'));
     const female = rankCleaners({ ...job, prefs: customerPrefs([{ name: 'female cleaner only' }]), mainCleanerId: null }, cleaners, ctx);
     assert.ok(female.every((r) => r.cleaner_id !== 1));
+  });
+  test('a "max N min travel" tag never leaves a cleaner out: distance only ranks', () => {
+    // Ada lives about 30 km from the home, an hour's drive, far over the 20 minutes on her tag; Bea lives beside it.
+    const mk = (id, title, lat, lng, tags = []) => ({ ...parseCleaner({ id, title, latitude: lat, longitude: lng, tags_info: tags.map((name) => ({ name })) }), availability: rows });
+    const far = mk(1, '(1)(F)Ada Example', 45.40, -75.32, ['Maximum of 20 mins travel time to a booking', 'max 20 min']);
+    const near = mk(2, '(1)(F)Bea Sample', 45.401, -75.701);
+    const ctx = { today: '2026-11-02', windowFor: (c, d) => workingWindow(c.availability, d), busyFor: () => [], weekLoad: () => ({ booked: 10, capacity: 40 }) };
+    const job = { dates: ['2026-11-03'], start: 600, duration: 180, place: { lat: 45.40, lng: -75.70 }, kind: 'one' };
+    const ranked = rankCleaners(job, [far, near], ctx);
+    assert.deepEqual(ranked.map((r) => r.cleaner_id), [2, 1], 'both are offered; the nearer one first');
+    assert.ok(ranked[1].travel > 20, 'the far cleaner is offered although the trip is longer than the tag says');
+    assert.deepEqual(rankCleaners(job, [far], ctx).map((r) => r.cleaner_id), [1], 'offered when they are the only one');
   });
   test('main cleaner = most of the last 6 visits', () => {
     const v = (date, id) => ({ date, team_ids: [id] });
