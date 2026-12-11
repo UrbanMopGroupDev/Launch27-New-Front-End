@@ -2,6 +2,7 @@ import { ReactNode, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { l27 } from '../api';
 import { todayISO } from '../format';
+import { useStickyPageHead } from '../lib/stickyHead';
 
 export interface Column<T> {
   header: string;
@@ -63,6 +64,7 @@ export function ResourceList<T extends { id?: number | string }>({
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [page, setPage] = useState(0);
+  const headRef = useStickyPageHead();
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search), 300);
@@ -91,7 +93,7 @@ export function ResourceList<T extends { id?: number | string }>({
 
   return (
     <>
-      <header className="page-header">
+      <header className="page-header sticky-page-head" ref={headRef}>
         <h1>
           {title}
           {total !== undefined && <span className="muted count"> ({total.toLocaleString()})</span>}
@@ -116,7 +118,7 @@ export function ResourceList<T extends { id?: number | string }>({
 
       {rows.error && <div className="error">{(rows.error as Error).message}</div>}
 
-      <div className="table-wrap cards-on-mobile">
+      <div className="table-wrap cards-on-mobile sticky-page-head">
         <table>
           <thead>
             <tr>

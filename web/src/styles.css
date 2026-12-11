@@ -139,6 +139,17 @@ tbody tr { cursor: pointer; }
 tbody tr:hover, tbody tr.selected { background: #f1f5fd; }
 .num { text-align: right; }
 
+/* Long lists (Time tracking, Bookings, the Launch27 list pages): the title and filters stay at the top of the
+   page, and the list scrolls in the room left under them, so its column headers stay in view and it keeps its
+   own sideways scroll. --page-head-h is the filters' real height (lib/stickyHead.ts); 20px is .content's bottom
+   padding, 46px more when a pager follows. Phones and very short windows are left as they were. */
+@media (min-width: 761px) and (min-height: 500px) {
+  .page-header.sticky-page-head { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 10px 0; margin: -10px 0 4px; }
+  .table-wrap.sticky-page-head { max-height: calc(100vh - var(--page-head-h, 64px) - 20px); }
+  .table-wrap.sticky-page-head:has(+ .pager) { max-height: calc(100vh - var(--page-head-h, 64px) - 66px); }
+  .table-wrap.sticky-page-head th { z-index: 1; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--border); }
+}
+
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--panel); border-left: 1px solid var(--border); box-shadow: -4px 0 16px rgba(0,0,0,.06); padding: 18px; overflow: auto; }
 .drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .drawer dl { margin: 0; }

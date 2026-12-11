@@ -7,6 +7,7 @@ import { BrandPill, brandLabel } from '../brands/ui';
 import { l27All } from '../api';
 import type { Booking } from '../types';
 import { fmtDateTime, fmtMoney, fmtTime, todayISO } from '../format';
+import { useStickyPageHead } from '../lib/stickyHead';
 
 // Filter values Launch27's own bookings page offers.
 const FILTERS = [
@@ -25,6 +26,7 @@ export function BookingsPage() {
   const [from, setFrom] = useState(todayISO());
   const [to, setTo] = useState(todayISO());
   const [search, setSearch] = useState('');
+  const headRef = useStickyPageHead();
 
   const bookings = useQuery({
     queryKey: ['bookings', from, to, filter],
@@ -48,7 +50,7 @@ export function BookingsPage() {
 
   return (
     <>
-      <header className="page-header">
+      <header className="page-header sticky-page-head" ref={headRef}>
         <h1>Bookings{brand.view !== 'both' && <span className="muted"> · {brandLabel(brand.view)}</span>}</h1>
         <div className="filters">
           <label>
@@ -82,7 +84,7 @@ export function BookingsPage() {
           <div className="muted small summary">
             {rows.length} bookings · {fmtMoney(total)} total
           </div>
-          <div className="table-wrap cards-on-mobile">
+          <div className="table-wrap cards-on-mobile sticky-page-head">
             <table>
               <thead>
                 <tr>
