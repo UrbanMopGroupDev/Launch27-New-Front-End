@@ -46,8 +46,8 @@ The toggle beside the search box picks which cleaners are listed, as Launch27's 
 
 Inactive and All list everyone, so "Show cleaners who are off" is ticked and greyed out there. An
 inactive cleaner's hours are read only when they are on a booking; otherwise the row reads "Not
-active in Launch27". The choice is kept in the address (`?cleaners=inactive` or `all`), so a link or
-the Back button returns to the same view.
+active in Launch27". The board **always opens on Active**: the choice is not kept in the address or on
+the computer, so a link, a reload or the Back button never lands on the long Inactive list.
 
 Inactive is worked out, not asked for: Launch27's full list (`GET /v1/staff/teams`, read only when
 Inactive or All is picked) minus its active list. Cleaners deleted in Launch27 are on neither.
@@ -70,6 +70,22 @@ match ("Recurring: 12 of 14 bookings") with **Show all bookings** to clear it. K
 
 Each booking on a row starts its second line with **Solo** or **Team of 2** (3, …). Hovering the
 booking names who else is on it ("Team of 2: with Ben Example").
+
+Team bookings carry a filled badge; Solo stays plain text.
+
+## Colours on the timeline
+
+| What | How it looks |
+|---|---|
+| Hours the cleaner works | White |
+| Hours they don't (before and after their day, breaks) | Solid grey |
+| A whole day not worked | Solid grey across the row, with the reason: **Day off**, **No hours set** (nothing in Launch27 for that weekday) or **Not active** |
+| Hours that couldn't be read | Left white, and the row says "Hours couldn't be read": unknown is never shown as off |
+| Done | Solid dark block with a tick |
+| Scheduled, En route, On site, Late | Blue, amber, green, red, as before |
+
+Grey, not red, for time off: red on this board means something needs attention (late, double-booked,
+outside their hours), and a board where every evening is red would bury those.
 
 ## What it reads
 
