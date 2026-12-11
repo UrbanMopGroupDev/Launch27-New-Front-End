@@ -165,7 +165,7 @@ const kustomerMigration = createKustomerMigration({
 await kustomerMigration.recover();
 // Complaints tracker and Cleaner Adjustment form (the office's two Kustomer tools). Production
 // loads recent complaints from Kustomer on request; dev and QA get a few invented ones.
-const tracker = createTracker({ db, config, fetchImpl, log, complaints, reports });
+const tracker = createTracker({ db, config, fetchImpl, log, complaints, reports, connectors });
 // Kustomer's complaints, kept in step every 15 minutes in production (read-only on Kustomer).
 const trackerBearer = createSyncBearer({ config, fetchImpl });
 const trackerTeams = async () => {
@@ -178,6 +178,7 @@ if (config.sampleData && config.l27Mode === 'mock') {
   await loadSampleInbox(db, { fetchImpl, baseUrl: config.l27BaseUrl, log: (level, msg, fields) => log[level](msg, fields) }).catch((err) => log.error('sample inbox failed', { error: err.message }));
 }
 await tracker.ensureSample().catch((err) => log.warn('complaint tracker: sample complaints not loaded', { error: err.message }));
+await tracker.engine.ensureDemo().catch((err) => log.warn('complaint engine demo: sample complaints not loaded', { error: err.message }));
 
 // In production the server also hosts the built front end.
 const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');

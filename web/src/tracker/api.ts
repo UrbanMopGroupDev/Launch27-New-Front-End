@@ -18,6 +18,8 @@ export interface TrackerMeta {
   playbook: boolean;
   // Off: exactly Kustomer's tracker. On (TRACKER_EXTRAS): playbook card, What we did, credits, closing rules.
   extras: boolean;
+  // The Complaint engine demo (dev and QA only): prewritten replies on each complaint.
+  engine?: boolean;
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
 // One complaint. The picklist and text fields are keyed by TrackerField.key.
@@ -120,6 +122,26 @@ export interface Decisions {
 }
 export interface DecisionForm { chosen_response: string; real_cost: string; approved_by?: string; approval_link?: string; root_cause?: string; note?: string; credit_amount?: string; credit_expires_on?: string }
 
+// The Complaint engine demo (server/src/tracker/engine.js): the replies to choose from on a
+// complaint, each with its email written. Every number is a sample, not the playbook's.
+export type EngineState = 'recommended' | 'alternative' | 'not_recommended' | 'not_allowed';
+export interface EngineOption {
+  rank: number; key: string; label: string; state: EngineState; state_label: string; sendable: boolean;
+  why: string | null; reason: string | null; kept: number | null; of: number | null; avg_cost: number | null;
+  confidence: 'High' | 'Medium' | 'Low' | null; status: string | null; email: { subject: string; body: string } | null;
+}
+export interface EngineSend {
+  id: number; option_key: string; option_label: string; option_state: EngineState; subject: string; edited: boolean;
+  conversation_id: number | null; delivery_state: string | null; status_set: string | null; sent_by_name: string | null; created_at: string;
+}
+export interface EnginePlan {
+  available: boolean; demo?: boolean; closed?: boolean;
+  scenario?: string | null; label?: string; basis?: 'type' | 'notes'; escalated?: boolean; reason?: string;
+  similar?: number; summary?: string; options?: EngineOption[];
+  client?: string | null; to?: string | null; in_thread?: boolean; cannot_send?: string | null;
+  sends?: EngineSend[]; sent?: EngineSend;
+}
+
 // The customer behind a complaint (server/src/tracker/customer.js).
 export type ToneKey = 'mild' | 'frustrated' | 'angry' | 'threat_leave' | 'threat_review';
 export interface CustomerProfile {
@@ -182,6 +204,8 @@ export const tracker = {
   customer: (id: number) => call<CustomerProfile>('GET', `/tracker/complaints/${id}/customer`),
   highComplainers: (include: 'high' | 'all') => call<{ include: string; customers: HighComplainer[] }>('GET', `/tracker/high-complainers${qs({ include })}`),
   guidance: (id: number) => call<Guidance>('GET', `/tracker/complaints/${id}/guidance`),
+  engine: (id: number) => call<EnginePlan>('GET', `/tracker/complaints/${id}/engine`),
+  engineSend: (id: number, body: { option: string; subject: string; body: string }) => call<EnginePlan>('POST', `/tracker/complaints/${id}/engine/send`, body),
   decisions: (id: number) => call<Decisions>('GET', `/tracker/complaints/${id}/decisions`),
   logDecision: (id: number, body: DecisionForm) => call<Decisions>('POST', `/tracker/complaints/${id}/decisions`, body),
   credits: () => call<{ credits: CustomerCredit[]; open: number; open_total: number }>('GET', '/tracker/credits'),

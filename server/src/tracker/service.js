@@ -8,6 +8,7 @@ import { audit } from '../inbox/service.js';
 import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, MANAGER_REVIEW_FROM, VIEW_COLUMNS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, missingToClose } from './fields.js';
 import { categoryLabel, causeLabel, causeRules, classifyRules, HARD_ROUTES } from '../complaints/taxonomy.js';
 import { createDecisions } from './decisions.js';
+import { createEngine } from './engine.js';
 import { LEVEL_RULES, buildCustomerProfile, toneOf } from './customer.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
@@ -115,7 +116,7 @@ export function cleanerIndex(teams) {
   return seen;
 }
 
-export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null, reports = null }) {
+export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null, reports = null, connectors = {} }) {
   const ratingDays = Number(config.ratingLinkDays) > 0 ? Number(config.ratingLinkDays) : 5;
   // Kustomer first: the tracker is Kustomer's complaint tracker, as it is. What Kustomer doesn't
   // have (the playbook card and ranked options, "What we did", client credits, the closing rules
@@ -147,6 +148,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       close_fields: extras ? CLOSE_FIELDS : [],
       playbook: extras && !!complaints,
       extras,
+      engine: engine.on,
     };
   }
 
@@ -803,6 +805,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
 
   // Decision logging and the credits ledger (decisions.js).
   const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
+  // The Complaint engine demo (engine.js): prewritten replies on a complaint. Dev and QA only.
+  const engine = createEngine({ db, config, connectors, today, applyPatch });
 
-  return { extras, decisions, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, highComplainers, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  return { extras, decisions, engine, meta, counts, list, get, create, patch, bulk, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, highComplainers, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }

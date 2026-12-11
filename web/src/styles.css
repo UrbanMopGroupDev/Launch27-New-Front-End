@@ -2575,6 +2575,40 @@ a.rep-factor:hover b { text-decoration: underline; }
   .cmp-check-grid { grid-template-columns: 1fr; }
 }
 /* Complaint tracking: what has worked before (playbook), and what closing needs */
+/* Complaint engine (demo): the replies to choose from on a complaint, and the email to send. */
+.ce { margin-bottom: 14px; }
+.ce-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.ce-head h2 { margin: 0; font-size: 15px; }
+.ce-demo { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: var(--warn-soft); color: var(--warn-ink); }
+.ce-summary { margin-bottom: 12px; max-width: 78ch; }
+.ce-sent { background: var(--ok-soft); color: #14532d; border-radius: 6px; padding: 7px 10px; margin-bottom: 10px; }
+.ce-sent a { color: inherit; text-decoration: underline; }
+.ce-escalated { background: var(--warn-soft); color: var(--warn-ink); border-radius: 6px; padding: 7px 10px; }
+.ce-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.ce-option { display: grid; align-content: start; justify-items: start; gap: 5px; text-align: left; padding: 12px; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; font: inherit; line-height: 1.35; }
+.ce-option:hover:not(:disabled) { border-color: var(--accent); }
+.ce-option.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); background: var(--accent-wash); }
+.ce-option.not_recommended.picked { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn-soft); background: #fffbeb; }
+.ce-option:disabled { cursor: not-allowed; background: #f3f4f6; color: var(--muted); border-style: dashed; }
+.ce-option:disabled .ce-label { text-decoration: line-through; }
+.ce-state { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 10px; }
+.ce-state.recommended { background: var(--ok-soft); color: var(--ok); }
+.ce-state.alternative { background: var(--accent-soft); color: var(--accent-ink); }
+.ce-state.not_recommended { background: var(--warn-soft); color: var(--warn-ink); }
+.ce-state.not_allowed { background: #e5e7eb; color: #4b5563; }
+.ce-label { font-size: 16px; }
+.ce-kept b { font-size: 15px; }
+.ce-facts, .ce-why { font-size: 13px; }
+.ce-email { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.ce-email-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+.ce-email-head button { margin-left: auto; }
+.ce-field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.ce-field .muted { font-weight: 400; }
+.ce-field input, .ce-field textarea { font-weight: 400; font-size: 14px; width: 100%; }
+.ce-field input[readonly] { background: #f9fafb; color: var(--text-2, #374151); }
+.ce-field textarea { line-height: 1.5; }
+.ce-send { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.ce-confirm { background: var(--warn-soft); color: var(--warn-ink); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .ct-worked { margin-bottom: 14px; }
 .ct-worked-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .ct-worked-head h2 { margin: 0; font-size: 15px; }
