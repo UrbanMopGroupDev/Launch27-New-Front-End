@@ -30,11 +30,13 @@ import { pairChip, pairClash, pairIndex, pairNote, pairsOn, type PairIndex } fro
 import { scheduleApi } from '../schedule/api';
 import { DROP_REASONS, reportsApi } from '../reports/api';
 import { ROW_ORDERS, readOrder, saveOrder, sortRows, type RowOrder } from '../lib/dispatchOrder';
-import { OFF_TEXT, WHY_TEXT, boardTeams, splitRows, whyTitle } from '../lib/dispatchRows';
+import { CLEANER_VIEWS, OFF_TEXT, WHY_TEXT, boardTeams, isCleanerView, splitRows, whyTitle, type CleanerView } from '../lib/dispatchRows';
+import { BOOKING_SHOWS, isBookingShow, matchedFirst, showsBooking, teamLabel, teamNote, type BookingShow } from '../lib/dispatchFilter';
 
 // Dispatch board: one row per cleaner, the day's bookings as blocks on a timeline.
 //   GET  /v1/staff/bookings?from=D&to=D                 (refreshes every minute)
 //   GET  /v1/staff/teams?filter=active                  (cleaners)
+//   GET  /v1/staff/teams                                (every cleaner, only for the Inactive / All views)
 //   GET  /v1/staff/teams/:id/availability?from&to       (working hours incl. one-day changes, cached)
 //   POST /v1/staff/bookings/assign/teams                { booking_ids, teams: [{ id, hours, share }] }
 // Assigning changes only that visit (not the rest of a recurring series).
@@ -129,6 +131,13 @@ export function DispatchPage() {
   const openKey = params.get('open');
   const selected = useMemo(() => (openKey ? { key: openKey, teamId: params.get('team') ? Number(params.get('team')) : null } : null), [openKey, params]);
   const setSelected = (sel: { key: string; teamId: number | null } | null) => setUrl({ open: sel?.key ?? null, team: sel?.teamId != null ? String(sel.teamId) : null });
+  // Which cleaners are listed (Active / Inactive / All) and which bookings stand out; both kept in the address.
+  const viewParam = params.get('cleaners');
+  const view: CleanerView = isCleanerView(viewParam) ? viewParam : 'active';
+  const setView = (v: CleanerView) => setUrl({ cleaners: v === 'active' ? null : v });
+  const showParam = params.get('show');
+  const show: BookingShow = isBookingShow(showParam) ? showParam : 'all';
+  const setShow = (v: BookingShow) => setUrl({ show: v === 'all' ? null : v });
   const [search, setSearch] = useState('');
   const [showAll, setShowAll] = useState(false);
   // How the cleaner rows are ordered; remembered on this computer.
@@ -174,6 +183,15 @@ export function DispatchPage() {
   });
   const teamsQ = useActiveTeams();
   const activeTeams = useMemo(() => (teamsQ.data || []) as unknown as DispatchTeam[], [teamsQ.data]);
+  // Launch27's full list, asked for only when the Inactive or All view is picked. Inactive = on
+  // this list and not on the active one.
+  const everyoneQ = useQuery({
+    queryKey: ['teams', 'everyone'],
+    queryFn: () => l27All<DispatchTeam>('/v1/staff/teams'),
+    enabled: view !== 'active',
+    staleTime: 10 * 60_000,
+  });
+  const everyone = useMemo(() => (view === 'active' ? [] : everyoneQ.data || []), [view, everyoneQ.data]);
   // A cleaner belongs to the view when their Launch27 profile lists this business and location.
   const inView = useCallback(
     (t: DispatchTeam) => brand.showCleaner(t.locations?.map((l) => l.id)) && (locationId === 'all' || locationId === null || !t.locations?.length || t.locations.some((l) => l.id === locationId)),
@@ -188,8 +206,13 @@ export function DispatchPage() {
   );
   // The rows: the usual list, plus anyone else on one of the day's bookings (inactive in Launch27,
   // or listed under another location). Before, their bookings had no row and dropped off the board.
-  const boardList = useMemo(() => boardTeams(activeTeams, inView, bookings), [activeTeams, inView, bookings]);
-  const extraTeams = useMemo(() => boardList.filter((x) => x.why).map((x) => x.team), [boardList]);
+  const boardList = useMemo(() => boardTeams(activeTeams, inView, bookings, view, everyone), [activeTeams, inView, bookings, view, everyone]);
+  // Hours are read for the usual list and for anyone else with a booking; not for every inactive
+  // cleaner Launch27 has ever had.
+  const extraTeams = useMemo(() => {
+    const booked = new Set(bookings.flatMap((b) => (b.teams || []).map((t) => t.id)));
+    return boardList.filter((x) => x.why && booked.has(x.team.id)).map((x) => x.team);
+  }, [boardList, bookings]);
   const rowTeams = useMemo(() => boardList.map((x) => x.team), [boardList]);
 
   const availQ = useQuery({
@@ -232,12 +255,14 @@ export function DispatchPage() {
     });
     // Off or no hours, and nothing booked: left off unless "Show cleaners who are off" is ticked.
     // They are named under the board with the reason (lib/dispatchRows).
-    const split = splitRows(all, showAll);
+    // The Inactive and All views list everyone.
+    const split = splitRows(all, showAll || view !== 'active');
     const list = split.shown.filter((r) => !q || nameHit(r.team) || r.blocks.some((b) => matches(b.booking)));
     // Female first A–Z unless the person picked another order (lib/dispatchOrder).
-    return { rows: sortRows(list, order), hidden: split.hidden.filter((h) => !q || nameHit(h.row.team)).sort((a, b) => cleanName(a.row.team.title).localeCompare(cleanName(b.row.team.title))) };
+    return { rows: matchedFirst(sortRows(list, order), show), hidden: split.hidden.filter((h) => !q || nameHit(h.row.team)).sort((a, b) => cleanName(a.row.team.title).localeCompare(cleanName(b.row.team.title))) };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nameHit and matches only read q
-  }, [boardList, board, availability, hours.failed, teamsQ.isSuccess, date, showAll, q, order]);
+  }, [boardList, board, availability, hours.failed, teamsQ.isSuccess, date, showAll, view, show, q, order]);
+  const matchCount = useMemo(() => bookings.filter((b) => showsBooking(b, show)).length, [bookings, show]);
 
   const stats = useMemo(() => {
     const all = [...board.values()].flat();
@@ -389,8 +414,22 @@ export function DispatchPage() {
             <option value="all">{brand.view === 'both' ? 'All locations' : `All ${brand.view === 'residential' ? 'Residential' : 'Commercial'} locations`}</option>
           </select>
           <input placeholder="Find customer, cleaner, address…" value={search} onChange={(e) => setSearch(e.target.value)} />
-          <label className="check">
-            <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show cleaners who are off
+          <span className="seg dispatch-view" role="group" aria-label="Which cleaners are listed">
+            {CLEANER_VIEWS.map(([k, label]) => (
+              <button key={k} type="button" className={`seg-btn ${view === k ? 'active' : ''}`} aria-pressed={view === k} onClick={() => setView(k)} title={k === 'active' ? "Launch27's active cleaners, and anyone else on a booking this day" : k === 'inactive' ? 'Cleaners who are no longer active in Launch27' : 'Every cleaner, active or not'}>
+                {label}
+              </button>
+            ))}
+          </span>
+          <select className="dispatch-show" aria-label="Which bookings stand out" title="Bookings that don't match are faded, not hidden" value={show} onChange={(e) => setShow(e.target.value as BookingShow)}>
+            {BOOKING_SHOWS.map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <label className="check" title={view !== 'active' ? 'Inactive and All list every cleaner' : undefined}>
+            <input type="checkbox" checked={showAll || view !== 'active'} disabled={view !== 'active'} onChange={(e) => setShowAll(e.target.checked)} /> Show cleaners who are off
           </label>
           <select
             className="dispatch-order"
@@ -427,6 +466,16 @@ export function DispatchPage() {
       {pairsQ.isError && <div className="warn small">"Do not pair" tags couldn't be checked just now, so pairs aren't flagged on this page. Check the cleaners' tags before putting two on one visit.</div>}
       {loading && <div className="muted">Loading the day…</div>}
       {bookingsQ.error && <div className="error">{(bookingsQ.error as Error).message}</div>}
+      {show !== 'all' && !loading && (
+        <div className="muted small dispatch-show-note">
+          {BOOKING_SHOWS.find(([k]) => k === show)?.[1]}: {matchCount} of {bookings.length} booking{bookings.length === 1 ? '' : 's'}. The rest are faded, and cleaners with a match are listed first.{' '}
+          <button className="link" onClick={() => setShow('all')}>
+            Show all bookings
+          </button>
+        </div>
+      )}
+      {view !== 'active' && everyoneQ.isLoading && <div className="muted small">Reading Launch27's full list of cleaners…</div>}
+      {view !== 'active' && everyoneQ.isError && <div className="error">Launch27's full list of cleaners couldn't be read, so inactive cleaners are shown only when they are on a booking this day. Reload to try again.</div>}
       {teamsQ.isError && <div className="error">The list of cleaners couldn't be read from Launch27, so only cleaners on a booking this day are shown. Reload to try again.</div>}
 
       {!loading && (
@@ -446,7 +495,7 @@ export function DispatchPage() {
                 {unassigned.map((bl) => (
                   <button
                     key={bookingKey(bl.booking)}
-                    className={`tray-card ${STATUS[bl.status].cls}`}
+                    className={`tray-card ${STATUS[bl.status].cls} ${showsBooking(bl.booking, show) ? '' : 'dim'}`}
                     draggable={canWrite}
                     onDragStart={(e) => onDragStart(e, bl)}
                     onClick={() => setSelected({ key: bookingKey(bl.booking), teamId: null })}
@@ -484,7 +533,7 @@ export function DispatchPage() {
                 ))}
               </div>
             </div>
-            {rows.length === 0 && <div className="muted small tl-empty">No cleaners working this day{locationId !== 'all' ? ' in this location' : ''}.</div>}
+            {rows.length === 0 && <div className="muted small tl-empty">{view === 'inactive' ? (everyoneQ.isLoading ? 'Loading…' : 'No inactive cleaners') : 'No cleaners working this day'}{locationId !== 'all' ? ' in this location' : ''}.</div>}
             {rows.map(({ team, why, blocks, win, hoursUnknown, bookedMin }) => (
               <div
                 key={team.id}
@@ -509,7 +558,7 @@ export function DispatchPage() {
                       )}
                     </span>
                     <span className="muted small">
-                      {win === 'off' ? 'Day off' : win ? fmtWindow(win) : hoursUnknown ? "Hours couldn't be read" : 'No hours set'} · {blocks.length} job{blocks.length === 1 ? '' : 's'} · {(bookedMin / 60).toFixed(1)}h
+                      {win === 'off' ? 'Day off' : win ? fmtWindow(win) : hoursUnknown ? "Hours couldn't be read" : why === 'inactive' ? 'Not active in Launch27' : 'No hours set'} · {blocks.length} job{blocks.length === 1 ? '' : 's'} · {(bookedMin / 60).toFixed(1)}h
                       {routesByTeam.get(team.id)?.km ? ` · ~${fmtKm(routesByTeam.get(team.id)!.km)}` : ''}
                     </span>
                   </span>
@@ -530,19 +579,18 @@ export function DispatchPage() {
                   {blocks.map((bl) => (
                     <button
                       key={`${bookingKey(bl.booking)}-${team.id}`}
-                      className={`tl-block ${STATUS[bl.status].cls} ${bl.conflict ? 'conflict' : ''} ${bl.outside ? 'outside' : ''} ${isProjected(bl.booking) ? 'projected' : ''} ${selected?.key === bookingKey(bl.booking) ? 'selected' : ''} ${q && !matches(bl.booking) ? 'dim' : ''}`}
+                      className={`tl-block ${STATUS[bl.status].cls} ${bl.conflict ? 'conflict' : ''} ${bl.outside ? 'outside' : ''} ${isProjected(bl.booking) ? 'projected' : ''} ${selected?.key === bookingKey(bl.booking) ? 'selected' : ''} ${(q && !matches(bl.booking)) || !showsBooking(bl.booking, show) ? 'dim' : ''}`}
                       style={{ left: pctLeft(bl.start), width: pctWidth(bl.start, bl.end) }}
                       draggable={canWrite && !isProjected(bl.booking)}
                       onDragStart={(e) => onDragStart(e, bl)}
                       onClick={() => setSelected({ key: bookingKey(bl.booking), teamId: team.id })}
-                      title={`${fmtClock(bl.start)}–${fmtClock(bl.end)} · ${bl.booking.user?.name} · ${bl.booking.address?.full_address || ''}`}
+                      title={`${fmtClock(bl.start)}–${fmtClock(bl.end)} · ${bl.booking.user?.name} · ${bl.booking.address?.full_address || ''} · ${teamNote(bl.booking, team.id, cleanName)}`}
                     >
                       <span className="tl-block-line">
                         <span className="tl-block-time">{fmtClock(bl.start)}</span> <span className="tl-block-name">{bl.booking.user?.name}</span>
                       </span>
                       <span className="tl-block-sub">
-                        {bl.booking.address?.city} · {bl.booking.services?.[0]?.name}
-                        {(bl.booking.teams?.length || 0) > 1 ? ` · +${(bl.booking.teams?.length || 1) - 1}` : ''}
+                        <span className={`tl-crew ${(bl.booking.teams?.length || 0) > 1 ? 'team' : ''}`}>{teamLabel(bl.booking)}</span> · {bl.booking.address?.city} · {bl.booking.services?.[0]?.name}
                       </span>
                       {(() => {
                         const bad = pairsOn(pairs, (bl.booking.teams || []).map((t) => t.id));

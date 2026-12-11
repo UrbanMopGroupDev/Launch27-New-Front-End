@@ -32,23 +32,44 @@ export function whyTitle(x: BoardTeam): string {
   return '';
 }
 
+/** Which cleaners the board lists: Launch27's active ones (the default), the inactive ones, or both. */
+export type CleanerView = 'active' | 'inactive' | 'all';
+
+export const CLEANER_VIEWS: [CleanerView, string][] = [
+  ['active', 'Active'],
+  ['inactive', 'Inactive'],
+  ['all', 'All'],
+];
+
+export const isCleanerView = (v: unknown): v is CleanerView => CLEANER_VIEWS.some(([k]) => k === v);
+
 /**
- * The cleaners to list: the active ones in view, then anyone else who is on one of the day's
- * bookings (`bookings` is already narrowed to the business and location being viewed).
+ * The cleaners to list (`bookings` is already narrowed to the business and location being viewed).
+ *
+ * Active: the active cleaners in view, then anyone else who is on one of the day's bookings.
+ * Inactive: the cleaners in view who are on Launch27's full list (`everyone`) but not its active
+ * list, and any inactive cleaner on one of the day's bookings.
+ * All: both.
  */
-export function boardTeams(active: DispatchTeam[], inView: (t: DispatchTeam) => boolean, bookings: DispatchBooking[]): BoardTeam[] {
-  const listed: BoardTeam[] = active.filter(inView).map((team) => ({ team, why: null }));
+export function boardTeams(active: DispatchTeam[], inView: (t: DispatchTeam) => boolean, bookings: DispatchBooking[], view: CleanerView = 'active', everyone: DispatchTeam[] = []): BoardTeam[] {
+  const activeById = new Map(active.map((t) => [t.id, t]));
+  const everyoneById = new Map(everyone.map((t) => [t.id, t]));
+  const usual: BoardTeam[] = view === 'inactive' ? [] : active.filter(inView).map((team) => ({ team, why: null }));
+  const former: BoardTeam[] = view === 'active' ? [] : everyone.filter((t) => !activeById.has(t.id) && inView(t)).map((team) => ({ team, why: 'inactive' }));
+  const listed = [...usual, ...former];
   const have = new Set(listed.map((x) => x.team.id));
-  const byId = new Map(active.map((t) => [t.id, t]));
   const extra: BoardTeam[] = [];
   for (const b of bookings) {
     if (b.active === false) continue;
     for (const t of b.teams || []) {
       if (have.has(t.id)) continue;
       have.add(t.id);
-      const known = byId.get(t.id);
-      // The booking carries the cleaner's name and colour, which is enough for a row.
-      extra.push(known ? { team: known, why: 'elsewhere' } : { team: { id: t.id, title: t.title || `Cleaner #${t.id}`, bg_color: t.bg_color }, why: 'inactive' });
+      const known = activeById.get(t.id);
+      if (known) {
+        // Active, but their profile lists another location or business.
+        if (view !== 'inactive') extra.push({ team: known, why: 'elsewhere' });
+        // The booking carries the cleaner's name and colour, which is enough for a row.
+      } else extra.push({ team: everyoneById.get(t.id) || { id: t.id, title: t.title || `Cleaner #${t.id}`, bg_color: t.bg_color }, why: 'inactive' });
     }
   }
   return [...listed, ...extra];
