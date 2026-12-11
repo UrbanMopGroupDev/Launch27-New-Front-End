@@ -199,6 +199,12 @@ export function copyAvailability(teamId, hoursByTeam) {
   });
 }
 
+// Two made-up cleaners who no longer work here: on Launch27's full list, not on its active one.
+const FORMER_TEAMS = [
+  { id: 9901, title: '(1)(F)Robin Former', first_name: 'Robin', last_name: 'Former', email: 'former1@example.com', phone: '(613) 555-0391', city: 'Ottawa', bg_color: '#d1d5db', fg_color: '#000000', active: false, confirmed: true, share: 22, tags_info: [], locations: [{ id: 1, name: 'Ottawa', active: true, default: true }] },
+  { id: 9902, title: '(1)(M)Devon Former', first_name: 'Devon', last_name: 'Former', email: 'former2@example.com', phone: '(613) 555-0392', city: 'Cornwall', bg_color: '#d1d5db', fg_color: '#000000', active: false, confirmed: true, share: 22, tags_info: [], locations: [{ id: 168, name: 'Cornwall', active: true, default: false }] },
+];
+
 function buildTeams() {
   const r = rng(42);
   return Array.from({ length: 17 }, (_, i) => {
@@ -823,7 +829,8 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
 
     // Teams
     // ?filter=active as Launch27 does: the QA copy holds every cleaner ever, most no longer active.
-    const teamList = () => (q.get('filter') === 'active' ? teams.filter((t) => t.active !== false) : teams);
+    // The unfiltered list also carries cleaners who are no longer active (generated data only).
+    const teamList = () => (q.get('filter') === 'active' ? teams.filter((t) => t.active !== false) : snap ? teams : [...teams, ...FORMER_TEAMS]);
     const withExcluded = (t) => (excludedSaved.has(t.id) ? { ...t, options: { ...(t.options || {}), excluded_from_spots: excludedSaved.get(t.id) } } : t);
     if (path === '/v1/staff/teams') return [200, page(teamList().map(withExcluded), q)];
     if (path === '/v1/staff/teams/count') return [200, { count: teamList().length }];

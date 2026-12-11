@@ -453,6 +453,14 @@ input.qty { width: 64px; padding: 3px 6px; }
 .tl-name-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tl-name-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip.tl-why { font-size: 10px; line-height: 14px; padding: 0 6px; flex: none; }
+.dispatch-view .seg-btn { padding: 6px 10px; font-size: 13px; }
+.dispatch-show { width: auto; }
+.dispatch-show-note { margin: 0 0 8px; }
+.tray-card.dim { opacity: .35; }
+/* A line longer than its block is cut at the end, so the time and the Solo / Team marker always show. */
+.tl-block-line, .tl-block-sub { max-width: 100%; }
+.tl-crew { font-weight: 600; }
+.tl-crew.team { color: var(--accent-ink); }
 .dispatch-hidden { padding: 10px 14px; }
 .dispatch-hidden summary { cursor: pointer; font-size: 13px; color: var(--text-2); }
 .dispatch-hidden summary button.link { margin-left: 10px; font-size: 13px; }
