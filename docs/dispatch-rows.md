@@ -34,10 +34,49 @@ the row stays and reads "Hours couldn't be read".
 If the list of cleaners itself can't be read, the page says so; rows are still drawn for everyone on
 a booking, without chips (there is no list to compare against).
 
+## Active / Inactive / All
+
+The toggle beside the search box picks which cleaners are listed, as Launch27's own does:
+
+| View | Who is listed |
+|---|---|
+| **Active** (default) | As above: the usual list, plus anyone else on one of the day's bookings. |
+| **Inactive** | Cleaners in this business and location who are on Launch27's full list but not its active one, plus any inactive cleaner on a booking this day. |
+| **All** | Both. |
+
+Inactive and All list everyone, so "Show cleaners who are off" is ticked and greyed out there. An
+inactive cleaner's hours are read only when they are on a booking; otherwise the row reads "Not
+active in Launch27". The choice is kept in the address (`?cleaners=inactive` or `all`), so a link or
+the Back button returns to the same view.
+
+Inactive is worked out, not asked for: Launch27's full list (`GET /v1/staff/teams`, read only when
+Inactive or All is picked) minus its active list. Cleaners deleted in Launch27 are on neither.
+
+## Booking filter
+
+**All bookings / Unassigned / Recurring / New customer**, beside the toggle. It never takes a booking
+off the board: bookings that don't match are **faded**, so a cleaner never looks free when they are
+not, and cleaners with a matching booking are listed first. A line under the totals says how many
+match ("Recurring: 12 of 14 bookings") with **Show all bookings** to clear it. Kept in the address
+(`?show=unassigned`, `recurring` or `new`).
+
+| Filter | A booking matches when |
+|---|---|
+| Unassigned | it has no cleaner (these are in "Needs a cleaner" above the board) |
+| Recurring | its frequency repeats (weekly, every 2 or 3 weeks, monthly), or it is a projected visit of a series |
+| New customer | Launch27 marks the customer as new (`is_new_customer`) |
+
+## Solo or team
+
+Each booking on a row starts its second line with **Solo** or **Team of 2** (3, …). Hovering the
+booking names who else is on it ("Team of 2: with Ben Example").
+
 ## What it reads
 
-Nothing new. `GET /v1/staff/teams?filter=active`, the day's bookings, and each listed cleaner's
-availability. Nothing is written to Launch27.
+`GET /v1/staff/teams?filter=active`, the day's bookings, each listed cleaner's availability, and,
+for the Inactive and All views only, `GET /v1/staff/teams`. Nothing is written to Launch27.
 
-Code: `web/src/lib/dispatchRows.ts` (`boardTeams`, `splitRows`, `whyTitle`), tests in
-`web/src/lib/dispatchRows.test.ts`; the page is `web/src/pages/Dispatch.tsx`.
+Code: `web/src/lib/dispatchRows.ts` (`boardTeams`, `splitRows`, `whyTitle`) and
+`web/src/lib/dispatchFilter.ts` (`showsBooking`, `matchedFirst`, `teamLabel`, `teamNote`), each with
+tests beside it; the page is `web/src/pages/Dispatch.tsx`. The mock has two made-up inactive cleaners
+(`FORMER_TEAMS` in `server/src/mock/launch27.js`).
