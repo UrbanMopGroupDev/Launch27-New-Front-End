@@ -247,7 +247,7 @@ export function ComplaintEngine({ id, record, types = [], onSetType }: Props) {
                 </>
               ) : confirming && current.state === 'not_recommended' ? (
                 <>
-                  <span className="ce-foot-note small"><b>Not recommended here.</b> {current.why} Send it anyway?</span>
+                  <span className="ce-foot-note small"><b>Not recommended here</b> (the reason is above). Send it anyway?</span>
                   <span className="actions">
                     <button type="button" className="secondary" onClick={() => setConfirming(false)}>Cancel</button>
                     <button type="button" className="danger" onClick={start}>Yes, send it</button>

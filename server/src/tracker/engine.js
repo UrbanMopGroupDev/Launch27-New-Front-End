@@ -37,11 +37,11 @@ export const SCENARIOS = {
   late: {
     label: 'Late arrival',
     similar: 314,
-    summary: 'For a late arrival, a prompt apology has kept as many clients as a re-clean, at no cost. Money back has not helped.',
+    summary: 'For a late arrival, a prompt apology keeps most clients at no cost. A re-clean or money back keeps a few more, at a cost.',
     options: [
       {
-        key: 'apology', label: 'Apology', state: 'recommended', send: 'Send the apology', kept: 212, of: 236, avg_cost: 0, confidence: 'High', status: 'Awaiting client response',
-        why: 'Kept 9 in 10 clients and costs nothing. Works best sent the same day.',
+        key: 'apology', label: 'Apology', state: 'recommended', send: 'Send the apology', kept: 198, of: 236, avg_cost: 0, confidence: 'High', status: 'Awaiting client response',
+        why: 'Kept more than 8 in 10 clients and costs nothing. Works best sent the same day.',
         subject: 'Our apologies for the late arrival {on_date}',
         body: [
           'Hi {first_name},',
@@ -54,7 +54,7 @@ export const SCENARIOS = {
       },
       {
         key: 'reclean', label: 'Re-clean', state: 'alternative', send: 'Offer the re-clean', kept: 41, of: 47, avg_cost: 52, confidence: 'High', status: 'To schedule a reclean',
-        why: 'Use it when the late start meant areas were rushed or missed. Keeps clients about as well as an apology, at the cost of a second visit.',
+        why: 'Use it when the late start meant areas were rushed or missed. Keeps a few more clients than an apology, at the cost of a second visit.',
         subject: 'Making it right: a complimentary re-clean',
         body: [
           'Hi {first_name},',
@@ -66,8 +66,8 @@ export const SCENARIOS = {
         ],
       },
       {
-        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', send: 'Send the refund email', kept: 19, of: 31, avg_cost: 38, confidence: 'Medium', status: 'For refund',
-        why: 'Clients given money back for a late arrival left more often than clients who got an apology, and it costs more.',
+        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', send: 'Send the refund email', kept: 28, of: 31, avg_cost: 38, confidence: 'Medium', status: 'For refund',
+        why: 'Kept a few more clients than an apology, but costs about $38 each time, and there are only 31 cases to go on. Try the apology first.',
         subject: 'A partial refund for your clean {on_date}',
         body: [
           'Hi {first_name},',
@@ -84,7 +84,7 @@ export const SCENARIOS = {
   quality: {
     label: 'Quality: missed areas',
     similar: 1126,
-    summary: 'When areas were missed, going back to fix them keeps the most clients. A discount is the next best. Money back keeps fewer clients and costs the most.',
+    summary: 'When areas were missed, going back to fix them keeps the most clients. Money back keeps nearly as many, but nothing gets fixed. A discount suits a small miss.',
     options: [
       {
         key: 'reclean', label: 'Re-clean of the missed areas', state: 'recommended', send: 'Offer the re-clean', kept: 498, of: 566, avg_cost: 48, confidence: 'High', status: 'To schedule a reclean',
@@ -100,7 +100,7 @@ export const SCENARIOS = {
         ],
       },
       {
-        key: 'discount_next', label: 'Discount on the next clean', state: 'alternative', send: 'Offer the discount', kept: 143, of: 181, avg_cost: 10, confidence: 'High', status: 'Awaiting client response',
+        key: 'discount_next', label: 'Discount on the next clean', state: 'alternative', send: 'Offer the discount', kept: 148, of: 181, avg_cost: 10, confidence: 'High', status: 'Awaiting client response',
         why: 'For a small miss, or a client who doesn\'t want a second visit. Cheaper than a re-clean, and keeps most clients.',
         subject: 'Our apologies, and $10 off your next clean',
         body: [
@@ -113,8 +113,8 @@ export const SCENARIOS = {
         ],
       },
       {
-        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', send: 'Send the refund email', kept: 87, of: 139, avg_cost: 44, confidence: 'High', status: 'For refund',
-        why: 'Kept about 6 in 10 clients against almost 9 in 10 with a re-clean. The missed areas stay missed.',
+        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', send: 'Send the refund email', kept: 119, of: 139, avg_cost: 44, confidence: 'High', status: 'For refund',
+        why: 'Keeps nearly as many clients as a re-clean for about the same cost, but the missed areas stay missed and the cleaner learns nothing. Offer the re-clean first.',
         subject: 'A partial refund for your clean {on_date}',
         body: [
           'Hi {first_name},',

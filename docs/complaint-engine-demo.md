@@ -38,7 +38,7 @@ email is on screen. The card measures itself (a container query), so the sidebar
 | --- | --- | --- |
 | **Recommended** | The reply with the best record for this kind of complaint. Picked when the card opens | Yes, one click |
 | **Alternative** | The next best, with when to use it | Yes, one click |
-| **Not recommended** | The data says it keeps fewer clients or costs more; the card says why | Yes, after "Send it anyway?" |
+| **Not recommended** | It may keep as many clients, but costs more or fixes nothing, so a cheaper reply comes first; the card says why | Yes, after "Send it anyway?" |
 | **Not allowed here** | Greyed out, with the reason. No email | No (the server refuses it too) |
 
 Each reply shows the share of clients kept, x of y, what it costs on average and a confidence
@@ -57,6 +57,10 @@ Type:
 | Quality: missed areas | Quality of Cleaning, Not following Client's Instruction, Lack of Equipment/Supplies, Duration Conflict | Re-clean of the missed areas | Discount on the next clean | Partial refund | Full refund |
 | Damage, conduct, safety | Damage/Broken Item, Behavior of the Cleaner, Due to Health/Safety Risks, Personal Hygiene | none: "goes to the Office Manager" | | | |
 | Anything else | | none: "no suggestion yet" | | | |
+
+The sample numbers follow the playbook's own idea, the cheapest reply that still keeps the client:
+a refund keeps about as many clients as the recommended reply (sometimes a few more), and is "Not
+recommended" because it costs more or leaves the problem unfixed, not because clients leave.
 
 The one rule that greys a reply out is the playbook's own (`complaints/settings.js`): a refund
 above 50% needs the owner's approval, so a full refund is never a one-click send.
