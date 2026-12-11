@@ -3,6 +3,7 @@ import { PinnedNotes } from '../components/PinnedNotes';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27, l27All } from '../api';
+import { SalesPromised } from '../components/SalesPromised';
 import type { Booking, Customer, Tag, TimeTracking } from '../types';
 import type { RatedBooking } from '../lib/feedbackModel';
 import { fmtDateTime, fmtMoney, fmtTime } from '../format';
@@ -135,6 +136,9 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
           <Kpi label="Last rating" value={ins.lastRating ? RATING[ins.lastRating.feedback.rating] : '—'} tone={ins.lastRating ? TONE[ins.lastRating.feedback.rating] : undefined} />
         </section>
         <section className="rail-block">
+          <SalesPromised customerId={cid} bookingId={pinnedBookingId} compact />
+        </section>
+        <section className="rail-block">
           {focus ? (
             <VisitCard booking={focus} compact contact={contact} conversationId={conversationId} onInsert={onInsert} title={pinned ? `Pinned · #${focus.id}` : `Today's visit · #${focus.id}`} />
           ) : ins.state === 'between' && ins.next ? (
@@ -257,6 +261,9 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
           <ComingUp upcoming={(data.upcoming.data || []).filter((b) => b.active !== false && b.id !== focus?.id)} />
           <Cleaners ins={ins} />
           <HomeAccess customer={c} addresses={data.addresses.data} next={ins.next || ins.live || ins.last} />
+          <section className="card side-card">
+            <SalesPromised customerId={cid} />
+          </section>
           <section className="card side-card">
             <h2>Money</h2>
             <dl className="kv2">

@@ -868,6 +868,30 @@ button.wide { width: 100%; margin-top: 8px; }
 .kv2 { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
 .kv2 dt { color: var(--muted); }
 .kv2 dd { margin: 0; text-align: right; }
+/* "Sales promised" card (docs/sales-handoff.md) */
+.sp { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.sp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sp-item { display: flex; flex-direction: column; gap: 6px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 6px; padding: 8px 10px; }
+.sp-call { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-weight: 500; }
+.sp-chips .chip { margin-left: 0 !important; margin-right: 0; white-space: normal; }
+.sp-chips .chip.sp-key { background: var(--accent-wash); color: var(--text); font-weight: 600; }
+.sp-notes { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.sp-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-size: 12px; }
+.sp-actions { display: flex; gap: 10px; }
+.sp-actions button.link { font-size: 12px; }
+.sp-form { display: flex; flex-direction: column; gap: 8px; }
+.sp-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.sp-form input[type='text'], .sp-form input[type='datetime-local'], .sp-form select, .sp-form textarea { width: 100%; font: inherit; color: var(--text); padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; }
+.sp-form textarea { resize: vertical; }
+.sp-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.sp-scope { border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 6px 10px 8px; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 4px 10px; }
+.sp-scope legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.sp-form label.sp-check { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+.sp-left { margin-top: -4px; text-align: right; }
+.sp-form-actions { display: flex; align-items: center; gap: 12px; }
+.sp-earlier summary { cursor: pointer; color: var(--muted); }
+.sp-earlier .sp-item { margin-top: 6px; border-left-color: var(--border-strong); }
+.ct-cust-sales { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px; }
 .up-row { display: flex; justify-content: space-between; gap: 10px; color: var(--text); padding: 2px 0; }
 .up-row:hover { text-decoration: none; color: var(--accent); }
 .cleaner-row { display: flex; gap: 10px; align-items: center; }

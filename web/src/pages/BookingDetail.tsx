@@ -10,6 +10,7 @@ import { CallButton } from '../components/CallButton';
 import { CustomerTags } from '../components/CustomerTags';
 import { PinnedNotes } from '../components/PinnedNotes';
 import { Icon } from '../components/Icon';
+import { SalesPromised } from '../components/SalesPromised';
 import { Avatar, Stepper } from '../inbox/Customer360';
 import { inbox } from '../inbox/api';
 import { visitStatus } from '../lib/customer360';
@@ -296,6 +297,12 @@ export function BookingDetailPage() {
             <CustomerTags customerId={b.user?.id} fallback={b.user?.tags_info} />
             {b.user?.id && <Link to={`/customers/${b.user.id}`} className="small">Open customer 360</Link>}
           </section>
+
+          {b.user?.id && (
+            <section className="card side-card">
+              <SalesPromised customerId={b.user.id} bookingId={b.id} />
+            </section>
+          )}
 
           <section className="card side-card access">
             <h2>Where and access</h2>
