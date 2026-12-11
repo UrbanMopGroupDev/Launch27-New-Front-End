@@ -81,3 +81,44 @@ describe('Dispatch rows: who the default view leaves out, and why', () => {
     expect(hidden).toHaveLength(0);
   });
 });
+
+describe('Dispatch rows: Active / Inactive / All', () => {
+  // Launch27's full list: the active cleaners plus two who are no longer active.
+  const dee = team(20, '(1)(F)Dee Former');
+  const eli = team(21, '(1)(M)Eli Former', [CORNWALL]);
+  const everyone = [ada, bea, cal, dee, eli];
+  const active = [ada, bea, cal];
+
+  test('Active is the default and ignores the full list', () => {
+    expect(boardTeams(active, inOttawa, [], 'active', everyone).map((r) => r.team.id)).toEqual([1, 2]);
+    expect(boardTeams(active, inOttawa, []).map((r) => r.team.id)).toEqual([1, 2]);
+  });
+
+  test('Inactive lists the cleaners in view who are not on the active list', () => {
+    const rows = boardTeams(active, inOttawa, [], 'inactive', everyone);
+    expect(rows.map((r) => [r.team.id, r.why])).toEqual([[20, 'inactive']]);
+  });
+
+  test('All lists both, active first', () => {
+    const rows = boardTeams(active, inOttawa, [], 'all', everyone);
+    expect(rows.map((r) => [r.team.id, r.why])).toEqual([[1, null], [2, null], [20, 'inactive']]);
+  });
+
+  test('an inactive cleaner from another location still shows when on a booking here, with their full record', () => {
+    const rows = boardTeams(active, inOttawa, [booking(10, [{ id: 21, title: 'from the booking' }])], 'inactive', everyone);
+    expect(rows.map((r) => r.team.id)).toEqual([20, 21]);
+    expect(rows[1].team).toBe(eli);
+  });
+
+  test('Inactive leaves out active cleaners, even booked ones from another location; All keeps them', () => {
+    const bookings = [booking(10, [{ id: 3 }, { id: 1 }])];
+    expect(boardTeams(active, inOttawa, bookings, 'inactive', everyone).map((r) => r.team.id)).toEqual([20]);
+    expect(boardTeams(active, inOttawa, bookings, 'all', everyone).map((r) => [r.team.id, r.why])).toEqual([[1, null], [2, null], [20, 'inactive'], [3, 'elsewhere']]);
+  });
+
+  test('nobody is listed twice when the full list also has the active cleaners', () => {
+    const ids = boardTeams(active, () => true, [booking(10, [{ id: 20 }, { id: 1 }])], 'all', everyone).map((r) => r.team.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toHaveLength(5);
+  });
+});
