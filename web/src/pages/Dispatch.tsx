@@ -1,4 +1,4 @@
-import { DragEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27, l27All, l27Write } from '../api';
@@ -30,6 +30,7 @@ import { pairChip, pairClash, pairIndex, pairNote, pairsOn, type PairIndex } fro
 import { scheduleApi } from '../schedule/api';
 import { DROP_REASONS, reportsApi } from '../reports/api';
 import { ROW_ORDERS, readOrder, saveOrder, sortRows, type RowOrder } from '../lib/dispatchOrder';
+import { OFF_TEXT, WHY_TEXT, boardTeams, splitRows, whyTitle } from '../lib/dispatchRows';
 
 // Dispatch board: one row per cleaner, the day's bookings as blocks on a timeline.
 //   GET  /v1/staff/bookings?from=D&to=D                 (refreshes every minute)
@@ -74,6 +75,29 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R
     }),
   );
   return out;
+}
+
+// A cleaner's hours for one day: weekly hours from a plain request, one-day changes (a day off, a
+// short day) from a dated one. Asked separately so a refused dated request never makes a cleaner
+// read as off. `failed` lists the cleaners whose weekly hours couldn't be read at all: the board
+// keeps them on and says so, rather than treating them as having no hours.
+type Hours = { byTeam: Map<number, AvailabilityRow[]>; failed: Set<number> };
+const NO_HOURS: Hours = { byTeam: new Map(), failed: new Set() };
+async function loadHours(list: DispatchTeam[], date: string): Promise<Hours> {
+  const failed = new Set<number>();
+  const rows = await mapLimit(list, 8, async (t) => {
+    const path = `/v1/staff/teams/${t.id}/availability`;
+    const [weekly, dated] = await Promise.all([
+      l27<AvailabilityRow[]>(path).catch(() => {
+        failed.add(t.id);
+        return [] as AvailabilityRow[];
+      }),
+      l27<AvailabilityRow[]>(path, { from: date, to: date }).catch(() => [] as AvailabilityRow[]),
+    ]);
+    const arr = (x: unknown) => (Array.isArray(x) ? (x as AvailabilityRow[]) : []);
+    return [...arr(weekly).filter((r) => !r.date), ...arr(dated).filter((r) => r.date && String(r.date).slice(0, 10) === date)];
+  });
+  return { byTeam: new Map(list.map((t, i) => [t.id, rows[i]])), failed };
 }
 
 type TeamPayload = { id: number; hours: number; share: number };
@@ -149,38 +173,48 @@ export function DispatchPage() {
     refetchInterval: 60_000,
   });
   const teamsQ = useActiveTeams();
-  const teams = useMemo(
-    () => ((teamsQ.data || []) as unknown as DispatchTeam[]).filter((t) => brand.showCleaner(t.locations?.map((l) => l.id)) && (locationId === 'all' || locationId === null || !t.locations?.length || t.locations.some((l) => l.id === locationId))),
-    [teamsQ.data, locationId, brand],
+  const activeTeams = useMemo(() => (teamsQ.data || []) as unknown as DispatchTeam[], [teamsQ.data]);
+  // A cleaner belongs to the view when their Launch27 profile lists this business and location.
+  const inView = useCallback(
+    (t: DispatchTeam) => brand.showCleaner(t.locations?.map((l) => l.id)) && (locationId === 'all' || locationId === null || !t.locations?.length || t.locations.some((l) => l.id === locationId)),
+    [locationId, brand],
   );
-  const availQ = useQuery({
-    // Weekly hours from a plain request; one-day changes (a day off, a short day) from a dated one.
-    // Asked separately so a refused dated request never makes a cleaner read as off.
-    queryKey: ['availability', date, teams.map((t) => t.id).join(',')],
-    queryFn: async () => {
-      const rows = await mapLimit(teams, 8, async (t) => {
-        const path = `/v1/staff/teams/${t.id}/availability`;
-        const [weekly, dated] = await Promise.all([
-          l27<AvailabilityRow[]>(path).catch(() => [] as AvailabilityRow[]),
-          l27<AvailabilityRow[]>(path, { from: date, to: date }).catch(() => [] as AvailabilityRow[]),
-        ]);
-        const list = (x: unknown) => (Array.isArray(x) ? (x as AvailabilityRow[]) : []);
-        return [...list(weekly).filter((r) => !r.date), ...list(dated).filter((r) => r.date && String(r.date).slice(0, 10) === date)];
-      });
-      return new Map(teams.map((t, i) => [t.id, rows[i]]));
-    },
-    enabled: teams.length > 0,
-    staleTime: 10 * 60_000,
-  });
-  const availability = availQ.data || new Map<number, AvailabilityRow[]>();
+  // The usual list (Launch27's active cleaners in view): who the suggestions are drawn from.
+  const teams = useMemo(() => activeTeams.filter(inView), [activeTeams, inView]);
 
   const bookings = useMemo(
     () => (bookingsQ.data || []).filter((b) => b.active !== false && brand.showLocation(b.location?.id, b.location?.name) && (locationId === 'all' || locationId === null || b.location?.id === locationId)),
     [bookingsQ.data, locationId, brand],
   );
+  // The rows: the usual list, plus anyone else on one of the day's bookings (inactive in Launch27,
+  // or listed under another location). Before, their bookings had no row and dropped off the board.
+  const boardList = useMemo(() => boardTeams(activeTeams, inView, bookings), [activeTeams, inView, bookings]);
+  const extraTeams = useMemo(() => boardList.filter((x) => x.why).map((x) => x.team), [boardList]);
+  const rowTeams = useMemo(() => boardList.map((x) => x.team), [boardList]);
+
+  const availQ = useQuery({
+    queryKey: ['availability', date, teams.map((t) => t.id).join(',')],
+    queryFn: () => loadHours(teams, date),
+    enabled: teams.length > 0,
+    staleTime: 10 * 60_000,
+  });
+  // The added rows are asked for on their own, so a new one never re-reads everybody's hours.
+  const extraAvailQ = useQuery({
+    queryKey: ['availability', 'extra', date, extraTeams.map((t) => t.id).join(',')],
+    queryFn: () => loadHours(extraTeams, date),
+    enabled: extraTeams.length > 0 && teamsQ.isSuccess,
+    staleTime: 10 * 60_000,
+  });
+  const hours = useMemo(() => {
+    const a = availQ.data || NO_HOURS;
+    const b = extraTeams.length ? extraAvailQ.data || NO_HOURS : NO_HOURS;
+    return { byTeam: new Map([...a.byTeam, ...b.byTeam]), failed: new Set([...a.failed, ...b.failed]) };
+  }, [availQ.data, extraAvailQ.data, extraTeams.length]);
+  const availability = hours.byTeam;
+
   const board = useMemo(() => buildBoard(bookings, availability, date, now), [bookings, availability, date, now]);
   // Approximate driving per cleaner for the day (home → jobs → home).
-  const routesByTeam = useMemo(() => new Map(buildRoutes(bookings, teams).map((r) => [r.team.id, r])), [bookings, teams]);
+  const routesByTeam = useMemo(() => new Map(buildRoutes(bookings, rowTeams).map((r) => [r.team.id, r])), [bookings, rowTeams]);
 
   const q = search.trim().toLowerCase();
   const matches = (b: DispatchBooking) => !q || [b.id, b.user?.name, b.address?.full_address, b.address?.city].join(' ').toLowerCase().includes(q);
@@ -188,18 +222,22 @@ export function DispatchPage() {
   const unassigned = (board.get(null) || []).filter((bl) => !isProjected(bl.booking) && matches(bl.booking));
   const projectedUnassigned = (board.get(null) || []).filter((bl) => isProjected(bl.booking)).length;
 
-  const rows = useMemo(() => {
-    const list = teams
-      .map((team) => {
-        const blocks = board.get(team.id) || [];
-        const win = workingWindow(availability.get(team.id), date);
-        return { team, blocks, win, bookedMin: blocks.reduce((s, b) => s + (b.end - b.start), 0) };
-      })
-      .filter((r) => showAll || r.blocks.length || (r.win && r.win !== 'off'))
-      .filter((r) => !q || cleanName(r.team.title).toLowerCase().includes(q) || r.blocks.some((b) => matches(b.booking)));
+  const nameHit = (t: DispatchTeam) => cleanName(t.title).toLowerCase().includes(q);
+  const { rows, hidden } = useMemo(() => {
+    const all = boardList.map(({ team, why }) => {
+      const blocks = board.get(team.id) || [];
+      const win = workingWindow(availability.get(team.id), date);
+      // Hours that couldn't be read are not "no hours": the row stays and says so.
+      return { team, why: teamsQ.isSuccess ? why : null, blocks, win, hoursUnknown: !win && hours.failed.has(team.id), bookedMin: blocks.reduce((s, b) => s + (b.end - b.start), 0) };
+    });
+    // Off or no hours, and nothing booked: left off unless "Show cleaners who are off" is ticked.
+    // They are named under the board with the reason (lib/dispatchRows).
+    const split = splitRows(all, showAll);
+    const list = split.shown.filter((r) => !q || nameHit(r.team) || r.blocks.some((b) => matches(b.booking)));
     // Female first A–Z unless the person picked another order (lib/dispatchOrder).
-    return sortRows(list, order);
-  }, [teams, board, availability, date, showAll, q, order]);
+    return { rows: sortRows(list, order), hidden: split.hidden.filter((h) => !q || nameHit(h.row.team)).sort((a, b) => cleanName(a.row.team.title).localeCompare(cleanName(b.row.team.title))) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- nameHit and matches only read q
+  }, [boardList, board, availability, hours.failed, teamsQ.isSuccess, date, showAll, q, order]);
 
   const stats = useMemo(() => {
     const all = [...board.values()].flat();
@@ -313,6 +351,11 @@ export function DispatchPage() {
     dragRef.current = null;
     if (!d || d.fromTeamId === team.id) return;
     if (d.booking.teams?.some((t) => t.id === team.id)) return;
+    // A cleaner who is not active in Launch27 has a row only so their bookings can be seen.
+    if (!activeTeams.some((t) => t.id === team.id)) {
+      setToast({ ok: false, text: `${cleanName(team.title)} is not active in Launch27, so a visit can't be given to them here.` });
+      return;
+    }
     setPending({ booking: d.booking, toTeam: team, fromTeamId: d.fromTeamId });
   };
 
@@ -384,6 +427,7 @@ export function DispatchPage() {
       {pairsQ.isError && <div className="warn small">"Do not pair" tags couldn't be checked just now, so pairs aren't flagged on this page. Check the cleaners' tags before putting two on one visit.</div>}
       {loading && <div className="muted">Loading the day…</div>}
       {bookingsQ.error && <div className="error">{(bookingsQ.error as Error).message}</div>}
+      {teamsQ.isError && <div className="error">The list of cleaners couldn't be read from Launch27, so only cleaners on a booking this day are shown. Reload to try again.</div>}
 
       {!loading && (
         <>
@@ -441,7 +485,7 @@ export function DispatchPage() {
               </div>
             </div>
             {rows.length === 0 && <div className="muted small tl-empty">No cleaners working this day{locationId !== 'all' ? ' in this location' : ''}.</div>}
-            {rows.map(({ team, blocks, win, bookedMin }) => (
+            {rows.map(({ team, why, blocks, win, hoursUnknown, bookedMin }) => (
               <div
                 key={team.id}
                 className={`tl-row ${dropRow === team.id ? 'drop' : ''}`}
@@ -456,9 +500,16 @@ export function DispatchPage() {
                 <div className="tl-name">
                   <span className="dot" style={{ background: team.bg_color || '#ccc' }} />
                   <span className="tl-name-text">
-                    {cleanName(team.title)}
+                    <span className="tl-name-line">
+                      <span className="tl-name-title">{cleanName(team.title)}</span>
+                      {why && (
+                        <span className="chip warn tl-why" title={whyTitle({ team, why })}>
+                          {WHY_TEXT[why]}
+                        </span>
+                      )}
+                    </span>
                     <span className="muted small">
-                      {win === 'off' ? 'Day off' : win ? fmtWindow(win) : 'No hours set'} · {blocks.length} job{blocks.length === 1 ? '' : 's'} · {(bookedMin / 60).toFixed(1)}h
+                      {win === 'off' ? 'Day off' : win ? fmtWindow(win) : hoursUnknown ? "Hours couldn't be read" : 'No hours set'} · {blocks.length} job{blocks.length === 1 ? '' : 's'} · {(bookedMin / 60).toFixed(1)}h
                       {routesByTeam.get(team.id)?.km ? ` · ~${fmtKm(routesByTeam.get(team.id)!.km)}` : ''}
                     </span>
                   </span>
@@ -503,6 +554,30 @@ export function DispatchPage() {
               </div>
             ))}
           </div>
+
+          {hidden.length > 0 && (
+            <details className="card dispatch-hidden" open={!!q}>
+              <summary>
+                {q ? `${hidden.length} matching cleaner${hidden.length === 1 ? ' is' : 's are'} not on the board` : `${hidden.length} cleaner${hidden.length === 1 ? '' : 's'} not on the board`}: nothing booked, and off or no hours this day
+                <button
+                  className="link"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setShowAll(true);
+                  }}
+                >
+                  Show them
+                </button>
+              </summary>
+              <ul className="dispatch-hidden-list small">
+                {hidden.map(({ row, why }) => (
+                  <li key={row.team.id}>
+                    {cleanName(row.team.title)} <span className="muted">({OFF_TEXT[why]})</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </>
       )}
 
