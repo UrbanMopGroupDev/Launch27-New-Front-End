@@ -3,6 +3,7 @@
 
 import { TIMEZONE } from '../format';
 import { cleanerAvoids, homeClash, homeFacts, petsAnswer } from './cleanerPrefs';
+import { noArea } from './dispatchArea';
 
 type BookedItem = { id?: number; name?: string; quantity?: number };
 
@@ -237,5 +238,5 @@ export function rankCandidates(
       }
       return { team, fit, note, km: distanceKm(team, booking.address || {}), bookedMin, homeClash: homeClash(cleanerAvoids(team.tags_info || []), home) };
     })
-    .sort((a, b) => rank(a) - rank(b) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
+    .sort((a, b) => rank(a) - rank(b) || Number(noArea(a.team)) - Number(noArea(b.team)) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
 }
