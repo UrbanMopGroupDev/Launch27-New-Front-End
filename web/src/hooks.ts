@@ -11,6 +11,11 @@ export function useCanWrite() {
   return !!useMe().data?.allowWrites;
 }
 
+/** The length (hours) from which a booking calls for two cleaners; 0 while unknown or switched off. */
+export function useTwoCleanerHours() {
+  return useMe().data?.twoCleanerHours || 0;
+}
+
 export interface Location {
   id: number;
   name: string;

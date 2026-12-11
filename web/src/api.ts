@@ -68,6 +68,8 @@ export interface Me {
   env?: 'development' | 'staging' | 'production';
   l27Mode?: 'live' | 'mock';
   notificationsMode?: 'live' | 'sandbox';
+  /** A booking this many hours or longer calls for two cleaners (0: the length rule is off). */
+  twoCleanerHours?: number;
   features?: { utilization?: boolean; kpi?: boolean };
 }
 

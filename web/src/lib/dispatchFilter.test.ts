@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { DispatchBooking } from './dispatch';
-import { isRecurring, matchedFirst, showsBooking, teamLabel, teamNote } from './dispatchFilter';
+import { isRecurring, matchedFirst, shortOn, showsBooking, teamLabel, teamNote } from './dispatchFilter';
 
 const booking = (over: Partial<DispatchBooking> = {}): DispatchBooking => ({ id: 1, service_date: '2026-12-12T14:00:00Z', duration: 120, teams: [], ...over }) as DispatchBooking;
 const ada = { id: 1, title: '(F) Ada Example', hours: 2, share: 22 };
@@ -56,5 +56,37 @@ describe('team or solo', () => {
     expect(teamNote(booking({ teams: [ada, ben] }), 1, name)).toBe('Team of 2: with Ben Test');
     expect(teamNote(booking({ teams: [ada, ben] }), 2, name)).toBe('Team of 2: with Ada Example');
     expect(teamNote(booking({ teams: [ada, { id: 5, title: '', hours: 2, share: 22 }] }), 1, name)).toBe('Team of 2: with Cleaner #5');
+  });
+});
+
+describe('short a cleaner', () => {
+  const name = (t = '') => t.replace(/^\(\w\)\s*/, '');
+  const before = Date.parse('2026-12-12T12:00:00Z'); // two hours before the booking starts
+  const after = Date.parse('2026-12-13T12:00:00Z'); // the day after
+  const forTwo = { services: [{ id: 1, name: 'Hourly Cleaning', hourly: { quantity: 2, minutes: 120 } }] };
+
+  test('booked for two with one on it: the marker says "needs 2"', () => {
+    expect(teamLabel(booking({ ...forTwo, teams: [ada] }), 5, before)).toBe('Solo · needs 2');
+    expect(teamLabel(booking({ ...forTwo, teams: [ada, ben] }), 5, before)).toBe('Team of 2');
+    expect(teamLabel(booking({ ...forTwo }), 5, before)).toBeNull();
+    expect(teamNote(booking({ ...forTwo, teams: [ada] }), 1, name, 5, before)).toBe('Solo. Short a cleaner: 1 of 2 (booked for 2 cleaners)');
+  });
+
+  test('a long booking with one cleaner, from the length set on the server', () => {
+    expect(teamLabel(booking({ duration: 360, teams: [ada] }), 5, before)).toBe('Solo · needs 2');
+    expect(teamNote(booking({ duration: 360, teams: [ada] }), 1, name, 5, before)).toBe('Solo. Short a cleaner: 1 of 2 (5 hours or longer)');
+    expect(teamLabel(booking({ duration: 240, teams: [ada] }), 5, before)).toBe('Solo');
+    expect(teamLabel(booking({ duration: 360, teams: [ada] }), 0, before)).toBe('Solo');
+  });
+
+  test('a visit that is over is left alone', () => {
+    expect(shortOn(booking({ ...forTwo, teams: [ada] }), 5, after)).toBeNull();
+    expect(teamLabel(booking({ ...forTwo, teams: [ada] }), 5, after)).toBe('Solo');
+  });
+
+  test('the Short a cleaner filter picks them out', () => {
+    expect(showsBooking(booking({ ...forTwo, teams: [ada] }), 'short', 5, before)).toBe(true);
+    expect(showsBooking(booking({ teams: [ada] }), 'short', 5, before)).toBe(false);
+    expect(showsBooking(booking(), 'short', 5, before)).toBe(false);
   });
 });
