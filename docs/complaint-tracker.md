@@ -16,6 +16,11 @@ works today's complaints. Neither reads or changes the other's tables.
 > time, deliberately, after the move. Still on: the 15-minute copy of Kustomer, and cleaner,
 > customer and staff names linked to real records (the fields look the same, as dropdowns).
 
+> **Complaint engine demo (dev and QA only).** Each open complaint shows a "Complaint engine" card:
+> the replies to choose from (Recommended, Alternative, Not recommended, Not allowed here), each
+> with its email written, and Send. Sample numbers, never in production:
+> [complaint-engine-demo.md](complaint-engine-demo.md).
+
 ## Complaint tracking (`/complaint-tracking`)
 
 | Part | Where |

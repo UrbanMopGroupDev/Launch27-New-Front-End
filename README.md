@@ -43,6 +43,7 @@ real messages; only production touches the real Launch27.
 | [docs/kustomer-migration.md](docs/kustomer-migration.md) | Kustomer history: encrypted export, dry-run matching report, the import (every conversation onto someone's Story) |
 | [docs/kustomer-routing.md](docs/kustomer-routing.md) | Queues, routing rules and teams taken from Kustomer: rule order, how conditions translate, what was left out |
 | [docs/service-areas.md](docs/service-areas.md) | Who is offered for a visit: only cleaners who work in the visit's Launch27 location (Find a Slot, planner suggestions, Dispatch), and how the ones left out are shown |
+| [docs/complaint-engine-demo.md](docs/complaint-engine-demo.md) | Complaint engine demo (dev and QA only): on a complaint, the replies to choose from with their emails written, and Send; sample numbers, never in production |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failed deploys, health checks, sign-in problems |
 | [docs/dispatch-distance.md](docs/dispatch-distance.md) | Dispatch board: a cleaner's distance is measured from their job before the booking (else home), and a drive longer than the gap is marked tight |
 | [docs/cleaner-preferences.md](docs/cleaner-preferences.md) | Cleaners' own pet and smoking rules from their Launch27 tags, checked against the booking's Any Pets? answer and the client's tags |

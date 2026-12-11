@@ -46,6 +46,9 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
     if (tracker.extras) r.get('/tracker/credits', h(async (req, res) => res.json(await tracker.decisions.credits({ status: req.query.status || null }))));
     if (tracker.extras) r.post('/tracker/credits/:id', h(async (req, res) => found(res, await tracker.decisions.setCredit(req.user, id(req), req.body || {}))));
     if (tracker.extras) r.get('/tracker/complaints/:id/guidance', h(async (req, res) => found(res, await tracker.guidance(id(req)))));
+    // The Complaint engine demo (dev and QA): the replies to choose from, and sending one.
+    if (tracker.engine?.on) r.get('/tracker/complaints/:id/engine', h(async (req, res) => found(res, await tracker.engine.forRecord(id(req)))));
+    if (tracker.engine?.on) r.post('/tracker/complaints/:id/engine/send', h(async (req, res) => found(res, await tracker.engine.send(req.user, id(req), req.body || {}))));
     r.get('/tracker/high-complainers', h(async (req, res) => res.json(await tracker.highComplainers({ include: req.query.include === 'all' ? 'all' : 'high' }))));
     r.get('/tracker/complaints/:id/customer', h(async (req, res) => found(res, await tracker.customerProfile(id(req)))));
     r.get('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.get(id(req)))));
