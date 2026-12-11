@@ -44,8 +44,10 @@ real messages; only production touches the real Launch27.
 | [docs/kustomer-routing.md](docs/kustomer-routing.md) | Queues, routing rules and teams taken from Kustomer: rule order, how conditions translate, what was left out |
 | [docs/service-areas.md](docs/service-areas.md) | Who is offered for a visit: only cleaners who work in the visit's Launch27 location (Find a Slot, planner suggestions, Dispatch), and how the ones left out are shown |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Failed deploys, health checks, sign-in problems |
+| [docs/dispatch-distance.md](docs/dispatch-distance.md) | Dispatch board: a cleaner's distance is measured from their job before the booking (else home), and a drive longer than the gap is marked tight |
 | [docs/cleaner-preferences.md](docs/cleaner-preferences.md) | Cleaners' own pet and smoking rules from their Launch27 tags, checked against the booking's Any Pets? answer and the client's tags |
 | [docs/kpi.md](docs/kpi.md) | KPI scorecard: metric definitions, sources, refresh schedule, how to add a brand |
+| [docs/do-not-pair.md](docs/do-not-pair.md) | Cleaners tagged "Do not pair with …": how the tag is matched, the Dispatch warning, the Data check |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
 
 ## Setup
@@ -122,6 +124,7 @@ inside a conversation.
 | Inbox (`/inbox`) | Three panes: work list (opens on All; Mine and Unassigned tabs; Late and Mentions when they have something; a queue picker; sort, time range and more filters; rows grouped by day; **New conversation**; **Select** to mark several done), the conversation (**Everything with them**: texts, calls and emails in one timeline, or this thread only; long messages folded; email files downloaded from Gmail), and the customer or cleaner details, which can be folded away (phones show one pane at a time) |
 | Customer 360 | Health strip (frequency, lifetime spend, cleans, cancellations, last rating, risk flag), next or pinned booking with live en-route/check-in status and lateness, booking tabs, ratings and cleaners they liked or didn't, card on file, home notes, all conversations |
 | Cleaner 360 | Today's bookings with time tracking, availability, rating and happy %, late check-ins in 30 days, unhappy comments, quick texts (ask for ETA, confirm arrival) |
+| Pinned notes | The team's notes on a customer or cleaner, at the top of the customer profile, booking page, inbox side panel, cleaner profile and Dispatch booking panel. Add, edit, unpin, delete (with who and when). Kustomer's pinned notes come over in Support settings › Kustomer migration, step 5 ([docs/kustomer-migration.md](docs/kustomer-migration.md)). Platform only: nothing goes to Launch27 |
 | Booking actions | From the pinned booking: edit/reschedule (booking form), cancel, restore, new booking, text the assigned cleaner. Each change is logged on the conversation |
 | Composer | Reply by text or email from any UrbanMop identity, "/" for saved replies with `{{first_name}}`, internal notes with @mentions, SMS segment count, drafts kept per conversation, STOP-blocked numbers refused |
 | Work handling | Push routing to available agents, claim (race-safe), assign, move queue, snooze, done with who/reason/outcome, complaint record with cost to us |

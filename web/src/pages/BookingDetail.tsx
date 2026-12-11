@@ -8,6 +8,7 @@ import { BookingActions } from '../components/BookingActions';
 import { BookingChanges } from '../components/BookingChanges';
 import { CallButton } from '../components/CallButton';
 import { CustomerTags } from '../components/CustomerTags';
+import { PinnedNotes } from '../components/PinnedNotes';
 import { Icon } from '../components/Icon';
 import { Avatar, Stepper } from '../inbox/Customer360';
 import { inbox } from '../inbox/api';
@@ -140,6 +141,12 @@ export function BookingDetailPage() {
         </div>
       </section>
       {error && <div className="error">{error}</div>}
+
+      {b.user?.id && (
+        <section className="card pn-card">
+          <PinnedNotes customerId={b.user.id} who={b.user.name?.split(' ')[0]} />
+        </section>
+      )}
 
       <div className="c360-cols">
         <div className="c360-main">
