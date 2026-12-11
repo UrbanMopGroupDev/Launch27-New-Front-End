@@ -642,7 +642,9 @@ function BookingDrawer({
   const blocks = [...board.values()].flat().filter((x) => bookingKey(x.booking) === bookingKey(b));
   const start = blocks[0]?.start ?? localStart(b);
   // Don't suggest accounts that aren't working cleaners (hiring/test placeholders, on hold).
-  const suggestable = useMemo(() => teams.filter((t) => !/hiring|do not archive|\btest\b|on hold/i.test(t.title)), [teams]);
+  // Excluded from schedule in Launch27: not suggested until put back (named under the list).
+  const excludedOut = useMemo(() => teams.filter((t) => t.options?.excluded_from_spots), [teams]);
+  const suggestable = useMemo(() => teams.filter((t) => !t.options?.excluded_from_spots && !/hiring|do not archive|\btest\b|on hold/i.test(t.title)), [teams]);
   const candidates = useMemo(() => rankCandidates(b, suggestable, board, availability, date), [b, suggestable, board, availability, date]);
   const shown = showAll ? candidates : candidates.slice(0, 6);
   // Nobody is dropped silently: say how many work in another area.
@@ -844,6 +846,11 @@ function BookingDrawer({
             </button>
           )}
           {elsewhere && <p className="muted small">{elsewhere}</p>}
+          {excludedOut.length > 0 && (
+            <p className="muted small">
+              Not suggested: {excludedOut.map((t) => cleanName(t.title)).join(', ')} (excluded from schedule in Launch27). Put them back from their availability calendar.
+            </p>
+          )}
           <p className="muted small">{canWrite ? 'Changes only this visit. Launch27 notifies the cleaner.' : 'Editing is off, so these are suggestions only.'}</p>
         </>
       )}

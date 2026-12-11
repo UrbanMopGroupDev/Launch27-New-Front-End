@@ -1,6 +1,7 @@
 // Scheduling planner: sync from Launch27 (read-only), detect changes, answer the screens.
 // Writes (assigning a cleaner) go to Launch27 with the signed-in user's own login.
 import { SAMPLE_VERSION } from '../mock/launch27.js';
+import { VERIFIED, excludeRequest, weeklyRequest } from './availability.js';
 import { torontoInstant } from '../reports/raise.js';
 import { avoidsList, homeClash, homeFacts, petsAnswer } from './home-prefs.js';
 import { UTILIZATION } from '../reports/utilization-config.js';
@@ -243,6 +244,18 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
   }
 
   const windowFor = (c, d) => workingWindow(c.availability, d, unavailable.get(c.id));
+  // A date's one-off change in Launch27, against the usual weekly hours: 'off' (a day off on a usual
+  // working day), 'changed' (other hours that day) or null. Days off saved from the portal live there.
+  const dateChange = (c, d) => {
+    const rows = c.availability || [];
+    if (!rows.some((r) => r.date && String(r.date).slice(0, 10) === d)) return null;
+    const usual = workingWindow(rows.filter((r) => !r.date), d);
+    const w = workingWindow(rows, d);
+    if (!w) return usual ? { kind: 'off' } : null;
+    return !usual || hoursText(w) !== hoursText(usual) ? { kind: 'changed', hours: hoursText(w), usual: usual ? hoursText(usual) : null } : null;
+  };
+  // Off that day: marked in the portal (before days off went to Launch27) or a day off in Launch27.
+  const dayOff = (c, d) => !!unavailable.get(c.id)?.has(d) || dateChange(c, d)?.kind === 'off';
   const busyFor = (s) => (id, d) => (s.busy.get(`${id}|${d}`) || []).map((v) => ({ start: v.start, end: v.end, lat: v.lat, lng: v.lng, key: v.key }));
   // `days` (a Set of weekdays, 0 = Sunday) limits both to those weekdays; left out, every day counts.
   const OPERATING_DAYS = new Set(UTILIZATION.operatingDays);
@@ -661,6 +674,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
   }
 
   // ---------- reads ----------
+  const EXCLUDED = 'Excluded from schedule in Launch27';
   async function need() {
     const s = await load();
     if (!s) throw Object.assign(new Error('The schedule has not been loaded yet. It loads automatically within a few minutes, or click "Refresh now".'), { status: 409 });
@@ -671,7 +685,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
   const areasKnown = (s) => s.cleaners.some((c) => (c.location_ids || []).length);
   // Cleaners who can be suggested for this visit: the ones who work in its Launch27 location.
   const cleanersFor = (s, v) => (v?.location_id && areasKnown(s) ? s.cleaners.filter((c) => worksIn(c, [v.location_id])) : s.cleaners);
-  const cleanerOut = (c) => ({ id: c.id, location_ids: c.location_ids || [], lat: c.lat, lng: c.lng, name: c.name, status: c.status, status_label: STATUS_LABEL[c.status], assignable: c.assignable, is_new: c.isNew, gender: c.gender, hours_type: c.hoursType, color: c.color, area: c.area, phone: c.phone, weekly_hours: c.weekly_hours, tags: c.tags, rules: c.rules, stars: c.stars ?? null, ratings_count: c.ratings_count ?? null, created_at: c.created_at ?? null, share: c.share ?? null });
+  const cleanerOut = (c) => ({ id: c.id, location_ids: c.location_ids || [], lat: c.lat, lng: c.lng, name: c.name, status: c.status, status_label: STATUS_LABEL[c.status], assignable: c.assignable, excluded: !!c.excluded, is_new: c.isNew, gender: c.gender, hours_type: c.hoursType, color: c.color, area: c.area, phone: c.phone, weekly_hours: c.weekly_hours, tags: c.tags, rules: c.rules, stars: c.stars ?? null, ratings_count: c.ratings_count ?? null, created_at: c.created_at ?? null, share: c.share ?? null });
 
   async function status() {
     const last = await latestRun();
@@ -749,7 +763,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         const visits = (s.busy.get(`${c.id}|${d}`) || []).slice().sort((a, b) => a.start - b.start);
         const w = windowFor(c, d);
         const gaps = d < s.today ? [] : openGaps(w, visits, 120).map(([a, b]) => ({ start: a, end: b, label: `${clock(a)}–${clock(b)}`, hours: Math.round((b - a) / 6) / 10 }));
-        return { date: d, past: d < s.today, off: !w, unavailable: !!unavailable.get(c.id)?.has(d), hours: w ? `${clock(w[0])}–${clock(w[1])}` : null, visits: visits.map((v) => visitOut(s, v)), gaps };
+        return { date: d, past: d < s.today, off: !w, unavailable: dayOff(c, d), hours: w ? `${clock(w[0])}–${clock(w[1])}` : null, visits: visits.map((v) => visitOut(s, v)), gaps };
       });
       const booked = bookedHours(s, c.id, from, addDays(from, 6));
       return { cycle: cycleWeek(from), from, to: addDays(from, 6), booked: Math.round(booked * 10) / 10, capacity: Math.round(capacityHours(c, from, addDays(from, 6)) * 10) / 10, cells };
@@ -1049,6 +1063,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       if (weekdays?.length && !weekdays.includes(weekday(d))) continue;
       for (const c of pool) {
         if (!c.assignable) continue;
+        if (c.excluded) continue; // excluded from schedule in Launch27: listed in excluded_out
         const w = windowFor(c, d);
         if (!w) continue;
         const gaps = openGaps(w, busyAt(c.id, d), dur);
@@ -1088,6 +1103,8 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     }
     return {
       place_known: place.lat != null,
+      // Cleaners this search could not offer because they are excluded from the schedule in Launch27.
+      excluded_out: pool.filter((c) => c.assignable && c.excluded).map((c) => ({ id: c.id, name: c.name, reason: EXCLUDED })),
       kind: k,
       frequency: FREQ_LABEL[k],
       // Cleaners not offered because of their own pet or smoking rule, and what is known about the home.
@@ -1203,6 +1220,34 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     return { cleaner: c.name, day, unavailable: on, affected };
   }
 
+  // ---------- the whole team's availability, day by day (Contacts › Cleaners) ----------
+  // From the planner's copy (Launch27's weekly hours and one-off changes, portal marks): per
+  // cleaner and day, 'work' (usual hours), 'changed' (other hours that date), 'off' (a day off)
+  // or 'none' (not a working day), with the hours booked.
+  async function teamAvailability({ from = null, days = 14 } = {}) {
+    const s = await need();
+    const t = s.today;
+    const start = /^\d{4}-\d{2}-\d{2}$/.test(String(from || '')) ? String(from) : t;
+    const n = Math.min(Math.max(Number(days) || 14, 1), 28);
+    const dates = Array.from({ length: n }, (_, i) => addDays(start, i));
+    const cleaners = s.cleaners.map((c) => {
+      const out = dates.map((d) => {
+        const w = windowFor(c, d);
+        const booked = (s.busy.get(`${c.id}|${d}`) || []).reduce((m, v) => m + v.duration / Math.max(v.team_ids.length, 1), 0);
+        const ch = dateChange(c, d);
+        const state = dayOff(c, d) ? 'off' : w ? (ch?.kind === 'changed' ? 'changed' : 'work') : 'none';
+        return { date: d, state, hours: w ? hoursText(w) : null, usual: ch?.usual ?? null, capacity_h: w ? Math.round(openMinutes(w) / 6) / 10 : 0, booked_h: Math.round(booked / 6) / 10 };
+      });
+      const week = out.slice(0, 7);
+      return {
+        id: c.id, name: c.name, status: c.status, status_label: STATUS_LABEL[c.status], assignable: c.assignable, excluded: !!c.excluded, phone: c.phone || null, color: c.color, area: c.area || null,
+        week: { booked_h: Math.round(week.reduce((m, x) => m + x.booked_h, 0) * 10) / 10, capacity_h: Math.round(week.reduce((m, x) => m + x.capacity_h, 0) * 10) / 10, days_off: week.filter((x) => x.state === 'off').length },
+        days: out,
+      };
+    }).sort((a, b) => Number(b.assignable) - Number(a.assignable) || a.name.localeCompare(b.name));
+    return { today: t, taken_at: s.taken_at, dates, cleaners };
+  }
+
   // ---------- one cleaner's availability, read and changed in Launch27 (docs/availability.md) ----------
   const availPath = (id) => `/v1/staff/teams/${Number(id)}/availability`;
   const hm = (t) => (t ? String(t).slice(0, 5) : null);
@@ -1217,16 +1262,18 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
 
   /** Launch27's rows for one cleaner, read now: the weekly hours and the one-off changes from..to. */
   async function readAvailability(cleanerId, from, to, bearer) {
-    const [weekly, dated] = await Promise.all([get(bearer, availPath(cleanerId)), get(bearer, availPath(cleanerId), { from, to })]);
+    // Time-off notes ("Doctor's appointment") are shown, not required: a refused read leaves them out.
+    const [weekly, dated, notes] = await Promise.all([get(bearer, availPath(cleanerId)), get(bearer, availPath(cleanerId), { from, to }), get(bearer, `${availPath(cleanerId)}/notes`, { from, to }).catch(() => [])]);
     const list = (x) => (Array.isArray(x) ? x : []);
     return {
+      notes: list(notes).filter((n) => n?.start_date && n?.end_date).map((n) => ({ id: n.id ?? null, start_date: String(n.start_date).slice(0, 10), end_date: String(n.end_date).slice(0, 10), note: String(n.note || '') })),
       weekly: list(weekly).filter((r) => !r.date).map((r) => ({ weekday: Number(r.weekday), dayoff: !!r.dayoff, start_time: hm(r.start_time), end_time: hm(r.end_time) })),
       dated: list(dated).filter((r) => r.date && String(r.date).slice(0, 10) >= from && String(r.date).slice(0, 10) <= to).map(datedRow),
     };
   }
 
   /** One cleaner's days from..to: their hours, how they came about, and their visits (from the planner's copy). */
-  async function availabilityDays(cleanerId, from, to, { weekly, dated }) {
+  async function availabilityDays(cleanerId, from, to, { weekly, dated, notes = [] }) {
     const s = await need();
     const c = s.byId.get(Number(cleanerId));
     const off = unavailable.get(Number(cleanerId)) || new Set();
@@ -1247,6 +1294,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         kind: change && !same ? (w ? 'changed' : 'day_off') : usualW || w ? 'usual' : 'off',
         change,
         portal_off: off.has(d),
+        notes: notes.filter((n) => n.start_date <= d && n.end_date >= d).map((n) => n.note).filter(Boolean),
         booked_h: Math.round(visits.reduce((m, v) => m + v.duration / Math.max(v.cleaners.length, 1), 0) / 6) / 10,
         visits,
       });
@@ -1293,6 +1341,77 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     return saved;
   }
 
+  /**
+   * One write to Launch27 for the availability screens: refused while writes are off, and against
+   * the live Launch27 while the request isn't yet checked against a recording of Launch27's own
+   * save (kind: 'weekly' or 'exclude'). Logged like every write.
+   */
+  async function l27Write({ method, path, body }, bearer, email, source, kind = null) {
+    const logWrite = (entry) => (writes ? writes.record({ email, source, method, path, ...entry }) : Promise.resolve());
+    if (!config.allowWrites) {
+      await logWrite({ outcome: 'blocked', status: 403, body });
+      throw Object.assign(new Error('Writes to Launch27 are turned off here'), { status: 403 });
+    }
+    if (kind && !VERIFIED[kind] && config.l27Mode !== 'mock') {
+      await logWrite({ outcome: 'blocked', status: 409, body, error: 'request not yet checked against a recording of Launch27' });
+      throw Object.assign(new Error("This save isn't switched on for the live Launch27 yet: it waits for a recording of Launch27's own save. Change it in Launch27 for now."), { status: 409, code: 'needs_recording' });
+    }
+    let res;
+    try {
+      res = await fetchImpl(`${config.l27BaseUrl}${path}`, { method, headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+    } catch (err) {
+      await logWrite({ outcome: 'failed', body, error: err.message });
+      throw Object.assign(new Error(`Launch27 didn't answer: ${err.message}`), { status: 502 });
+    }
+    const answer = await res.json().catch(() => null);
+    await logWrite({ outcome: res.ok ? 'done' : 'refused', status: res.status, body, error: res.ok ? null : `Launch27 answered ${res.status}${answer?.error ? `: ${answer.error}` : ''}` });
+    if (!res.ok) throw Object.assign(new Error(`Launch27 refused the change (${res.status})${answer?.error ? `: ${answer.error}` : ''}`), { status: 502 });
+    return answer;
+  }
+
+  /** Visits from today on (planner's copy) that new weekly hours would leave outside the cleaner's hours. */
+  async function weeklyAffected(cleanerId, weeklyRows) {
+    const s = await need();
+    const c = s.byId.get(Number(cleanerId));
+    if (!c) return [];
+    const rows = [...weeklyRows.map((r) => ({ ...r, date: null })), ...(c.availability || []).filter((r) => r.date)];
+    const out = [];
+    for (let d = s.today; d <= addDays(s.today, AHEAD_DAYS); d = addDays(d, 1)) {
+      const w = workingWindow(rows, d, unavailable.get(c.id));
+      for (const v of s.busy.get(`${c.id}|${d}`) || []) {
+        if (!w || !fits(w, v.start, v.end)) out.push({ date: d, time: clock(v.start), end: clock(v.end), customer: v.customer, booking_id: v.id ?? null });
+      }
+    }
+    return out.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+  }
+
+  /** Save the usual weekly hours in Launch27 (Default Availability); the planner's copy takes them at once. */
+  async function saveWeekly(cleanerId, weeklyRows, bearer, email = null) {
+    await l27Write(weeklyRequest(cleanerId, weeklyRows), bearer, email, 'cleaner weekly hours', 'weekly');
+    const s = await load();
+    const c = s?.byId.get(Number(cleanerId));
+    if (c) {
+      c.availability = [...weeklyRows.map((r) => ({ id: null, date: null, ...r })), ...(c.availability || []).filter((r) => r.date)];
+      c.weekly_hours = weeklyHours(c.availability);
+      await db.tx((q) => recordChanges(q, problems(s))).catch(() => {});
+    }
+    return weeklyRows;
+  }
+
+  /** Exclude a cleaner from the schedule (Launch27's booking spots), or put them back. */
+  async function setExcluded(cleanerId, excluded, bearer, email = null) {
+    await l27Write(excludeRequest(cleanerId, excluded), bearer, email, 'exclude from schedule', 'exclude');
+    const s = await load();
+    const c = s?.byId.get(Number(cleanerId));
+    if (c) c.excluded = !!excluded;
+    return { excluded: !!excluded };
+  }
+
+  /** Whether a cleaner is excluded from the schedule, as last read from Launch27. */
+  async function isExcluded(cleanerId) {
+    return !!(await need()).byId.get(Number(cleanerId))?.excluded;
+  }
+
   // Everything the cleaner profile needs from the planner's stored schedule.
   async function cleanerProfile(cleanerId) {
     const s = await need();
@@ -1307,7 +1426,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       const d = addDays(weekStart, (wd + 6) % 7);
       const w = windowFor(c, d);
       const booked = (s.busy.get(`${c.id}|${d}`) || []).reduce((m, v) => m + v.duration, 0);
-      return { date: d, day: DAYNAME[wd], past: d < t, working: !!w, unavailable: !!unavailable.get(c.id)?.has(d), capacity_h: w ? Math.round(openMinutes(w) / 6) / 10 : 0, booked_h: Math.round(booked / 6) / 10 };
+      return { date: d, day: DAYNAME[wd], past: d < t, working: !!w, unavailable: dayOff(c, d), capacity_h: w ? Math.round(openMinutes(w) / 6) / 10 : 0, booked_h: Math.round(booked / 6) / 10 };
     });
     // Today: their day in order, with drive estimates between visits and any problems.
     const w0 = windowFor(c, t);
@@ -1337,13 +1456,23 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       else groups.push({ label, days: [DAYNAME[wd]] });
     }
     const hours = groups.map((g) => ({ days: g.days.length > 2 ? `${g.days[0]} – ${g.days.at(-1)}` : g.days.join(', '), label: g.label }));
-    const daysOff = [...(unavailable.get(c.id) || [])].filter((d) => d >= t).sort();
+    // Upcoming days off (portal marks and Launch27) and dates with other hours, next 8 weeks.
+    const daysOff = [];
+    const changedDays = [];
+    for (let d = t; d <= addDays(t, AHEAD_DAYS); d = addDays(d, 1)) {
+      if (dayOff(c, d)) daysOff.push(d);
+      else {
+        const ch = dateChange(c, d);
+        if (ch?.kind === 'changed') changedDays.push({ date: d, hours: ch.hours, usual: ch.usual });
+      }
+    }
     return {
       taken_at: s.taken_at,
       today_date: t,
       cleaner: { ...cleanerOut(c), title: c.title },
       hours,
       days_off: daysOff,
+      changed_days: changedDays,
       week: { days: week, booked_h: Math.round(week.reduce((a, d) => a + d.booked_h, 0) * 10) / 10, capacity_h: Math.round(week.reduce((a, d) => a + d.capacity_h, 0) * 10) / 10 },
       today,
       today_drive_min: today.reduce((a, v) => a + (v.drive_before || 0), 0),
@@ -1470,6 +1599,6 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     return out;
   }
 
-  return { utilizationSource, cleanerBrief, readAvailability, availabilityDays, saveAvailability, recommendFor, recordedDays, firstRecordedDay, reset, dataChanged, cleanerProfile, cleanerForBooking, clientWishes: clientWishesOut, sync, start, soon, maybeRun, status, overview, plan, gapOptions, unassigned, continuity, changes, resolveChange, findSlots, checkSlot, assign, markUnavailable, cleaners, isRunning: () => !!running, _load: load, _window: windowFor };
+  return { utilizationSource, teamAvailability, cleanerBrief, readAvailability, weeklyAffected, saveWeekly, setExcluded, isExcluded, availabilityDays, saveAvailability, recommendFor, recordedDays, firstRecordedDay, reset, dataChanged, cleanerProfile, cleanerForBooking, clientWishes: clientWishesOut, sync, start, soon, maybeRun, status, overview, plan, gapOptions, unassigned, continuity, changes, resolveChange, findSlots, checkSlot, assign, markUnavailable, cleaners, isRunning: () => !!running, _load: load, _window: windowFor };
 }
 

@@ -32,6 +32,8 @@ export interface DispatchBooking {
 export interface DispatchTeam {
   id: number;
   title: string;
+  /** Launch27's "Exclude from schedule" on the cleaner. */
+  options?: { excluded_from_spots?: boolean } | null;
   phone?: string;
   bg_color?: string;
   latitude?: number | null;
