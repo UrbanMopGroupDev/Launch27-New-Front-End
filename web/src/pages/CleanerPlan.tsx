@@ -46,7 +46,7 @@ export function CleanerPlanPage() {
       </header>
 
       <section className="card sch-plan-head">
-        <div className="sch-who"><CleanerDot color={p.cleaner.color} /><div><b>{p.cleaner.name}</b><div className="muted small">{p.cleaner.status_label} · {p.cleaner.area}{p.cleaner.hours_type ? ` · ${p.cleaner.hours_type}` : ''}{p.cleaner.rules.transit ? ' · public transit' : ''}{p.cleaner.rules.maxTravelMin ? ` · max ${p.cleaner.rules.maxTravelMin} min travel` : ''}</div></div></div>
+        <div className="sch-who"><CleanerDot color={p.cleaner.color} /><div><b>{p.cleaner.name}</b><div className="muted small">{p.cleaner.status_label} · {p.cleaner.area}{p.cleaner.hours_type ? ` · ${p.cleaner.hours_type}` : ''}{p.cleaner.rules.transit ? ' · public transit' : ''}</div></div></div>
         <div><span className="muted small">Booked per week</span><b className="sch-big">{p.avg_booked}h <span className="muted small">of {p.cleaner.weekly_hours}h</span></b></div>
         <div className="sch-weekbars" aria-label="Hours by week of the cycle">
           {p.weeks.map((w) => (
