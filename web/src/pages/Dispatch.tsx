@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27, l27All, l27Write } from '../api';
 import { useBrand } from '../brands/useBrand';
 import { CustomerTags } from '../components/CustomerTags';
+import { PinnedNotes } from '../components/PinnedNotes';
 import { useActiveTeams, useCanWrite, useLocations } from '../hooks';
 import { NO_AREA, elsewhereNote, noArea } from '../lib/dispatchArea';
 import { fmtMoney, todayISO } from '../format';
@@ -14,6 +15,7 @@ import {
   buildBoard,
   fmtClock,
   isProjected,
+  originText,
   rankCandidates,
   workingWindow,
   fmtWindow,
@@ -24,6 +26,8 @@ import {
   type DispatchTeam,
 } from '../lib/dispatch';
 import { buildRoutes, fmtKm, fmtMin, type CleanerRoute } from '../lib/routes';
+import { pairChip, pairClash, pairIndex, pairNote, pairsOn, type PairIndex } from '../lib/pairs';
+import { scheduleApi } from '../schedule/api';
 import { DROP_REASONS, reportsApi } from '../reports/api';
 import { ROW_ORDERS, readOrder, saveOrder, sortRows, type RowOrder } from '../lib/dispatchOrder';
 
@@ -122,6 +126,11 @@ export function DispatchPage() {
     const t = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // Cleaners tagged "Do not pair with …" in Launch27, matched to each other by the planner.
+  const pairsQ = useQuery({ queryKey: ['schedule', 'pairs'], queryFn: scheduleApi.pairs, staleTime: 5 * 60_000, retry: 1 });
+  const pairs = useMemo(() => pairIndex(pairsQ.data?.pairs), [pairsQ.data]);
+  const [pairAsk, setPairAsk] = useState<{ who: string; names: string[]; go: () => void } | null>(null);
 
   const allLocations = useLocations();
   const brand = useBrand();
@@ -260,7 +269,7 @@ export function DispatchPage() {
     }
   }
 
-  const assign = (b: DispatchBooking, to: DispatchTeam, mode: 'replace' | 'add', fromTeamId: number | null) => {
+  const assign = (b: DispatchBooking, to: DispatchTeam, mode: 'replace' | 'add', fromTeamId: number | null, pairOk = false) => {
     const current = teamPayload(b);
     let next: TeamPayload[];
     if (mode === 'add' || !current.length) {
@@ -268,6 +277,12 @@ export function DispatchPage() {
     } else {
       const from = fromTeamId ?? current[0]?.id;
       next = current.map((t) => (t.id === from ? { id: to.id, hours: t.hours || perCleanerHours(b, current.length), share: t.share || to.share || 0 } : t));
+    }
+    // Would this put two cleaners tagged "do not pair" on the same visit? Ask first.
+    const clash = pairOk ? [] : pairClash(pairs, to.id, next.map((t) => t.id));
+    if (clash.length) {
+      setPending(null);
+      return setPairAsk({ who: cleanName(to.title), names: clash, go: () => assign(b, to, mode, fromTeamId, true) });
     }
     const verb = mode === 'add' ? 'added to' : 'assigned to';
     const run = () => saveTeams(b, next, `${cleanName(to.title)} ${verb} ${b.user?.name || `booking #${b.id}`} at ${fmtClock(localStart(b))}`);
@@ -366,6 +381,7 @@ export function DispatchPage() {
 
       {isToday && <LatePanel />}
       {!canWrite && <div className="muted small">Read-only: editing is turned off on the server, so assignments can't be changed here.</div>}
+      {pairsQ.isError && <div className="warn small">"Do not pair" tags couldn't be checked just now, so pairs aren't flagged on this page. Check the cleaners' tags before putting two on one visit.</div>}
       {loading && <div className="muted">Loading the day…</div>}
       {bookingsQ.error && <div className="error">{(bookingsQ.error as Error).message}</div>}
 
@@ -477,6 +493,10 @@ export function DispatchPage() {
                         {bl.booking.address?.city} · {bl.booking.services?.[0]?.name}
                         {(bl.booking.teams?.length || 0) > 1 ? ` · +${(bl.booking.teams?.length || 1) - 1}` : ''}
                       </span>
+                      {(() => {
+                        const bad = pairsOn(pairs, (bl.booking.teams || []).map((t) => t.id));
+                        return bad.length ? <span className="tl-pair" title={`Tagged do not pair: ${pairNote(bad)}`}>Don't pair</span> : null;
+                      })()}
                     </button>
                   ))}
                 </div>
@@ -495,6 +515,7 @@ export function DispatchPage() {
           board={board}
           availability={availability}
           date={date}
+          pairs={pairs}
           canWrite={canWrite}
           busy={busy}
           onClose={() => setSelected(null)}
@@ -529,6 +550,30 @@ export function DispatchPage() {
               )}
               <button disabled={busy} onClick={() => assign(pending.booking, pending.toTeam, 'replace', pending.fromTeamId)}>
                 {busy ? 'Saving…' : pending.fromTeamId !== null ? 'Move it' : 'Assign'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pairAsk && (
+        <div className="modal-backdrop" onClick={() => setPairAsk(null)}>
+          <div className="card modal" onClick={(e) => e.stopPropagation()}>
+            <h2>Put {pairAsk.who} on a visit with {pairAsk.names.join(' and ')}?</h2>
+            <p className="pair-warn">
+              <span className="chip pair">{pairChip(pairAsk.names)}</span> Their Launch27 tags say they shouldn't work the same visit.
+            </p>
+            <div className="actions end">
+              <button className="secondary" onClick={() => setPairAsk(null)}>Cancel</button>
+              <button
+                className="danger"
+                onClick={() => {
+                  const go = pairAsk.go;
+                  setPairAsk(null);
+                  go();
+                }}
+              >
+                Pair them anyway
               </button>
             </div>
           </div>
@@ -580,8 +625,8 @@ function Stat({ label, value, sub, tone }: { label: string; value: number | stri
 function ConflictNote({ booking, team, board, availability, date }: { booking: DispatchBooking; team: DispatchTeam; board: Map<number | null, Block[]>; availability: Map<number, AvailabilityRow[]>; date: string }) {
   const c = rankCandidates({ ...booking, teams: [] }, [team], board, availability, date)[0];
   if (c?.homeClash) return <p className="warn small">⚠ {c.homeClash} (from {cleanName(team.title)}'s tags in Launch27).</p>;
-  if (!c || c.fit === 'free') return <p className="ok small">✓ {cleanName(team.title)} is free then{c?.km != null ? ` · ${c.km.toFixed(1)} km away` : ''}.</p>;
-  return <p className="warn small">⚠ {c.note}{c.km != null ? ` · ${c.km.toFixed(1)} km away` : ''}.</p>;
+  if (!c || c.fit === 'free') return <p className="ok small">✓ {cleanName(team.title)} is free then{c?.km != null ? ` · ${c.km.toFixed(1)} km ${originText(c.origin)}` : ''}.</p>;
+  return <p className="warn small">⚠ {c.note}{c.km != null ? ` · ${c.km.toFixed(1)} km ${originText(c.origin)}` : ''}.</p>;
 }
 
 function BookingDrawer({
@@ -592,6 +637,7 @@ function BookingDrawer({
   board,
   availability,
   date,
+  pairs,
   canWrite,
   busy,
   onClose,
@@ -605,6 +651,7 @@ function BookingDrawer({
   board: Map<number | null, Block[]>;
   availability: Map<number, AvailabilityRow[]>;
   date: string;
+  pairs: PairIndex;
   canWrite: boolean;
   busy: boolean;
   onClose: () => void;
@@ -615,7 +662,9 @@ function BookingDrawer({
   const blocks = [...board.values()].flat().filter((x) => bookingKey(x.booking) === bookingKey(b));
   const start = blocks[0]?.start ?? localStart(b);
   // Don't suggest accounts that aren't working cleaners (hiring/test placeholders, on hold).
-  const suggestable = useMemo(() => teams.filter((t) => !/hiring|do not archive|\btest\b|on hold/i.test(t.title)), [teams]);
+  // Excluded from schedule in Launch27: not suggested until put back (named under the list).
+  const excludedOut = useMemo(() => teams.filter((t) => t.options?.excluded_from_spots), [teams]);
+  const suggestable = useMemo(() => teams.filter((t) => !t.options?.excluded_from_spots && !/hiring|do not archive|\btest\b|on hold/i.test(t.title)), [teams]);
   const candidates = useMemo(() => rankCandidates(b, suggestable, board, availability, date), [b, suggestable, board, availability, date]);
   const shown = showAll ? candidates : candidates.slice(0, 6);
   // Nobody is dropped silently: say how many work in another area.
@@ -731,10 +780,16 @@ function BookingDrawer({
           <Link to={`/bookings/${b.forecasted_from_booking!.id}`}>series' current booking</Link>.
         </p>
       )}
+      {b.user?.id && <PinnedNotes customerId={b.user.id} compact who={b.user.name?.split(' ')[0]} />}
       <CustomerTags customerId={b.user?.id} fallback={b.user?.tags_info} />
 
       <h3>Cleaners on this job</h3>
       {!hasTeam && <p className="warn small">Nobody assigned yet.</p>}
+      {pairsOn(pairs, (b.teams || []).map((t) => t.id)).length > 0 && (
+        <p className="pair-warn small">
+          <span className="chip pair">Don't pair</span> {pairNote(pairsOn(pairs, (b.teams || []).map((t) => t.id)))}: their Launch27 tags say they shouldn't work the same visit.
+        </p>
+      )}
       {b.teams?.map((t) => {
         const bl = blocks.find((x) => x.teamId === t.id);
         return (
@@ -774,7 +829,7 @@ function BookingDrawer({
       {(
         <>
           <h3>{hasTeam ? 'Swap or add a cleaner' : 'Best cleaners for this job'}</h3>
-          <p className="muted small">Free and working at {fmtClock(start)} first, then closest to the home.</p>
+          <p className="muted small">Free and working at {fmtClock(start)} first, then the shortest trip from their job before it (or from home).</p>
           <div className="candidates">
             {shown.map((c) => (
               <div key={c.team.id} className={`candidate fit-${c.fit}`}>
@@ -783,9 +838,12 @@ function BookingDrawer({
                   {noArea(c.team) && <span className="chip warn cand-chip">{NO_AREA}</span>}
                   <div className="small muted">
                     <span className={`fit fit-${c.fit}`}>{c.note}</span>
-                    {c.km != null && ` · ${c.km.toFixed(1)} km`}
+                    {c.km != null && ` · ${c.km.toFixed(1)} km ${originText(c.origin)}`}
                     {c.homeClash && <span className="chip neg cand-clash" title="From this cleaner's tags in Launch27, and the booking's Any Pets? answer or the client's tags">{c.homeClash}</span>}
                   </div>
+                  {pairClash(pairs, c.team.id, (b.teams || []).map((t) => t.id)).length > 0 && (
+                    <span className="chip pair cand-pair">{pairChip(pairClash(pairs, c.team.id, (b.teams || []).map((t) => t.id)))}</span>
+                  )}
                 </div>
                 <div className="actions">
                   {canWrite && hasTeam && (
@@ -808,6 +866,11 @@ function BookingDrawer({
             </button>
           )}
           {elsewhere && <p className="muted small">{elsewhere}</p>}
+          {excludedOut.length > 0 && (
+            <p className="muted small">
+              Not suggested: {excludedOut.map((t) => cleanName(t.title)).join(', ')} (excluded from schedule in Launch27). Put them back from their availability calendar.
+            </p>
+          )}
           <p className="muted small">{canWrite ? 'Changes only this visit. Launch27 notifies the cleaner.' : 'Editing is off, so these are suggestions only.'}</p>
         </>
       )}

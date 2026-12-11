@@ -10,6 +10,7 @@ import { createKustomerExport, MigrationError, migrationDb } from './export.js';
 import { MATCHES, PLAN_VERSION, createKustomerDryRun } from './dryrun.js';
 import { createSyntheticKustomer, generateKustomerData } from './synthetic.js';
 import { KUSTOMER_IMPORT_ENABLED, createKustomerImporter, createKustomerImportJob } from './import.js';
+import { createKustomerPinnedNotes } from './pinned-notes.js';
 
 const csv = (v) => {
   const s = v == null ? '' : Array.isArray(v) ? v.join(' ') : String(v);
@@ -47,6 +48,8 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
   const dryRun = vault ? createKustomerDryRun({ db, vault, l27Directory, ourDomains, log }) : null;
   const importer = vault ? createKustomerImporter({ db, vault }) : null;
   const imports = vault ? createKustomerImportJob({ db, importer, dedupe: (messages) => dryRun.duplicates(messages), log }) : null;
+  // Pinned notes onto profiles: reads the stored export, writes contact_notes (see pinned-notes.js).
+  const pinned = vault ? createKustomerPinnedNotes({ db, vault, enabled: KUSTOMER_IMPORT_ENABLED, log }) : null;
   const need = () => {
     if (!vault) throw new MigrationError(409, `Kustomer migration is not set up: ${vaultError}`);
   };
@@ -61,6 +64,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
       await exporter?.recover();
       await dryRun?.recover();
       await imports?.recover();
+      await pinned?.recover();
     },
     async overview() {
       const src = vault ? await getSource().catch(() => null) : null;
@@ -76,6 +80,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
         exports: exporter ? await exporter.list() : [],
         dry_run: run,
         imports: imports ? await imports.list() : [],
+        pinned_note_runs: pinned ? await pinned.list() : [],
       };
     },
     async testConnection() {
@@ -137,6 +142,21 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
       if (action === 'rollback') return imports.rollback(user, id);
       throw new MigrationError(404, 'Unknown action');
     },
+    /** Pinned notes: what an import would add (counts only; nothing changes). */
+    async pinnedNotesCheck() {
+      need();
+      if (await exporter.isActive()) throw new MigrationError(409, 'Wait for the export to finish (or pause it) first');
+      return pinned.check();
+    },
+    /** Add Kustomer's pinned notes to each customer's and cleaner's profile. Safe to run again. */
+    async pinnedNotesImport(user) {
+      need();
+      if (await exporter.isActive()) throw new MigrationError(409, 'Wait for the export to finish (or pause it) before importing');
+      if (imports.isActive() || dryRun.isActive()) throw new MigrationError(409, 'Wait for the import or dry run to finish first');
+      if (!(await stored()).conversation) throw new MigrationError(409, 'Export from Kustomer first: the pinned notes are read from the export');
+      return pinned.start(user);
+    },
+    pinnedNotesRollback: async (user, id) => (need(), pinned.rollback(user, id)),
     async matches({ match = null, limit = 100, offset = 0 } = {}) {
       need();
       const run = await dryRun.latest();
@@ -201,6 +221,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
     _export: exporter,
     _dryRun: dryRun,
     _imports: imports,
+    _pinned: pinned,
     _vault: vault,
   };
 }
