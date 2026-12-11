@@ -10,6 +10,7 @@ import { useLocations } from '../hooks';
 import { brandLabel } from '../brands/ui';
 import { reportsApi, pct, type DataCheck, type DataFlag, type UtilFigures, type UtilMode, type UtilizationReport } from '../reports/api';
 import { weekLabel } from '../reports/ui';
+import { PairTagsCheck } from '../components/PairTagsCheck';
 
 const AREAS = ['Central', 'North', 'South', 'East', 'West'];
 // Fixed colour per area (validated for colour-blind separation); lines are also labelled.
@@ -214,6 +215,7 @@ function DataCheckView({ r, area, otherBrand: ob }: { r: UtilizationReport; area
           </div>
         </section>
       )}
+      <PairTagsCheck />
     </>
   );
 }

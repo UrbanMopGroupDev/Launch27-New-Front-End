@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27 } from '../api';
 import { CallButton } from '../components/CallButton';
+import { PinnedNotes } from '../components/PinnedNotes';
 import { scheduleApi, type CleanerProfileData } from '../schedule/api';
 import { reportsApi } from '../reports/api';
 import { FreqPill } from '../schedule/ui';
@@ -107,6 +108,9 @@ function InactiveProfile({ tid, contact, onText, onEmail, editContact, report }:
           </div>
         )}
       </section>
+      <section className="card pn-card">
+        <PinnedNotes teamId={tid} who={name.split(' ')[0]} />
+      </section>
       {contact && (
         <section className="card cp-card">
           <div className="cp-card-head"><h2>Messages with {name.split(' ')[0]}</h2></div>
@@ -168,6 +172,10 @@ export function CleanerProfile({ tid, contact, onText, onEmail, editContact }: {
           <div><span className="eyebrow">Regular clients</span><b>{r ? r.clients.length : '—'}</b><span className="small">{r?.stats.clients_started ? `kept ${pct(r.stats.keeps)} this quarter` : ''}</span></div>
           <div><span className="eyebrow">Next 14 days</span><b>{p.next14.cleans} cleans</b><span className="small">{p.next14.hours}h booked</span></div>
         </div>
+      </section>
+
+      <section className="card pn-card">
+        <PinnedNotes teamId={c.id} who={c.name.split(' ')[0]} />
       </section>
 
       <div className="cp-cols">
@@ -254,7 +262,7 @@ function WeekCard({ p }: { p: CleanerProfileData }) {
             <div className={d.working && !d.unavailable ? 'cp-bar' : 'cp-bar off'} title={d.working ? `${d.booked_h}h booked of ${d.capacity_h}h` : 'Not working'}>
               {d.working && !d.unavailable && <div className={d.capacity_h && d.booked_h / d.capacity_h > 1 ? 'over' : d.capacity_h && d.booked_h / d.capacity_h < 0.6 ? 'low' : ''} style={{ height: `${Math.min(d.capacity_h ? (d.booked_h / d.capacity_h) * 100 : 0, 100)}%` }} />}
             </div>
-            <span className="muted small">{d.unavailable ? 'Off (marked)' : d.working ? `${d.booked_h}/${d.capacity_h}h` : 'Off'}</span>
+            <span className="muted small">{d.unavailable ? 'Day off' : d.working ? `${d.booked_h}/${d.capacity_h}h` : 'Off'}</span>
           </div>
         ))}
       </div>
@@ -279,16 +287,18 @@ function HoursCard({ p }: { p: CleanerProfileData }) {
     <section className="card cp-card">
       <div className="cp-card-head"><h2>Working hours</h2><button className="link small" onClick={() => setOpen(!open)}>Mark a day off</button></div>
       {p.hours.map((h) => <div key={h.days} className={h.label === 'Off' ? 'cp-line muted' : 'cp-line'}><span>{h.days}</span><b>{h.label}</b></div>)}
-      {p.days_off.map((d) => (
-        <div key={d} className="cp-line warn"><span>{niceDay(d)}</span><span>Off (marked) <button className="link small" disabled={mark.isPending} onClick={() => mark.mutate({ d, on: false })}>undo</button></span></div>
-      ))}
+      {(p.days_off.length > 0 || p.changed_days.length > 0) && <div className="eyebrow" style={{ marginTop: 8 }}>Coming up</div>}
+      {[...p.days_off.map((d) => ({ date: d, off: true as const })), ...p.changed_days.map((x) => ({ ...x, off: false as const }))].sort((a, b) => a.date.localeCompare(b.date)).map((x) => (x.off
+        ? <div key={x.date} className="cp-line warn"><span>{niceDay(x.date)}</span><span><b>Day off</b> <button className="link small" disabled={mark.isPending} onClick={() => mark.mutate({ d: x.date, on: false })}>undo</button></span></div>
+        : <div key={x.date} className="cp-line"><span>{niceDay(x.date)}</span><span><b>{x.hours}</b>{x.usual ? <span className="muted small"> (usually {x.usual})</span> : null}</span></div>))}
+      {mark.isError && <p className="error small">{(mark.error as Error).message}</p>}
       {open && (
         <div className="cp-off">
           <label><span className="sr-only">Day off</span><input type="date" min={p.today_date} value={day} onChange={(e) => setDay(e.target.value)} /></label>
           <button disabled={!day || mark.isPending} onClick={() => mark.mutate({ d: day, on: true })}>Mark off</button>
         </div>
       )}
-      <span className="muted small">From Launch27. Mark off saves the day off in Launch27 too, and flags their visits in Changes to handle. Hours on a date and time off: in Availability.</span>
+      <span className="muted small">From Launch27. A day off is saved in Launch27 and flags their visits in Changes to handle. Hours on a date and time off: in Availability.</span>
     </section>
   );
 }
@@ -303,7 +313,7 @@ export function CleanerPanel({ tid, contact, onInsert }: { tid: number; contact:
   const { profile, report, trackingFor } = useCleanerData(tid);
   const p = profile.data;
   const r = report.data;
-  if (profile.isError) return <div className="p360"><section className="p360-block"><h3>{contact.name}</h3><p className="small muted">Not in the planner's active list (on hold, off schedule or not ready).</p></section></div>;
+  if (profile.isError) return <div className="p360"><section className="p360-block"><h3>{contact.name}</h3><p className="small muted">Not in the planner's active list (on hold, off schedule or not ready).</p></section><section className="p360-block"><PinnedNotes teamId={tid} compact /></section></div>;
   if (!p) return <div className="p360"><p className="muted small">Loading…</p></div>;
   const c = p.cleaner;
   const withStatus = p.today.map((v) => ({ v, st: statusOf(trackingFor(v.id)) }));
@@ -322,6 +332,9 @@ export function CleanerPanel({ tid, contact, onInsert }: { tid: number; contact:
           {now ? <span><b>{now.st.tone === 'live' ? `On site at ${now.v.customer}` : `On the way to ${now.v.customer}`}</b> · {now.st.label.replace(/^On site |^On the way /, '')}</span> : <span><b>{p.today.length ? 'Between cleans' : 'No cleans today'}</b></span>}
           {next && <span className="muted small">Next: {next.v.time} {next.v.customer}{next.v.area ? `, ${next.v.area}` : ''}{next.v.drive_before ? ` (${next.v.drive_before} min drive)` : ''}</span>}
         </div>
+      </section>
+      <section className="card cpp-card">
+        <PinnedNotes teamId={c.id} compact who={c.name.split(' ')[0]} />
       </section>
       {onInsert && (
         <section className="card cpp-card">

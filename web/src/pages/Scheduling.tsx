@@ -12,6 +12,7 @@ import { TIMEZONE } from '../format';
 import { useLocations } from '../hooks';
 import type { Booking } from '../types';
 import { RHYTHM_DAYS, RHYTHM_LABEL, gapLabel, seriesAfterMove, weekdayOf, type SeriesDate } from '../lib/moveVisit';
+import type { PairLeftOut } from '../lib/pairs';
 
 type Tab = 'changes' | 'capacity' | 'continuity' | 'find';
 const TABS: [Tab, string][] = [['changes', 'Changes to handle'], ['capacity', 'Capacity'], ['continuity', 'Same cleaner'], ['find', 'Find a slot']];
@@ -715,6 +716,11 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
               </div>
             );
           })()}
+          {((slots.data as { pair_left_out?: PairLeftOut[] }).pair_left_out || []).length > 0 && (
+            <p className="small pair-warn">
+              Not offered for this visit: {((slots.data as { pair_left_out?: PairLeftOut[] }).pair_left_out || []).map((x) => `${x.name} (${x.reason.toLowerCase()}, who is on it)`).join('; ')}.
+            </p>
+          )}
           <p className="muted small">
             {slots.data.cleaner === 'same' ? (
               slots.data.slots.length
@@ -735,6 +741,11 @@ export function FindSlotTab({ presetCustomer, reschedule }: { presetCustomer?: {
           <SlotArea area={slots.data.area} leftOut={slots.data.left_out} otherArea={slots.data.other_area} />
           {slots.data.cleaner === 'same' && !slots.data.slots.length && !!slots.data.any_count && (
             <button className="secondary sch-any-instead" onClick={anyInstead}>Show slots with any cleaner</button>
+          )}
+          {((slots.data as { excluded_out?: { id: number; name: string }[] }).excluded_out || []).length > 0 && (
+            <p className="muted small">
+              Not offered: {((slots.data as { excluded_out?: { id: number; name: string }[] }).excluded_out || []).map((x) => x.name).join(', ')} (excluded from schedule in Launch27).
+            </p>
           )}
           {slots.data.slots.map((s) => (
             <article key={`${s.cleaner.id}-${s.date}`} className="card sch-slot">

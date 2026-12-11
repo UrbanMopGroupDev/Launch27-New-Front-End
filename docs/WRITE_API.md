@@ -92,12 +92,23 @@ Defined in the admin app, same pattern (see `docs/API.md` for the read side):
 | Complete, restore | `POST /v1/staff/bookings/:id/complete`, `/restore` |
 | Charge, tip, late-cancel fee | `POST /v1/staff/bookings/:id/charges`, `PUT …/tip`, `PUT …/cancellation_fee` |
 | Edit this and future bookings in a series | `POST /v1/staff/bookings/:id/future` |
-| Cleaner availability | `POST /v1/staff/teams/:id/availability` |
+| Cleaner availability (a date, time off) | `POST /v1/staff/teams/:id/availability` with dated rows |
+| Cleaner usual weekly hours (Default availability) | `POST /v1/staff/teams/:id/availability` with weekly rows (`date: null`). **Guarded**: refused against the live Launch27 until checked against a recording; see below |
+| Exclude a cleaner from the schedule / put back | `PUT /v1/staff/teams/:id` `{ options: { excluded_from_spots } }`. **Guarded**, same rule |
 | Cleaner time-off notes | `POST/PUT/DELETE /v1/staff/teams/:team_id/availability/notes/:id` |
 | Cleaner profile, tags | `PUT /v1/staff/teams/:id`, `POST /v1/staff/teams/:id/tags` |
 | Customer phones, addresses, tags | `/v1/staff/customers/:id/phones`, `/addresses/:id`, `/tags` |
 | Slot setup per location | `PUT /v1/staff/locations/setup`, `PUT /v1/staff/locations/:id` |
 | Settings | `PUT /v1/staff/{services,frequencies,discounts,sales_taxes,tags,checklists,wage_methods,tasks,staff}/:id` |
+
+## Guarded: usual weekly hours and Exclude from schedule
+
+These two requests are built in one place (`weeklyRequest`, `excludeRequest` in
+`server/src/schedule/availability.js`) and were **not** recorded from Launch27's own screens. They go
+through the same write log and audit log as every other write. Against the live Launch27 they are
+refused before anything is sent (409 `needs_recording`, logged as `blocked`) until `VERIFIED.weekly`
+/ `VERIFIED.exclude` are set after a recording matches. The payloads sent to the test Launch27, and
+the exact recordings needed, are in [availability.md](availability.md) › Waiting for a recording.
 
 ## Booking length (`duration`)
 
