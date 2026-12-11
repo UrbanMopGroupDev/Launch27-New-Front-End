@@ -105,6 +105,18 @@ export function generateKustomerData({ customers = [], teams = [], seed = 11, no
   for (const t of teams.filter((x) => x.email).slice(0, 3)) addHistory(addCustomer({ name: 'Cleaner', emails: [{ type: 'work', email: t.email }] }), { convs: 1 });
   for (let i = 0; i < 8; i++) addHistory(addCustomer({ name: `Lead ${i}`, emails: [{ type: 'home', email: `lead${i}@example.org` }] }), { convs: 1, channels: ['email', 'chat'] });
   addCustomer({ name: 'No history', emails: [{ type: 'home', email: 'quiet@example.org' }] });
+  // Pinned notes: in Kustomer the pin is on the timeline entry (a conversation holding the note).
+  // Added last, with fixed text, so the history generated above stays exactly as it was.
+  const PINNED = ['Gate code is on file. Do not ring the bell: baby sleeps until 10.', 'Allergic to bleach. Use their own products under the sink.', 'Always confirm the day before by text.'];
+  const pin = (c, body, k) => {
+    const at = new Date(now - (30 + k * 11) * DAY).toISOString();
+    const conv = { type: 'conversation', id: id('v'), attributes: { name: 'Note', status: 'done', channels: [], pinned: true, priority: 3, createdAt: at, updatedAt: at, endedAt: at }, relationships: { customer: { data: { type: 'customer', id: c.id } }, tags: { data: [] }, assignedUsers: { data: [] }, assignedTeams: { data: [] } } };
+    messages.set(conv.id, []);
+    notes.set(conv.id, [{ type: 'note', id: id('n'), attributes: { body, createdAt: at }, relationships: { conversation: { data: { type: 'conversation', id: conv.id } }, createdBy: { data: { type: 'user', id: 'user-agent1' } } } }]);
+    conversations.get(c.id).push(conv);
+  };
+  kCustomers.filter((c) => /@example\.com$/.test(c.attributes.emails?.[0]?.email || '') && c.attributes.name !== 'Cleaner').slice(0, 6).forEach((c, k) => pin(c, PINNED[k % PINNED.length], k));
+  kCustomers.filter((c) => c.attributes.name === 'Cleaner').forEach((c, k) => pin(c, 'Prefers texts to calls. Not available before 8:30.', 6 + k));
   return { customers: kCustomers, conversations, messages, notes, attachments };
 }
 

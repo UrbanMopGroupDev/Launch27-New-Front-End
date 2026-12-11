@@ -32,6 +32,8 @@ export interface DispatchBooking {
 export interface DispatchTeam {
   id: number;
   title: string;
+  /** Launch27's "Exclude from schedule" on the cleaner. */
+  options?: { excluded_from_spots?: boolean } | null;
   phone?: string;
   bg_color?: string;
   latitude?: number | null;
@@ -183,17 +185,40 @@ export function distanceKm(a: { latitude?: number | null; longitude?: number | n
 
 export interface Candidate {
   team: DispatchTeam;
-  fit: 'free' | 'busy' | 'outside' | 'off' | 'unknown';
+  // tight: free, but the drive from the job before (or to the job after) is longer than the gap.
+  fit: 'free' | 'tight' | 'busy' | 'outside' | 'off' | 'unknown';
   note: string;
+  // Straight-line km to the booking from where they will be: the job before it that day, else home.
   km: number | null;
+  origin: Origin;
+  travelMin: number | null;
   bookedMin: number;
   /** Their own pet or smoking rule against what this home is known to have ("Pet allergy: the home has a dog"). */
   homeClash: string | null;
 }
 
+/** Where a cleaner comes from for a booking: the nearest job before it that day, else home. */
+export type Origin = { from: 'home' } | { from: 'previous'; customer: string; start: number; end: number };
+
+/** "from previous job (Smith, 9am–1pm)" or "from home": the same words wherever a distance is shown. */
+export const originText = (o: Origin) => (o.from === 'home' ? 'from home' : `from previous job (${o.customer}, ${fmtClock(o.start)}–${fmtClock(o.end)})`);
+
+// Rough city drive (or transit) minutes; unknown distance counts as 20 minutes. The planner's
+// formula (server/src/schedule/rules.js travelMinutes), so both pages agree on what fits.
+export function travelMinutes(km: number | null, transit = false): number {
+  if (km == null) return 20;
+  return Math.round(transit ? 10 + km * 4 : 6 + km * 2);
+}
+/** Takes public transit (their Launch27 tags), as the planner reads it. */
+export function usesTransit(team: Pick<DispatchTeam, 'tags_info'>): boolean {
+  const tags = (team.tags_info || []).map((t) => String(t?.name || '').trim().toLowerCase());
+  return tags.some((t) => /public\s*trans/.test(t)) && !tags.some((t) => /^vehicle$|company vehicle/.test(t));
+}
+
 /**
- * Rank cleaners for a booking: free and working at that time first, then nearest to the
- * home, then least busy that day. Cleaners already on the booking are excluded.
+ * Rank cleaners for a booking: free and working at that time first, then the shortest trip
+ * from where they will be (the job before it that day, else their home), then least busy that
+ * day. Cleaners already on the booking are excluded.
  */
 export function rankCandidates(
   booking: DispatchBooking,
@@ -205,10 +230,10 @@ export function rankCandidates(
   const start = localMinutes(booking.service_date);
   const span = { start, end: start + blockMinutes(booking, null) };
   const already = new Set((booking.teams || []).map((t) => t.id));
-  const order = { free: 0, outside: 1, unknown: 2, busy: 3, off: 4 } as const;
-  // A cleaner whose own pet or smoking rule clashes with this home: after everyone free, before those
-  // not working then. Flagged and not free: after the others in the same group.
-  const rank = (c: Candidate) => (c.homeClash ? (order[c.fit] < 1 ? 0.5 : order[c.fit] + 0.5) : order[c.fit]);
+  const order = { free: 0, tight: 1, outside: 2, unknown: 3, busy: 4, off: 5 } as const;
+  // A cleaner whose own pet or smoking rule clashes with this home: after everyone free or tight, before
+  // those not working then. Flagged and not free: after the others in the same group.
+  const rank = (c: Candidate) => (c.homeClash ? (order[c.fit] < 2 ? 1.5 : order[c.fit] + 0.5) : order[c.fit]);
   const home = homeFacts(petsAnswer(booking.custom_fields), booking.user?.tags_info || []);
   return teams
     .filter((t) => !already.has(t.id))
@@ -218,6 +243,15 @@ export function rankCandidates(
       const clash = blocks.find((b) => !isProjected(b.booking) && overlaps(b, span));
       const win = workingWindow(availability.get(team.id), date);
       const bookedMin = blocks.reduce((s, b) => s + (b.end - b.start), 0);
+      // They come from the job before this one, not from home, when they have one that day.
+      const here = booking.address || {};
+      const before = blocks.filter((b) => b.end <= span.start).sort((a, b) => b.end - a.end)[0];
+      const after = blocks.filter((b) => b.start >= span.end).sort((a, b) => a.start - b.start)[0];
+      const origin: Origin = before ? { from: 'previous', customer: before.booking.user?.name || `#${before.booking.id ?? ''}`, start: before.start, end: before.end } : { from: 'home' };
+      const km = before ? distanceKm(before.booking.address || {}, here) : distanceKm(team, here);
+      const transit = usesTransit(team);
+      const travelMin = before ? travelMinutes(km, transit) : km == null ? null : travelMinutes(km, transit);
+      const driveOn = after ? travelMinutes(distanceKm(here, after.booking.address || {}), transit) : null;
       let fit: Candidate['fit'];
       let note: string;
       if (win === 'off') {
@@ -232,11 +266,17 @@ export function rankCandidates(
       } else if (!win) {
         fit = 'unknown';
         note = 'No hours set';
+      } else if (before && travelMin != null && span.start - before.end < travelMin) {
+        fit = 'tight';
+        note = `~${travelMin} min ${transit ? 'by transit' : 'drive'}, only ${Math.round(span.start - before.end)} min gap`;
+      } else if (after && driveOn != null && after.start - span.end < driveOn) {
+        fit = 'tight';
+        note = `~${driveOn} min ${transit ? 'by transit' : 'drive'} to the next job, only ${Math.round(after.start - span.end)} min gap`;
       } else {
         fit = 'free';
         note = blocks.length ? `Free · ${blocks.length} other job${blocks.length > 1 ? 's' : ''} today` : 'Free all day';
       }
-      return { team, fit, note, km: distanceKm(team, booking.address || {}), bookedMin, homeClash: homeClash(cleanerAvoids(team.tags_info || []), home) };
+      return { team, fit, note, km, origin, travelMin, bookedMin, homeClash: homeClash(cleanerAvoids(team.tags_info || []), home) };
     })
     .sort((a, b) => rank(a) - rank(b) || Number(noArea(a.team)) - Number(noArea(b.team)) || (a.km ?? 999) - (b.km ?? 999) || a.bookedMin - b.bookedMin);
 }

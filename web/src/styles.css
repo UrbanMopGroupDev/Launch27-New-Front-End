@@ -139,6 +139,17 @@ tbody tr { cursor: pointer; }
 tbody tr:hover, tbody tr.selected { background: #f1f5fd; }
 .num { text-align: right; }
 
+/* Long lists (Time tracking, Bookings, the Launch27 list pages): the title and filters stay at the top of the
+   page, and the list scrolls in the room left under them, so its column headers stay in view and it keeps its
+   own sideways scroll. --page-head-h is the filters' real height (lib/stickyHead.ts); 20px is .content's bottom
+   padding, 46px more when a pager follows. Phones and very short windows are left as they were. */
+@media (min-width: 761px) and (min-height: 500px) {
+  .page-header.sticky-page-head { position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 10px 0; margin: -10px 0 4px; }
+  .table-wrap.sticky-page-head { max-height: calc(100vh - var(--page-head-h, 64px) - 20px); }
+  .table-wrap.sticky-page-head:has(+ .pager) { max-height: calc(100vh - var(--page-head-h, 64px) - 66px); }
+  .table-wrap.sticky-page-head th { z-index: 1; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--border); }
+}
+
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--panel); border-left: 1px solid var(--border); box-shadow: -4px 0 16px rgba(0,0,0,.06); padding: 18px; overflow: auto; }
 .drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .drawer dl { margin: 0; }
@@ -463,6 +474,12 @@ input.qty { width: 64px; padding: 3px 6px; }
 .legend-chip.conflict, .chip.conflict { background: #fff; color: var(--danger); border-color: var(--danger); box-shadow: none; }
 .outside { background-image: repeating-linear-gradient(45deg, transparent, transparent 5px, rgba(198,40,40,.12) 5px, rgba(198,40,40,.12) 10px); }
 .legend-chip.outside, .chip.outside { border-color: #f19a90; color: var(--danger); }
+/* Two cleaners tagged "do not pair" in Launch27 */
+.chip.pair { background: var(--danger-soft); color: var(--danger-ink); font-weight: 600; }
+.cand-pair { margin-top: 4px; }
+.pair-warn { color: var(--danger-ink); }
+.pair-list { padding: 10px 16px 14px; margin: 0; }
+.tl-pair { position: absolute; top: 2px; right: 2px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 600; line-height: 14px; border-radius: 999px; padding: 0 5px; }
 .legend-chip.off-hours { background: repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 4px, #e9ebee 4px, #e9ebee 8px); border-color: #d4d8de; }
 .dispatch-drawer { width: min(460px, 100vw); z-index: 25; }
 .drawer-links { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; }
@@ -487,6 +504,23 @@ input.qty { width: 64px; padding: 3px 6px; }
 .cust-tags { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .cust-tags .chip + .chip { margin-left: 0; }
 .cust-tags-note { margin: 0; }
+/* Pinned notes: the team's notes on a customer or cleaner, at the top of every page they appear on. */
+.pn { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.pn-card { padding: 14px 18px; }
+.pn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.pn-note { border-left: 3px solid var(--border-strong); background: var(--bg); border-radius: 6px; padding: 8px 10px; }
+.pn-note.pinned { border-left-color: var(--warn); background: var(--warn-soft); }
+.pn-body { margin: 0 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.pn-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-size: 12px; }
+.pn-actions { display: flex; gap: 10px; }
+.pn-actions button.link { font-size: 12px; }
+.pn-form { display: flex; flex-direction: column; gap: 6px; }
+.pn-form textarea { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 6px; resize: vertical; }
+.pn-form-actions { display: flex; align-items: center; gap: 12px; }
+.pn-others summary { cursor: pointer; color: var(--muted); }
+.pn-others .pn-list { margin-top: 6px; }
+.pn.compact .pn-body { font-size: 13px; }
 .row-line.focus { background: #f1f5fd; }
 .danger-link { color: var(--danger) !important; }
 .candidates { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
@@ -499,6 +533,8 @@ input.qty { width: 64px; padding: 3px 6px; }
 .chip.cand-clash { display: block; width: fit-content; margin: 4px 0 0; font-weight: 600; white-space: normal; }
 .fit-free { color: var(--ok); } .fit-busy, .fit-off { color: var(--danger); } .fit-outside, .fit-unknown { color: var(--warn); }
 .small-btn { padding: 5px 10px; font-size: 13px; }
+.candidate.fit-tight { border-left: 4px solid var(--warn); }
+.fit-tight { color: var(--warn); }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 10px 16px; border-radius: 8px; color: white; box-shadow: 0 4px 16px rgba(0,0,0,.2); max-width: 90vw; }
 .toast.ok { background: #1a7f37; } .toast.bad { background: var(--danger); }
 @media (max-width: 760px) {
@@ -2562,3 +2598,36 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-cust-foot { margin-top: 8px; }
 .sc-compare-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
 .sc-page tr.selected td { background: var(--panel-2, rgba(0,0,0,0.04)); }
+
+/* "Client wants another day or time? Reschedule" on the next visit */
+.move-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 6px 10px; border: 1px dashed var(--line, #cbd5e1); border-radius: 8px; }
+.move-ask .button.small, .call-pop .button.small { padding: 4px 10px; font-size: 12px; }
+
+/* Contacts › Cleaners: team list and day-by-day availability */
+.team-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 10px; }
+.team-bar label { margin-bottom: 0; }
+.team-bar select { width: auto; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.seg-btn { background: var(--panel); color: var(--muted); border: 0; border-radius: 0; padding: 6px 12px; }
+.seg-btn.active { background: var(--accent); color: #fff; }
+.team-grid { table-layout: fixed; min-width: 980px; }
+.team-grid th.team-name, .team-grid td.team-name { width: 170px; position: sticky; left: 0; background: var(--panel); z-index: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.team-dh { text-align: center; font-weight: 500; font-size: 11px; color: var(--muted); padding: 6px 2px; }
+.team-dh span { display: block; }
+.team-dh b { font-size: 13px; color: var(--text); }
+.team-dh.today { background: var(--accent-wash); }
+.team-dh.today b { color: var(--accent); }
+.team-dh.wkend { opacity: .75; }
+.team-day { text-align: center; font-size: 12px; padding: 4px 2px; line-height: 1.25; border-left: 1px solid var(--border); }
+.team-day.work { background: var(--ok-soft); color: var(--text); }
+.team-day.changed { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.team-day.off { background: var(--warn-soft); color: var(--warn-ink); font-weight: 600; }
+.team-day.none { color: var(--muted); }
+.team-day.sum { font-weight: 600; color: var(--muted); }
+.team-hours { display: block; white-space: nowrap; }
+.team-booked { display: block; font-size: 11px; color: var(--muted); }
+.team-legend { padding: 8px 12px; margin: 0; }
+.team-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+.team-key.work { background: var(--ok-soft); border: 1px solid var(--ok); }
+.team-key.changed { background: var(--accent-soft); border: 1px solid var(--accent); }
+.team-key.off { background: var(--warn-soft); border: 1px solid var(--warn); }

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import { PinnedNotes } from '../components/PinnedNotes';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27, l27All } from '../api';
@@ -125,6 +126,9 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
           )}
           {!!data.tags.data?.length && <div className="chips">{data.tags.data.slice(0, 4).map((t) => <span key={t.id} className="chip">{t.name}</span>)}</div>}
         </section>
+        <section className="rail-block">
+          <PinnedNotes customerId={cid} compact who={first(name)} />
+        </section>
         <section className="rail-block kpis3">
           <Kpi label="Lifetime" value={loading ? '…' : compactMoney(ins.spend)} />
           <Kpi label="Cleans" value={loading ? '…' : String(ins.completed)} />
@@ -209,6 +213,10 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
           </div>
           <Kpi big label="Outstanding" value={fmtMoney(ins.outstanding)} tone={ins.outstanding > 0 ? 'warn' : undefined} sub={ins.outstanding > 0 ? 'not yet collected' : 'all paid'} />
         </div>
+      </section>
+
+      <section className="card pn-card">
+        <PinnedNotes customerId={cid} who={first(name)} />
       </section>
 
       <div className="c360-cols">
@@ -901,6 +909,9 @@ function LinkToLaunch27({ contact, hideHistory = false }: { contact: Contact; hi
           {results.data?.length === 0 && <div className="muted small">No Launch27 customer matches.</div>}
           {error && <div className="error small">{error}</div>}
         </div>
+      </section>
+      <section className="rail-block">
+        <PinnedNotes contactId={contact.id} compact />
       </section>
       {!hideHistory && (
         <section className="rail-block">

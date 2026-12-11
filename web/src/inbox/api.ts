@@ -424,7 +424,52 @@ export interface KustomerOverview {
   exports: Pick<KustomerExport, 'id' | 'kind' | 'status' | 'phase' | 'source' | 'created_at' | 'finished_at' | 'last_error'>[];
   dry_run: KustomerDryRun | null;
   imports: KustomerImport[];
+  pinned_note_runs?: KustomerNoteRun[];
 }
+/** What importing Kustomer's pinned notes would do: counts only. */
+export interface KustomerPinnedCounts {
+  pinned_conversations: number;
+  notes: number;
+  to_import: number;
+  already_imported: number;
+  /** Notes whose person has no profile here yet: they wait for the conversation import. */
+  waiting: number;
+  /** Pinned conversations with no note in them: nothing to bring over. */
+  without_note: number;
+  empty: number;
+  unreadable: number;
+  by_target: { customer: number; cleaner: number; contact: number };
+  imported?: number;
+}
+export interface KustomerPinnedCheck extends KustomerPinnedCounts { exported_conversations: number }
+export interface KustomerNoteRun {
+  id: number;
+  status: 'running' | 'completed' | 'failed' | 'rolled_back';
+  counts: Partial<KustomerPinnedCounts> | null;
+  created_by_name: string | null;
+  created_at: string;
+  finished_at: string | null;
+  rolled_back_at: string | null;
+  rolled_back_notes: number | null;
+  kept_notes: number | null;
+  last_error: string | null;
+}
+/** A note kept on a customer's or cleaner's profile. Pinned ones show wherever that person does. */
+export interface ContactNote {
+  id: number;
+  body: string;
+  pinned: boolean;
+  source: 'platform' | 'kustomer';
+  contact_id: number | null;
+  customer_id: number | null;
+  team_id: number | null;
+  created_at: string;
+  updated_at: string;
+  created_by_name: string | null;
+  updated_by_name: string | null;
+  edited: boolean;
+}
+export type NoteOwner = { customer?: number; cleaner?: number; contact?: number };
 export interface KustomerImport {
   id: number;
   dry_run_id: number;
@@ -557,6 +602,13 @@ export const inbox = {
   kustomerImport: () => call<KustomerImport>('POST', '/admin/kustomer/imports'),
   kustomerImportAction: (id: number, action: 'stop' | 'resume' | 'rollback') => call<KustomerImport>('POST', `/admin/kustomer/imports/${id}/${action}`),
   kustomerPurge: () => call<{ purged: boolean }>('POST', '/admin/kustomer/purge'),
+  kustomerPinnedCheck: () => call<KustomerPinnedCheck>('POST', '/admin/kustomer/pinned-notes/check'),
+  kustomerPinnedImport: () => call<KustomerNoteRun>('POST', '/admin/kustomer/pinned-notes/import'),
+  kustomerPinnedRollback: (id: number) => call<KustomerNoteRun>('POST', `/admin/kustomer/pinned-notes/${id}/rollback`),
+  notes: (who: NoteOwner) => call<{ notes: ContactNote[] }>('GET', `/notes${qs(who)}`),
+  addNote: (who: NoteOwner, body: string, pinned = true) => call<ContactNote>('POST', '/notes', { ...who, body, pinned }),
+  updateNote: (id: number, patch: { body?: string; pinned?: boolean }) => call<ContactNote>('PATCH', `/notes/${id}`, patch),
+  deleteNote: (id: number) => call<{ deleted: boolean; id: number }>('DELETE', `/notes/${id}`),
   smsAction: (provider: string, action: 'check' | 'disconnect' | 'connect' | 'take-over' | 'hand-back') => call<ChannelStatus>('POST', `/admin/sms/${provider}/${action}`),
   counts: () => call<Counts>('GET', '/counts'),
   list: (params: { view?: string; status?: string; channel?: string; role?: string; q?: string; contact_id?: number; booking_id?: number; sort?: 'newest' | 'oldest' | 'due'; since?: string }) => call<ConversationRow[]>('GET', `/conversations${qs(params)}`),
