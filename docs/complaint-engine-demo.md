@@ -11,9 +11,28 @@ production**: `config.complaintEngineDemo` is false there whatever the variables
 are not registered, and the engine only ever gets the sandbox email stand-in, so nothing it sends
 can reach a client. `COMPLAINT_ENGINE_DEMO=0` hides it in dev or QA.
 
-## What the card shows
+## Where it sits and how it is laid out
 
-Under the Customer card on every open complaint:
+At the top of every open complaint, above the Customer card, because the reply is the first thing
+an agent does. The usual way in is the Inbox: a client emails, texts or calls, the agent clicks
+**Complaint** on the conversation, and lands on the new complaint with the card already filled in.
+
+Laid out for a small laptop first (1366 × 768 and 1280 × 720), so the whole card, Send included,
+is on screen without scrolling:
+
+- **One line about the client** beside the title (first complaint or repeat, tone, value, how often
+  they book). The Customer card below has the rest.
+- **What the client wrote**: their own message from the linked conversation (two lines, "Show all"
+  for the rest). With no conversation linked, the complaint's notes.
+- **The replies on the left**, one under the other, the recommended one already picked.
+- **The email on the right** for the reply picked: who it goes to, why this reply, the subject, the
+  wording (it scrolls inside its box) and **Send** at the bottom of the box, always in view.
+
+A wide screen gets the same two columns with more of the email showing. A narrow window (the card
+under 600px wide) stacks them, replies first, and Send stays at the bottom of the window while the
+email is on screen. The card measures itself (a container query), so the sidebars don't matter.
+
+## What the card shows
 
 | State | Meaning | Can it be sent? |
 | --- | --- | --- |
@@ -22,11 +41,15 @@ Under the Customer card on every open complaint:
 | **Not recommended** | The data says it keeps fewer clients or costs more; the card says why | Yes, after "Send it anyway?" |
 | **Not allowed here** | Greyed out, with the reason. No email | No (the server refuses it too) |
 
-Each reply shows clients kept (x of y), what it costs on average, a confidence grade and one line
-on why. Three or four replies, depending on the kind of complaint.
+Each reply shows the share of clients kept, x of y, what it costs on average and a confidence
+grade. The one line on why is shown beside the email for the reply picked. Three or four replies,
+depending on the kind of complaint.
 
 The kind of complaint comes from **Complaint Type** (through the playbook's category for that
-type, `TYPE_TO_PLAYBOOK`), else from the notes:
+type, `TYPE_TO_PLAYBOOK`), else from the title and notes, else from what the client wrote (a
+complaint flagged from the Inbox has no type yet; the card says "read from what the client wrote").
+When none of them says, the card asks **What is it about?** and saves the answer as the Complaint
+Type:
 
 | Kind | Complaint Types | Recommended | Alternative | Not recommended | Not allowed here |
 | --- | --- | --- | --- | --- | --- |
@@ -41,9 +64,10 @@ above 50% needs the owner's approval, so a full refund is never a one-click send
 ## The email
 
 Each reply that can be sent has its email written: the client's first name and the visit's date
-are filled in ("Hi there" and "recently" when the complaint has neither). The agent can change the
-wording before sending ("Put the wording back" undoes it); the agent's Inbox signature is added at
-the end. **The wording is a first draft for Derek to edit**, in `SCENARIOS`.
+are filled in ("Hi there" and "recently" when the complaint has neither). It is shown as it will
+be sent, to read and send as written; **Edit** opens the wording for the rare change ("Put the
+wording back" undoes it). The agent's Inbox signature is added at the end. **The wording is a first
+draft for Derek to edit**, in `SCENARIOS`.
 
 Where it goes:
 
@@ -54,7 +78,10 @@ Where it goes:
 
 ## Send
 
-One click (`POST /api/tracker/complaints/:id/engine/send`):
+The button says what it does and to whom ("Send the apology to Ada", "Offer the re-clean to Ben").
+One click starts a 6-second countdown with **Undo** and **Send now**; nothing is sent until it ends,
+so a wrong click costs nothing. Leaving the page during the countdown sends it. A reply that is not
+recommended asks "Send it anyway?" first. Then (`POST /api/tracker/complaints/:id/engine/send`):
 
 1. The email goes into the client's Inbox conversation through the Inbox's own reply, as a
    sandbox message: recorded, never emailed.
@@ -93,6 +120,6 @@ The tracker's older sample complaints show the card too, by their Complaint Type
 | --- | --- |
 | Scenarios, emails, sending, demo complaints | `server/src/tracker/engine.js` |
 | Routes (`GET …/engine`, `POST …/engine/send`) | `server/src/tracker/api.js` |
-| Card | `web/src/tracker/ComplaintEngine.tsx` |
+| Card | `web/src/tracker/ComplaintEngine.tsx`, `engineView.ts` (wording helpers, the undo time), `.ce` in `web/src/styles.css` |
 | Table | `server/migrations/0062_complaint_engine_sends.sql` |
-| Tests | `server/test/complaint-engine.test.js` |
+| Tests | `server/test/complaint-engine.test.js`, `web/src/tracker/engineView.test.ts` |

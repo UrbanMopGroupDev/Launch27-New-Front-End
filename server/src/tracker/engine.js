@@ -40,7 +40,7 @@ export const SCENARIOS = {
     summary: 'For a late arrival, a prompt apology has kept as many clients as a re-clean, at no cost. Money back has not helped.',
     options: [
       {
-        key: 'apology', label: 'Apology', state: 'recommended', kept: 212, of: 236, avg_cost: 0, confidence: 'High', status: 'Awaiting client response',
+        key: 'apology', label: 'Apology', state: 'recommended', send: 'Send the apology', kept: 212, of: 236, avg_cost: 0, confidence: 'High', status: 'Awaiting client response',
         why: 'Kept 9 in 10 clients and costs nothing. Works best sent the same day.',
         subject: 'Our apologies for the late arrival {on_date}',
         body: [
@@ -53,7 +53,7 @@ export const SCENARIOS = {
         ],
       },
       {
-        key: 'reclean', label: 'Re-clean', state: 'alternative', kept: 41, of: 47, avg_cost: 52, confidence: 'High', status: 'To schedule a reclean',
+        key: 'reclean', label: 'Re-clean', state: 'alternative', send: 'Offer the re-clean', kept: 41, of: 47, avg_cost: 52, confidence: 'High', status: 'To schedule a reclean',
         why: 'Use it when the late start meant areas were rushed or missed. Keeps clients about as well as an apology, at the cost of a second visit.',
         subject: 'Making it right: a complimentary re-clean',
         body: [
@@ -66,7 +66,7 @@ export const SCENARIOS = {
         ],
       },
       {
-        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', kept: 19, of: 31, avg_cost: 38, confidence: 'Medium', status: 'For refund',
+        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', send: 'Send the refund email', kept: 19, of: 31, avg_cost: 38, confidence: 'Medium', status: 'For refund',
         why: 'Clients given money back for a late arrival left more often than clients who got an apology, and it costs more.',
         subject: 'A partial refund for your clean {on_date}',
         body: [
@@ -87,7 +87,7 @@ export const SCENARIOS = {
     summary: 'When areas were missed, going back to fix them keeps the most clients. A discount is the next best. Money back keeps fewer clients and costs the most.',
     options: [
       {
-        key: 'reclean', label: 'Re-clean of the missed areas', state: 'recommended', kept: 498, of: 566, avg_cost: 48, confidence: 'High', status: 'To schedule a reclean',
+        key: 'reclean', label: 'Re-clean of the missed areas', state: 'recommended', send: 'Offer the re-clean', kept: 498, of: 566, avg_cost: 48, confidence: 'High', status: 'To schedule a reclean',
         why: 'Kept almost 9 in 10 clients. The client gets what they paid for, and the cleaner sees what was missed.',
         subject: 'We\'d like to come back and make it right',
         body: [
@@ -100,7 +100,7 @@ export const SCENARIOS = {
         ],
       },
       {
-        key: 'discount_next', label: 'Discount on the next clean', state: 'alternative', kept: 143, of: 181, avg_cost: 10, confidence: 'High', status: 'Awaiting client response',
+        key: 'discount_next', label: 'Discount on the next clean', state: 'alternative', send: 'Offer the discount', kept: 143, of: 181, avg_cost: 10, confidence: 'High', status: 'Awaiting client response',
         why: 'For a small miss, or a client who doesn\'t want a second visit. Cheaper than a re-clean, and keeps most clients.',
         subject: 'Our apologies, and $10 off your next clean',
         body: [
@@ -113,7 +113,7 @@ export const SCENARIOS = {
         ],
       },
       {
-        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', kept: 87, of: 139, avg_cost: 44, confidence: 'High', status: 'For refund',
+        key: 'partial_refund', label: 'Partial refund', state: 'not_recommended', send: 'Send the refund email', kept: 87, of: 139, avg_cost: 44, confidence: 'High', status: 'For refund',
         why: 'Kept about 6 in 10 clients against almost 9 in 10 with a re-clean. The missed areas stay missed.',
         subject: 'A partial refund for your clean {on_date}',
         body: [
@@ -139,17 +139,23 @@ const NOTE_RULES = [
   { scenario: 'quality', test: /\b(missed|not (done|cleaned)|dusty|dirty|streaks?|still (dusty|dirty)|skipped)\b/i },
 ];
 
-/** Which scenario fits this complaint, and what that was read from. Pure. */
-export function scenarioFor(record = {}) {
+/**
+ * Which scenario fits this complaint, and what that was read from: its Complaint Type, else its
+ * title and notes, else what the client wrote (a complaint just flagged from the Inbox has
+ * neither yet). Pure.
+ */
+export function scenarioFor(record = {}, { message = null } = {}) {
   const type = record.complaint_type || null;
   if (type) {
     const category = TYPE_TO_PLAYBOOK[type] ?? null;
     if (ESCALATED.includes(category)) return { key: null, escalated: true, basis: 'type' };
     return { key: CATEGORY_SCENARIO[category] || null, escalated: false, basis: 'type' };
   }
-  const text = `${record.title || ''} ${record.complaint_notes || ''}`;
-  const hit = NOTE_RULES.find((r) => r.test.test(text));
-  return { key: hit?.scenario || null, escalated: false, basis: 'notes' };
+  const read = (text) => NOTE_RULES.find((r) => r.test.test(text))?.scenario || null;
+  const notes = read(`${record.title || ''} ${record.complaint_notes || ''}`);
+  if (notes) return { key: notes, escalated: false, basis: 'notes' };
+  const said = message ? read(String(message)) : null;
+  return { key: said, escalated: false, basis: said ? 'message' : 'notes' };
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -176,11 +182,11 @@ const fill = (text, record, name) => text.replaceAll('{first_name}', firstName(n
  * What the card shows for one complaint. Pure.
  * `name` is the client's name (the linked contact's, else the complaint's Customer Name).
  */
-export function enginePlan(record, { name = null } = {}) {
-  const s = scenarioFor(record);
+export function enginePlan(record, { name = null, message = null } = {}) {
+  const s = scenarioFor(record, { message });
   if (s.escalated) return { scenario: null, basis: s.basis, escalated: true, reason: 'Damage, conduct and safety complaints go to the Office Manager. The engine suggests no reply for them.', options: [] };
   const sc = s.key ? SCENARIOS[s.key] : null;
-  if (!sc) return { scenario: null, basis: s.basis, escalated: false, reason: record.complaint_type ? `No suggestion for "${record.complaint_type}" yet. The demo covers late arrivals and missed areas.` : 'Pick a Complaint Type (or add notes) to see the suggested replies.', options: [] };
+  if (!sc) return { scenario: null, basis: s.basis, escalated: false, reason: record.complaint_type ? `No suggestion for "${record.complaint_type}" yet. The demo covers late arrivals and missed areas.` : 'Pick what the complaint is about to see the suggested replies.', options: [] };
   const who = name || record.customer_name || null;
   const options = [...sc.options]
     .sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state))
@@ -198,6 +204,7 @@ export function enginePlan(record, { name = null } = {}) {
       avg_cost: o.avg_cost ?? null,
       confidence: o.confidence || null,
       status: o.status || null,
+      send: o.send || null,
       email: o.body ? { subject: fill(o.subject, record, who), body: o.body.map((p) => fill(p, record, who)).join('\n\n') } : null,
     }));
   return { scenario: s.key, label: sc.label, basis: s.basis, escalated: false, similar: sc.similar, summary: sc.summary, options };
@@ -235,7 +242,7 @@ export function createEngine({ db, config, connectors: given = {}, today, applyP
   const load = (q, id) =>
     one(
       q,
-      `SELECT r.id, r.title, r.status, r.state, r.complaint_type, r.complaint_notes, r.original_service_date, r.customer_name, r.proposed_solution,
+      `SELECT r.id, r.created_at, r.title, r.status, r.state, r.complaint_type, r.complaint_notes, r.original_service_date, r.customer_name, r.proposed_solution,
               r.contact_id, r.conversation_id, co.name AS contact_name, cv.channel AS conv_channel, cv.their_identity AS conv_their, cv.our_identity AS conv_ours, cv.subject AS conv_subject
          FROM complaint_records r
          LEFT JOIN contacts co ON co.id = r.contact_id
@@ -258,12 +265,24 @@ export function createEngine({ db, config, connectors: given = {}, today, applyP
     return null;
   }
 
+  // What the client wrote: their last message in the complaint's conversation from before the
+  // complaint was made (the one the agent flagged), else their first. Calls have no words to
+  // show: the card falls back to the complaint's notes.
+  async function clientMessage(q, r) {
+    if (!r.conversation_id) return null;
+    const pick = (where, order, params) =>
+      one(q, `SELECT body, channel, created_at FROM messages WHERE conversation_id = $1 AND kind = 'message' AND direction = 'in' AND channel IN ('email', 'sms', 'chat') AND btrim(COALESCE(body, '')) <> '' ${where} ORDER BY created_at ${order}, id ${order} LIMIT 1`, params);
+    const m = (await pick("AND created_at <= $2::timestamptz + interval '1 minute'", 'DESC', [r.conversation_id, r.created_at])) || (await pick('', 'ASC', [r.conversation_id]));
+    return m ? { body: String(m.body).trim().slice(0, 4000), channel: m.channel, at: m.created_at } : null;
+  }
+
   // The plan for this complaint, with each email under the subject it will really go out with.
   async function planFor(q, r) {
     const to = await target(q, r);
-    const plan = enginePlan(r, { name: r.contact_name });
+    const said = await clientMessage(q, r);
+    const plan = enginePlan(r, { name: r.contact_name, message: said?.body });
     if (to?.subject) for (const o of plan.options) if (o.email) o.email.subject = to.subject;
-    return { plan, to };
+    return { plan, to, said };
   }
 
   /** Everything the card needs for one complaint. */
@@ -271,7 +290,7 @@ export function createEngine({ db, config, connectors: given = {}, today, applyP
     const r = await load(db, id);
     if (!r) return null;
     if (!on) return { available: false };
-    const { plan, to } = await planFor(db, r);
+    const { plan, to, said } = await planFor(db, r);
     const sends = (await many(db, 'SELECT * FROM complaint_engine_sends WHERE record_id = $1 ORDER BY created_at DESC, id DESC', [id])).map(sendRow);
     return {
       available: true,
@@ -279,6 +298,7 @@ export function createEngine({ db, config, connectors: given = {}, today, applyP
       closed: r.status === 'Closed',
       ...plan,
       client: r.contact_name || r.customer_name || null,
+      client_message: said,
       to: to?.to || null,
       in_thread: !!to?.subject,
       cannot_send: to ? null : 'No email address for this client. Pick the customer on the complaint (Customer Name) or link its conversation.',

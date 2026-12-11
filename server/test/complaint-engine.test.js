@@ -17,6 +17,7 @@ async function setup(config = dev(), connectors = { email: { name: 'gmail', send
   const tracker = createTracker({ db, config, connectors });
   return { db, tracker };
 }
+const idOfTitle = async (db, title) => Number((await db.query('SELECT id FROM complaint_records WHERE title = $1', [title])).rows[0].id);
 const idOf = async (db, sourceId) => Number((await db.query("SELECT id FROM complaint_records WHERE source_id = $1", [sourceId])).rows[0].id);
 
 describe('Complaint engine demo', () => {
@@ -30,6 +31,10 @@ describe('Complaint engine demo', () => {
     assert.equal(scenarioFor({ complaint_notes: 'Stove hood was missed.' }).key, 'quality');
     assert.equal(scenarioFor({ complaint_type: 'Quality of Cleaning', complaint_notes: 'She was late' }).key, 'quality', 'the type wins over the notes');
     assert.equal(scenarioFor({}).key, null);
+    // Just flagged from the Inbox: no type or notes yet, so what the client wrote is read.
+    assert.deepEqual(scenarioFor({ title: 'Complaint for Ada Example' }, { message: 'Our cleaner showed up almost an hour late.' }), { key: 'late', escalated: false, basis: 'message' });
+    assert.deepEqual(scenarioFor({ complaint_notes: 'Stove hood was missed.' }, { message: 'She was late' }), { key: 'quality', escalated: false, basis: 'notes' }, 'the notes win over the message');
+    assert.deepEqual(scenarioFor({}, { message: 'Can I move my clean to Friday?' }), { key: null, escalated: false, basis: 'notes' });
   });
 
   test('every scenario has one Recommended reply, and each reply is one the tracker knows', () => {
@@ -69,6 +74,30 @@ describe('Complaint engine demo', () => {
     assert.deepEqual([damage.escalated, damage.options.length], [true, 0]);
     assert.match(damage.reason, /Office Manager/);
     assert.match(enginePlan({ complaint_type: 'Scheduling' }).reason, /No suggestion for "Scheduling"/);
+    assert.match(enginePlan({}).reason, /Pick what the complaint is about/);
+  });
+
+  test('a complaint flagged from the Inbox shows what the client wrote, and is read from it', async () => {
+    const { db, tracker } = await setup();
+    await tracker.engine.ensureDemo();
+    const conv = (await db.query("SELECT c.id FROM conversations c WHERE c.their_identity = 'ada.example@example.com'")).rows[0];
+    // As the Inbox's Complaint button makes it: the conversation and nothing else.
+    const made = await tracker.create(user, { conversation_id: conv.id });
+    assert.equal(made.existing, true, 'the demo complaint is already on this conversation');
+    await db.query("UPDATE complaint_records SET complaint_type = NULL, complaint_notes = NULL, title = 'Complaint for Ada Example' WHERE id = $1", [made.record.id]);
+    const plan = await tracker.engine.forRecord(made.record.id);
+    assert.deepEqual([plan.scenario, plan.basis], ['late', 'message']);
+    assert.equal(plan.client_message.channel, 'email');
+    assert.match(plan.client_message.body, /showed up at 10:50/);
+    assert.equal(plan.options[0].send, 'Send the apology');
+    // Our own reply is never shown as the client's words, and a later message does not replace the one flagged.
+    await tracker.engine.send(user, made.record.id, { option: 'apology' });
+    await db.query("INSERT INTO messages (conversation_id, kind, direction, channel, body, created_at) VALUES ($1, 'message', 'in', 'email', 'Thanks, that works.', now() + interval '1 hour')", [conv.id]);
+    assert.match((await tracker.engine.forRecord(made.record.id)).client_message.body, /showed up at 10:50/);
+    // A complaint with no conversation has no words to show.
+    await db.query("INSERT INTO complaint_records (title, complaint_type) VALUES ('By phone', 'Punctuality')");
+    const phone = await idOfTitle(db, 'By phone');
+    assert.equal((await tracker.engine.forRecord(phone)).client_message, null);
   });
 
   test('it is on in dev and QA, off with COMPLAINT_ENGINE_DEMO=0, and never on in production', async () => {

@@ -128,17 +128,18 @@ export type EngineState = 'recommended' | 'alternative' | 'not_recommended' | 'n
 export interface EngineOption {
   rank: number; key: string; label: string; state: EngineState; state_label: string; sendable: boolean;
   why: string | null; reason: string | null; kept: number | null; of: number | null; avg_cost: number | null;
-  confidence: 'High' | 'Medium' | 'Low' | null; status: string | null; email: { subject: string; body: string } | null;
+  confidence: 'High' | 'Medium' | 'Low' | null; status: string | null; send: string | null; email: { subject: string; body: string } | null;
 }
 export interface EngineSend {
   id: number; option_key: string; option_label: string; option_state: EngineState; subject: string; edited: boolean;
   conversation_id: number | null; delivery_state: string | null; status_set: string | null; sent_by_name: string | null; created_at: string;
 }
+export interface EngineSendBody { option: string; subject: string; body: string }
 export interface EnginePlan {
   available: boolean; demo?: boolean; closed?: boolean;
-  scenario?: string | null; label?: string; basis?: 'type' | 'notes'; escalated?: boolean; reason?: string;
+  scenario?: string | null; label?: string; basis?: 'type' | 'notes' | 'message'; escalated?: boolean; reason?: string;
   similar?: number; summary?: string; options?: EngineOption[];
-  client?: string | null; to?: string | null; in_thread?: boolean; cannot_send?: string | null;
+  client?: string | null; client_message?: { body: string; channel: string; at: string } | null; to?: string | null; in_thread?: boolean; cannot_send?: string | null;
   sends?: EngineSend[]; sent?: EngineSend;
 }
 
@@ -182,8 +183,9 @@ export interface AdjustmentForm {
   submitted_by: string; approved_by: string; customer_address: string; service_date: string;
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, { method, credentials: 'same-origin', headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+// keepalive: the request is finished even if the page is being left (a send already confirmed).
+async function call<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
+  const res = await fetch(`/api${path}`, { method, credentials: 'same-origin', keepalive, headers: body ? { 'content-type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
   if (res.status === 401) window.dispatchEvent(new Event('l27:logged-out'));
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
@@ -205,7 +207,7 @@ export const tracker = {
   highComplainers: (include: 'high' | 'all') => call<{ include: string; customers: HighComplainer[] }>('GET', `/tracker/high-complainers${qs({ include })}`),
   guidance: (id: number) => call<Guidance>('GET', `/tracker/complaints/${id}/guidance`),
   engine: (id: number) => call<EnginePlan>('GET', `/tracker/complaints/${id}/engine`),
-  engineSend: (id: number, body: { option: string; subject: string; body: string }) => call<EnginePlan>('POST', `/tracker/complaints/${id}/engine/send`, body),
+  engineSend: (id: number, body: EngineSendBody, keepalive = false) => call<EnginePlan>('POST', `/tracker/complaints/${id}/engine/send`, body, keepalive),
   decisions: (id: number) => call<Decisions>('GET', `/tracker/complaints/${id}/decisions`),
   logDecision: (id: number, body: DecisionForm) => call<Decisions>('POST', `/tracker/complaints/${id}/decisions`, body),
   credits: () => call<{ credits: CustomerCredit[]; open: number; open_total: number }>('GET', '/tracker/credits'),

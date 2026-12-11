@@ -2575,40 +2575,81 @@ a.rep-factor:hover b { text-decoration: underline; }
   .cmp-check-grid { grid-template-columns: 1fr; }
 }
 /* Complaint tracking: what has worked before (playbook), and what closing needs */
-/* Complaint engine (demo): the replies to choose from on a complaint, and the email to send. */
-.ce { margin-bottom: 14px; }
-.ce-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+/* Complaint engine (demo): what the client wrote, the replies to choose from and, beside them,
+   the email for the one picked. Laptop first: both columns fit one screen and Send stays in view.
+   The card measures itself (a container query), so it stacks on a narrow window whatever the
+   sidebars are doing. */
+.ce { margin-bottom: 14px; padding: 12px 16px 14px; container-type: inline-size; }
+.ce-head { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .ce-head h2 { margin: 0; font-size: 15px; }
 .ce-demo { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: var(--warn-soft); color: var(--warn-ink); }
-.ce-summary { margin-bottom: 12px; max-width: 78ch; }
-.ce-sent { background: var(--ok-soft); color: #14532d; border-radius: 6px; padding: 7px 10px; margin-bottom: 10px; }
+.ce-cust { margin-left: auto; color: var(--text-2, #374151); }
+.ce-summary { margin: 0 0 8px; color: var(--text-2, #374151); }
+.ce-sent { background: var(--ok-soft); color: #14532d; border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; }
 .ce-sent a { color: inherit; text-decoration: underline; }
 .ce-escalated { background: var(--warn-soft); color: var(--warn-ink); border-radius: 6px; padding: 7px 10px; }
-.ce-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
-.ce-option { display: grid; align-content: start; justify-items: start; gap: 5px; text-align: left; padding: 12px; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; font: inherit; line-height: 1.35; }
+.ce-ask { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; color: var(--muted); }
+.ce-ask label { color: var(--text); font-weight: 600; display: flex; gap: 8px; align-items: center; }
+.ce-said { border-left: 3px solid var(--border-strong); background: #f9fafb; border-radius: 0 6px 6px 0; padding: 6px 12px; margin-bottom: 8px; }
+.ce-said-top { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.ce-said-who { font-weight: 600; }
+.ce-said-who .muted { font-weight: 400; }
+.ce-said p { margin: 3px 0 0; white-space: pre-line; line-height: 1.4; }
+.ce-said p.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; white-space: normal; }
+.ce-body { display: grid; grid-template-columns: minmax(250px, 2fr) 3fr; gap: 12px; align-items: stretch; }
+.ce-options { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ce-option { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; justify-items: start; gap: 1px; width: 100%; text-align: left; padding: 7px 10px; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; font: inherit; line-height: 1.35; }
 .ce-option:hover:not(:disabled) { border-color: var(--accent); }
 .ce-option.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); background: var(--accent-wash); }
 .ce-option.not_recommended.picked { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn-soft); background: #fffbeb; }
-.ce-option:disabled { cursor: not-allowed; background: #f3f4f6; color: var(--muted); border-style: dashed; }
-.ce-option:disabled .ce-label { text-decoration: line-through; }
-.ce-state { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 10px; }
+.ce-option:disabled { cursor: default; }
+.ce-option.off { cursor: not-allowed; background: #f3f4f6; color: var(--muted); border-style: dashed; }
+.ce-option.off .ce-label { text-decoration: line-through; }
+.ce-option-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
+.ce-state { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 10px; white-space: nowrap; }
 .ce-state.recommended { background: var(--ok-soft); color: var(--ok); }
 .ce-state.alternative { background: var(--accent-soft); color: var(--accent-ink); }
 .ce-state.not_recommended { background: var(--warn-soft); color: var(--warn-ink); }
 .ce-state.not_allowed { background: #e5e7eb; color: #4b5563; }
-.ce-label { font-size: 16px; }
+.ce-label { font-size: 15px; }
+.ce-kept { font-size: 13px; white-space: nowrap; }
 .ce-kept b { font-size: 15px; }
-.ce-facts, .ce-why { font-size: 13px; }
-.ce-email { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
-.ce-email-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
-.ce-email-head button { margin-left: auto; }
-.ce-field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
-.ce-field .muted { font-weight: 400; }
-.ce-field input, .ce-field textarea { font-weight: 400; font-size: 14px; width: 100%; }
-.ce-field input[readonly] { background: #f9fafb; color: var(--text-2, #374151); }
-.ce-field textarea { line-height: 1.5; }
-.ce-send { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.ce-confirm { background: var(--warn-soft); color: var(--warn-ink); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ce-facts, .ce-why { font-size: 12px; }
+.ce-email { display: flex; flex-direction: column; min-width: 0; height: 0; min-height: max(100%, 300px); border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.ce-email-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding: 8px 12px 0; }
+.ce-email-to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ce-email-tools { display: flex; gap: 12px; margin-left: auto; flex: none; }
+.ce-email-why { margin: 6px 12px 0; padding: 5px 9px; border-radius: 6px; background: var(--accent-wash); line-height: 1.35; }
+.ce-email.not_recommended .ce-email-why { background: #fffbeb; color: var(--warn-ink); }
+.ce-subject { margin: 6px 12px 0; padding: 0 0 7px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 14px; }
+.ce-subject .muted { font-weight: 400; font-size: 12.5px; margin-right: 4px; }
+input.ce-subject { width: calc(100% - 24px); padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; }
+.ce-text { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 10px 12px; white-space: pre-wrap; line-height: 1.5; font-size: 14px; }
+textarea.ce-text { border: 0; border-radius: 0; resize: none; width: 100%; background: #fffef5; outline: none; }
+.ce-signature { margin-top: 10px; font-size: 12.5px; font-style: italic; }
+.ce-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 12px; border-top: 1px solid var(--border); background: #f9fafb; }
+.ce-foot > button, .ce-foot .actions { margin-left: auto; flex: none; }
+.ce-foot-note { flex: 1 1 0; min-width: 0; line-height: 1.35; }
+.ce-foot.warning { background: var(--warn-soft); color: var(--warn-ink); }
+.ce-foot.counting { background: var(--accent-wash); }
+.ce-error { color: var(--danger-ink); }
+.ce-countdown { display: block; height: 3px; margin-top: 5px; border-radius: 2px; background: var(--accent-soft); overflow: hidden; }
+.ce-countdown span { display: block; height: 100%; background: var(--accent); transform-origin: left; animation: ce-countdown linear forwards; }
+@keyframes ce-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .ce-countdown span { animation: none; } }
+/* A tall screen has room to show more of the email at once. */
+@media (min-height: 900px) { .ce-email { min-height: max(100%, 420px); } }
+/* A short screen (a 720-high laptop): what the client wrote on one line, no summary line. */
+@media (max-height: 740px) { .ce-summary { display: none; } .ce-said p.clamped { -webkit-line-clamp: 1; line-clamp: 1; } .ce-option { padding: 5px 10px; } }
+/* A narrow card (a small window, or both sidebars open on a small laptop): the replies, then the
+   email, with Send held at the bottom of the window while the email is on screen. */
+@container (max-width: 600px) {
+  .ce-body { grid-template-columns: 1fr; }
+  .ce-email { height: auto; min-height: 0; overflow: visible; }
+  .ce-text { overflow: visible; }
+  .ce-foot { position: sticky; bottom: 0; border-radius: 0 0 8px 8px; }
+  .ce-cust { margin-left: 0; flex-basis: 100%; }
+}
 .ct-worked { margin-bottom: 14px; }
 .ct-worked-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .ct-worked-head h2 { margin: 0; font-size: 15px; }
