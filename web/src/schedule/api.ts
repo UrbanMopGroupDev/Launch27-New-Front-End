@@ -21,7 +21,7 @@ export interface Cleaner {
   phone: string | null;
   weekly_hours: number;
   tags: string[];
-  rules: { transit: boolean; maxTravelMin: number | null; lastMinute: boolean; noShort: boolean; confirmFirst: boolean };
+  rules: { transit: boolean; lastMinute: boolean; noShort: boolean; confirmFirst: boolean };
 }
 
 export interface Visit {
