@@ -40,6 +40,7 @@ real messages; only production touches the real Launch27.
 | [docs/email.md](docs/email.md) | Email channel: Gmail setup, threading, sandbox in dev/QA, troubleshooting |
 | [docs/time-off.md](docs/time-off.md) | Cleaner report › Reliability: time off in days and notice in days, what counts and where it comes from |
 | [docs/sms.md](docs/sms.md) | SMS through Twilio: setup, matching, webhook and recovery, troubleshooting |
+| [docs/sales-handoff.md](docs/sales-handoff.md) | "Sales promised": what Sales told the customer, shown on the customer, booking and complaint pages |
 | [docs/kustomer-migration.md](docs/kustomer-migration.md) | Kustomer history: encrypted export, dry-run matching report, the import (every conversation onto someone's Story) |
 | [docs/kustomer-routing.md](docs/kustomer-routing.md) | Queues, routing rules and teams taken from Kustomer: rule order, how conditions translate, what was left out |
 | [docs/service-areas.md](docs/service-areas.md) | Who is offered for a visit: only cleaners who work in the visit's Launch27 location (Find a Slot, planner suggestions, Dispatch), and how the ones left out are shown |

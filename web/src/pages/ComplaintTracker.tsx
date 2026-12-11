@@ -8,6 +8,7 @@ import { fmtDateTime } from '../format';
 import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
+import { SalesPromised } from '../components/SalesPromised';
 import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
@@ -433,6 +434,11 @@ function CustomerCard({ id, record }: { id: number; record: ComplaintRecord }) {
           </table></div>
           {past.length > 3 && <button type="button" className="link small" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${past.length}`}</button>}
         </>
+      )}
+      {(c.l27_customer_id || c.contact_id) && (
+        <div className="ct-cust-sales">
+          <SalesPromised customerId={c.l27_customer_id} contactId={c.contact_id} compact />
+        </div>
       )}
       <div className="muted small ct-cust-foot">Matched on {c.matched_by.length ? c.matched_by.join(', ') : 'this complaint only'}. Tone is read from what the customer wrote (calls: the agent's notes, as calls aren't transcribed yet).</div>
     </section>
