@@ -76,7 +76,6 @@ export function parseCleaner(t) {
   const has = (re) => lc.some((x) => re.test(x));
   const status = onHold ? 'on_hold' : codes.includes('X') ? 'off_schedule' : level === '1' ? 'active' : level === '2' ? 'new' : level === '3' ? 'not_ready' : 'no_code';
   const name = title.replace(/^\s*(on\s*hold\s*)?(\s*\([^)]*\))*\s*/i, '').trim() || [t.first_name, t.last_name].filter(Boolean).join(' ') || `Cleaner ${t.id}`;
-  const maxTravel = lc.map((x) => x.match(/max(?:imum)?\s*(?:of\s*)?(\d+)\s*min/)).find(Boolean);
   const transit = has(/public\s*trans/) && !has(/^vehicle$|company vehicle/);
   return {
     id: Number(t.id),
@@ -98,7 +97,6 @@ export function parseCleaner(t) {
     tags,
     rules: {
       transit,
-      maxTravelMin: maxTravel ? Number(maxTravel[1]) : null,
       lastMinute: has(/last\s*minute/),
       noShort: has(/no\s*2\s*-?\s*hour/),
       confirmFirst: has(/without (the )?cleaner'?s confirmation/),
@@ -352,7 +350,8 @@ export function rankCleaners(job, cleaners, ctx, { limit = 5, ignoreKeys = null 
     }
     if (c.rules.noShort && job.duration <= 120) continue;
     const homeKm = km(c, job.place);
-    if (c.rules.maxTravelMin && travelMinutes(homeKm, c.rules.transit) > c.rules.maxTravelMin) continue;
+    // Distance only ranks: nobody is left out for being far. A "max N min travel" tag is not a cut-off;
+    // cleaners are placed as close to home as possible and are expected to go where they are placed.
     let fits = 0;
     let travelSum = 0;
     let travelN = 0;

@@ -49,8 +49,7 @@ function statusOf(t: Tracking | null): { label: string; tone: 'done' | 'live' | 
 }
 
 function tagLabel(t: string) {
-  const m = t.match(/max(?:imum)?\s*(?:of\s*)?(\d+)\s*min/i);
-  if (m) return { text: `Max ${m[1]} min travel`, warn: true };
+  // A "max N min travel" tag is shown as it is written, not as a warning: distance ranks, it is not a limit.
   if (/do not pair with/i.test(t)) return null; // shown under rules
   if (/without cleaner'?s confirmation/i.test(t)) return null;
   return { text: t, warn: false };
