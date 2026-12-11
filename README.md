@@ -47,6 +47,7 @@ real messages; only production touches the real Launch27.
 | [docs/dispatch-distance.md](docs/dispatch-distance.md) | Dispatch board: a cleaner's distance is measured from their job before the booking (else home), and a drive longer than the gap is marked tight |
 | [docs/cleaner-preferences.md](docs/cleaner-preferences.md) | Cleaners' own pet and smoking rules from their Launch27 tags, checked against the booking's Any Pets? answer and the client's tags |
 | [docs/kpi.md](docs/kpi.md) | KPI scorecard: metric definitions, sources, refresh schedule, how to add a brand |
+| [docs/do-not-pair.md](docs/do-not-pair.md) | Cleaners tagged "Do not pair with …": how the tag is matched, the Dispatch warning, the Data check |
 | [docs/placement.md](docs/placement.md) | The placement API the Sales Hub books through: endpoints, setup, limits |
 
 ## Setup

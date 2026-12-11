@@ -11,6 +11,7 @@ import {
   isPrepaid, km, localDate, localMinutes, mainCleaner, mondayOf, openGaps, openMinutes, capacityMinutes, breakHit, windowBlocks, resolvePrefs, rulesOut, parseCleaner, rankCleaners, seriesDates,
   weekday, weeklyHours, workingWindow, travelMinutes,
 } from './rules.js';
+import { clashes, pairsOut, resolvePairs } from './pairs.js';
 
 const PAST_DAYS = 91;
 const AHEAD_DAYS = 56;
@@ -237,7 +238,8 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       c.prefs = resolvePrefs(customerPrefs(c.tags || []), cleaners);
       c.prefs.home = homeOf(c);
     }
-    return { ...data, byId, future, past, busy, customers };
+    // Cleaners tagged "do not pair with" each other, worked out against the actual cleaners.
+    return { ...data, byId, future, past, busy, customers, pairs: resolvePairs(cleaners) };
   }
 
   const windowFor = (c, d) => workingWindow(c.availability, d, unavailable.get(c.id));
@@ -261,6 +263,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
   }
   const ctxFor = (s) => ({
     today: s.today,
+    pairs: s.pairs,
     windowFor,
     busyFor: busyFor(s),
     weekLoad: (id, d) => {
@@ -956,6 +959,9 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         const job = { dates: [v.date], start: v.start, duration: v.duration, place: { lat: v.lat, lng: v.lng }, kind: v.kind, services: v.services, prefs: cu?.prefs, mainCleanerId: cu?.main?.id, history: cu?.history, firstDate: v.date };
         suggestions = rankCleaners(job, cleanersFor(s, v).filter((c) => !v.team_ids.includes(c.id) || r.kind === 'different_cleaner'), ctx, { limit: 4, ignoreKeys: new Set([v.key]) }).filter((x) => !v.team_ids.includes(x.cleaner_id));
         if (r.kind === 'different_cleaner') suggestions = suggestions.filter((x) => x.cleaner_id === cu?.main?.id);
+        // A visit two or more cleaners share: nobody tagged "do not pair with" a cleaner who stays on it.
+        const staying = v.team_ids.length > 1 ? v.team_ids.filter((id) => id !== Number(r.cleaner_id)) : [];
+        if (staying.length) suggestions = suggestions.filter((x) => !clashes(s.pairs, x.cleaner_id, staying).length);
       }
       const c = r.cleaner_id != null ? s.byId.get(Number(r.cleaner_id)) : null;
       const day = v?.date || dateStr(r.due);
@@ -1032,6 +1038,12 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     const homeOut = new Map();
     const rankCtx = { ...ctx, ...(ignore || held?.length ? { busyFor: busyAt } : {}), onHomeClash: (c, reason) => homeOut.set(c.id, { id: c.id, name: c.name, reason }) };
     const found = [];
+    // Moving a visit two or more cleaners share: a cleaner tagged "do not pair with" one of them is
+    // not offered to join it. Who that leaves out is sent back with the reason.
+    const team = booking_id ? s.future.find((v) => v.key === String(booking_id))?.team_ids || [] : [];
+    const joins = (c) => (team.length > 1 && !team.includes(c.id) ? team : null);
+    const pairLeftOut = pool.filter((c) => c.assignable && joins(c) && clashes(s.pairs, c.id, team).length)
+      .map((c) => ({ id: c.id, name: c.name, reason: `Don't pair with ${clashes(s.pairs, c.id, team).map((id) => s.byId.get(id)?.name || 'a cleaner on this visit').join(' or ')}` }));
     for (let i = 0; i < Math.min(Number(days) || 14, 31); i++) {
       const d = addDays(start, i);
       if (weekdays?.length && !weekdays.includes(weekday(d))) continue;
@@ -1053,7 +1065,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         }
         if (picked == null) continue;
         const dates = seriesDates(k, d, horizon);
-        const job = { dates, start: picked, duration: dur, place, kind: k, prefs, mainCleanerId: cu?.main?.id, history: cu?.history, firstDate: d };
+        const job = { dates, start: picked, duration: dur, place, kind: k, prefs, mainCleanerId: cu?.main?.id, history: cu?.history, firstDate: d, withIds: joins(c) };
         const [rank] = rankCleaners(job, [c], rankCtx, { limit: 1, ignoreKeys: ignore });
         if (!rank || rank.fits < dates.length) continue; // recurring: must be free every time
         found.push({ date: d, day: DAYNAME[weekday(d)], start: picked, time: clock(picked), end: clock(picked + dur), cycle: cycleWeek(d), weeks: cycleWeeks(k, d), repeats: dates.length, cleaner: { id: c.id, name: c.name, color: c.color, is_new: c.isNew }, preferred: rank.preferred, score: rank.score - i * 0.004, reasons: rank.reasons, travel: rank.travel });
@@ -1083,6 +1095,8 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       home: prefs?.home || null,
       duration: dur,
       customer: cu ? { id: cu.id, name: cu.name, main: main?.name || null } : null,
+      // Cleaners not offered because they are tagged "do not pair with" someone on the visit being moved.
+      pair_left_out: pairLeftOut,
       // Who the client's tags ask for (ranked ahead of the usual cleaner).
       asked_for: prefs ? s.cleaners.filter((c) => prefs.preferIds.has(c.id)).map((c) => c.name) : [],
       cleaner: sameApplies ? 'same' : 'any',
@@ -1355,9 +1369,11 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     return id ? { id, name: s.byId.get(id)?.name || `Cleaner ${id}` } : null;
   }
 
+  // pairs: who must not work the same visit, from the cleaners' "Do not pair with …" tags, and the
+  // tags that couldn't be matched to a cleaner (for the Data check).
   async function cleaners() {
     const s = await need();
-    return { cleaners: s.cleaners.map(cleanerOut).sort((a, b) => Number(b.assignable) - Number(a.assignable) || a.name.localeCompare(b.name)) };
+    return { cleaners: s.cleaners.map(cleanerOut).sort((a, b) => Number(b.assignable) - Number(a.assignable) || a.name.localeCompare(b.name)), pairs: { taken_at: s.taken_at, ...pairsOut(s.pairs) } };
   }
 
   // QA/dev only: the data underneath changed completely (a new QA copy, or back to sample
