@@ -24,6 +24,14 @@ cleaner tagged Public transit, 20 minutes when the distance isn't known.
   numbers: `~25 min drive, only 15 min gap`.
 - The same for the job after it: `~25 min drive to the next job, only 15 min gap`.
 
+## Distance ranks, it never leaves anyone out
+
+Cleaners are placed as close to their home as possible, and are expected to go where they are
+placed. A tag in Launch27 such as "Maximum of 45 mins travel time to a booking" is not a limit:
+Find a Slot, the planner's suggestions and this board offer the cleaner like anyone else, lower
+down the list the further away they are. (Until December 2026, Find a Slot and the planner's
+suggestions silently left out a cleaner whose trip from home was longer than that tag.)
+
 ## Order
 
 Free and working then → tight → outside their hours → no hours set → busy → day off. Inside each
