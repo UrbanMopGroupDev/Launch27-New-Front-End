@@ -30,7 +30,7 @@ import { pairChip, pairClash, pairIndex, pairNote, pairsOn, type PairIndex } fro
 import { scheduleApi } from '../schedule/api';
 import { DROP_REASONS, reportsApi } from '../reports/api';
 import { ROW_ORDERS, readOrder, saveOrder, sortRows, type RowOrder } from '../lib/dispatchOrder';
-import { CLEANER_VIEWS, OFF_TEXT, WHY_TEXT, boardTeams, isCleanerView, splitRows, whyTitle, type CleanerView } from '../lib/dispatchRows';
+import { CLEANER_VIEWS, OFF_TEXT, WHY_TEXT, boardTeams, splitRows, trackNote, whyTitle, type CleanerView } from '../lib/dispatchRows';
 import { BOOKING_SHOWS, isBookingShow, matchedFirst, showsBooking, teamLabel, teamNote, type BookingShow } from '../lib/dispatchFilter';
 
 // Dispatch board: one row per cleaner, the day's bookings as blocks on a timeline.
@@ -131,10 +131,10 @@ export function DispatchPage() {
   const openKey = params.get('open');
   const selected = useMemo(() => (openKey ? { key: openKey, teamId: params.get('team') ? Number(params.get('team')) : null } : null), [openKey, params]);
   const setSelected = (sel: { key: string; teamId: number | null } | null) => setUrl({ open: sel?.key ?? null, team: sel?.teamId != null ? String(sel.teamId) : null });
-  // Which cleaners are listed (Active / Inactive / All) and which bookings stand out; both kept in the address.
-  const viewParam = params.get('cleaners');
-  const view: CleanerView = isCleanerView(viewParam) ? viewParam : 'active';
-  const setView = (v: CleanerView) => setUrl({ cleaners: v === 'active' ? null : v });
+  // Which cleaners are listed (Active / Inactive / All). Not kept anywhere: the board always opens
+  // on Active, so nobody lands on the long Inactive list from a link, a reload or the Back button.
+  const [view, setView] = useState<CleanerView>('active');
+  // Which bookings stand out; kept in the address.
   const showParam = params.get('show');
   const show: BookingShow = isBookingShow(showParam) ? showParam : 'all';
   const setShow = (v: BookingShow) => setUrl({ show: v === 'all' ? null : v });
@@ -567,7 +567,15 @@ export function DispatchPage() {
                   {HOURS.map((h) => (
                     <span key={h} className="tl-grid" style={{ left: pctLeft(h) }} />
                   ))}
-                  {win === 'off' && <span className="tl-off" style={{ left: 0, width: '100%' }} />}
+                  {/* A whole day they are not working is blocked out and says why. Hours that couldn't be read are left clear: unknown is not "off". */}
+                  {(() => {
+                    const note = trackNote(win, why, hoursUnknown);
+                    return note ? (
+                      <span className="tl-off" style={{ left: 0, width: '100%' }}>
+                        <span className="tl-off-note">{note}</span>
+                      </span>
+                    ) : null;
+                  })()}
                   {win && win !== 'off' && (
                     <>
                       {win.start > DAY_START && <span className="tl-off" style={{ left: 0, width: pctWidth(DAY_START, win.start) }} />}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { boardTeams, splitRows, whyTitle, WHY_TEXT } from './dispatchRows';
+import { boardTeams, splitRows, trackNote, whyTitle, WHY_TEXT } from './dispatchRows';
 import type { DispatchBooking, DispatchTeam } from './dispatch';
 
 // Made-up people throughout.
@@ -120,5 +120,24 @@ describe('Dispatch rows: Active / Inactive / All', () => {
     const ids = boardTeams(active, () => true, [booking(10, [{ id: 20 }, { id: 1 }])], 'all', everyone).map((r) => r.team.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toHaveLength(5);
+  });
+});
+
+describe('Dispatch rows: a day not worked is blocked out and says why', () => {
+  const working = { start: 480, end: 1020 };
+
+  test('a day off, no hours for the day, and an inactive cleaner each get their words', () => {
+    expect(trackNote('off', null)).toBe('Day off');
+    expect(trackNote(null, null)).toBe('No hours set');
+    expect(trackNote(null, 'elsewhere')).toBe('No hours set');
+    expect(trackNote(null, 'inactive')).toBe('Not active');
+    expect(trackNote('off', 'inactive')).toBe('Day off');
+  });
+
+  test('a working day is not blocked out, and neither are hours that could not be read', () => {
+    expect(trackNote(working, null)).toBeNull();
+    expect(trackNote(working, 'inactive')).toBeNull();
+    expect(trackNote(null, null, true)).toBeNull();
+    expect(trackNote(null, 'inactive', true)).toBeNull();
   });
 });
