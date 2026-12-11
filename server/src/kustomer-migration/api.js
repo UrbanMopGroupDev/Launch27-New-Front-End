@@ -35,5 +35,9 @@ export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   }));
   r.post('/admin/kustomer/imports', team, h(async (req, res) => res.status(201).json(await migration.startImport(req.user))));
   r.post('/admin/kustomer/imports/:id/:action', team, h(async (req, res) => res.json(await migration.importAction(req.user, id(req), req.params.action))));
+  // Pinned notes (onto customer and cleaner profiles): count first, then import; a run can be rolled back.
+  r.post('/admin/kustomer/pinned-notes/check', team, h(async (req, res) => res.json(await migration.pinnedNotesCheck())));
+  r.post('/admin/kustomer/pinned-notes/import', team, h(async (req, res) => res.status(201).json(await migration.pinnedNotesImport(req.user))));
+  r.post('/admin/kustomer/pinned-notes/:id/rollback', team, h(async (req, res) => res.json(await migration.pinnedNotesRollback(req.user, id(req)))));
   r.post('/admin/kustomer/purge', team, h(async (req, res) => res.json(await migration.purge())));
 }
