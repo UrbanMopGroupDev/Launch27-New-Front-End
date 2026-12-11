@@ -9,8 +9,12 @@ Launch27 has no "cleaners required" field, so two rules decide it:
 
 1. **An hourly service says it.** "2 Cleaners x 3.00 Hours" in Launch27 is `services[].hourly.quantity`
    on the booking. That number is final: "1 Cleaner x 6.00 Hours" is never flagged, however long.
-2. **Otherwise, a long booking calls for two.** Any booking of `TWO_CLEANER_HOURS` hours or longer
-   (default 5). Set `TWO_CLEANER_HOURS=0` to turn this rule off and keep only the hourly one.
+2. **Otherwise, its length decides.**
+   - `TWO_CLEANER_HOURS` hours or longer (default 5): two cleaners.
+   - Over `THREE_CLEANER_HOURS` hours (default 9): three cleaners. Nine hours exactly is still two.
+
+   So a 10-hour booking with one cleaner reads "1 of 3", and with two cleaners "2 of 3". Setting either
+   to 0 turns that step off; both at 0 keeps only the hourly rule.
 
 A booking with no cleaner at all is not "short": it is already under **Needs a cleaner**.
 
@@ -39,8 +43,8 @@ It clears by itself once Launch27 shows enough cleaners on the booking.
 
 ## Dispatch board
 
-- A booking that is short reads **Solo · needs 2** (or "Team of 2 · needs 3") in amber where it said
-  Solo / Team of 2. Hovering says why.
+- A booking that is short reads **Solo · needs 2** (or "Solo · needs 3", "Team of 2 · needs 3") in
+  amber where it said Solo / Team of 2. Hovering says why.
 - The booking filter has **Short a cleaner**: those bookings stand out and the rest fade.
 - A visit that has already ended is left alone.
 
