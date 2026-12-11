@@ -53,7 +53,10 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
    re-read, and only conversations whose `updatedAt` changed are fetched again.
 4. **Run the dry run**, read the summary and the match lists, open a customer to see each of its
    conversations and where it would go, and **Download report** (CSV).
-5. **Delete exported data** when the migration is over.
+5. **Pinned notes** (step 5 on the page): **Check**, read the counts, **Import**. See
+   "Pinned notes" below.
+6. **Delete exported data** when the migration is over (import the pinned notes first: they are
+   read from the export).
 
 ## How it works
 
@@ -67,6 +70,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 | Import (importer + batched job) | `server/src/kustomer-migration/import.js`, `server/migrations/0027_kustomer_import.sql`, `server/migrations/0035_kustomer_import_customers.sql` |
 | API / page | `server/src/kustomer-migration/api.js`, `web/src/inbox/KustomerMigrationPanel.tsx` |
 | Story (every conversation, paged) | `GET /api/contacts/:id/conversations` in `server/src/inbox/api.js`; `Story` in `web/src/inbox/Customer360.tsx`; the contact page (`web/src/pages/SupportPages.tsx`) |
+| Pinned notes (check, import, roll back) | `server/src/kustomer-migration/pinned-notes.js`, `server/migrations/0052_contact_notes.sql` |
+| Notes on a profile (add, edit, unpin, delete) | `server/src/inbox/contact-notes.js` (`/api/notes`), `web/src/components/PinnedNotes.tsx` |
 | Tables | `server/migrations/0026_kustomer_migration.sql` |
 
 **Storage.** Every Kustomer record is kept whole, compressed and encrypted, once per Kustomer id
@@ -166,7 +171,36 @@ Message-ID; SMS number, text and minute), not only from the dry run.
 look through **Picked** and **Phone** rows (the rule chose for you) and **New profiles**, and
 check a few Stories by hand after the import; roll back if anything is wrong.
 
+## Pinned notes
+
+The notes the team pinned in Kustomer become **pinned notes** on the person's profile here
+(`contact_notes`, source `kustomer`). They show at the top of the customer profile, the booking
+page, the inbox side panel, the cleaner profile and the Dispatch board's booking panel. Anyone
+signed in can add a note, edit it, unpin it or delete it; every change is in the audit log with
+who and when, and a deleted note is hidden, not erased. Notes stay in the platform: nothing is
+written to Launch27 and nothing is sent to anyone.
+
+- **Where they are read from:** the export already stored here, not Kustomer again. A note is
+  taken when its conversation is marked pinned (`pinned`, `isPinned` or `pinnedAt` on the
+  conversation) or the note itself carries the mark.
+- **Whose profile:** the profile its conversation was imported onto; else the Launch27 customer,
+  cleaner or inbox contact the latest dry run matched its Kustomer profile to. A note for someone
+  with no profile here yet **waits**: import the conversations (step 4), then run this again.
+- **Check** counts what an import would add (to import, already here, waiting, pinned
+  conversations with no note in them) and changes nothing.
+- **Import** adds each note once, with Kustomer's date. It is safe to run again: a note is known
+  by `kustomer:note:<id>`, so nothing is added twice, and a note someone has edited or deleted
+  here is never overwritten or brought back.
+- **Roll back** removes what that run added, except notes a person has since edited, unpinned or
+  deleted (those were a person's decision and stay as they are).
+
 ## Limits and things to check on the real account
+- **Pinned notes:** Kustomer's documentation couldn't be reached, so the mark was taken from what
+  is publicly described (a conversation is pinned with `pinned: true`). If **Check** finds no
+  pinned conversations while the team can see pinned notes in Kustomer, the export doesn't carry
+  the mark under those names: look at one pinned conversation's stored record and add its field to
+  `isPinned` in `pinned-notes.js`. A pinned conversation with no note in it is counted, not
+  imported (there is no note text to bring).
 
 - Kustomer's documentation site couldn't be reached while this was built. The endpoints are the
   ones the complaint engine already uses on this account (`/v1/customers/{id}`,
