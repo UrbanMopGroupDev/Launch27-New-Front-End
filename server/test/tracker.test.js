@@ -85,7 +85,7 @@ describe('Complaints tracker', () => {
         Object.fromEntries(['for-review', 'awaiting-client-response', 'reclean-scheduled', 'monetary-impact-assessment', 'all-closed', 'overview', 'um-portal-required', 'no-mia-categories', 'um-portal-positive'].map((k) => [k, counts[k]])),
         { 'for-review': 1, 'awaiting-client-response': 1, 'reclean-scheduled': 1, 'monetary-impact-assessment': 1, 'all-closed': 1, overview: 4, 'um-portal-required': 2, 'no-mia-categories': 4, 'um-portal-positive': 0 },
       );
-      for (const v of VIEWS.filter((x) => x.where)) assert.equal((await t.list({ view: v.slug })).rows.length, counts[v.slug], v.name);
+      for (const v of VIEWS.filter((x) => x.where && !x.guided)) assert.equal((await t.list({ view: v.slug })).rows.length, counts[v.slug], v.name);
 
       // Input to UM Portal Required: fewest days left on the Launch27 rating link first.
       const portal = await t.list({ view: 'um-portal-required' });
@@ -410,7 +410,7 @@ describe('Complaints tracker', () => {
       assert.equal(t.extras, false);
       const meta = await t.meta();
       assert.deepEqual([meta.extras, meta.playbook, meta.close_fields], [false, false, []]);
-      assert.deepEqual(meta.views.map((v) => v.slug), VIEWS.filter((v) => !v.extra).map((v) => v.slug));
+      assert.deepEqual(meta.views.map((v) => v.slug), VIEWS.filter((v) => !v.extra && !v.guided).map((v) => v.slug));
       assert.ok(!meta.views.some((v) => v.slug === 'manager-review'));
       await assert.rejects(t.list({ view: 'manager-review' }), /Unknown view/);
       assert.equal((await t.counts())['manager-review'], undefined);
@@ -430,7 +430,7 @@ describe('Complaints tracker', () => {
       assert.ok((await t.ensureSample()) > 5);
       assert.equal(await t.ensureSample(), 0);
       const counts = await t.counts();
-      for (const v of VIEWS.filter((x) => x.where && x.slug !== 'to-schedule-a-reclean')) assert.ok(counts[v.slug] > 0, `${v.name} has a sample`);
+      for (const v of VIEWS.filter((x) => x.where && !x.guided && x.slug !== 'to-schedule-a-reclean')) assert.ok(counts[v.slug] > 0, `${v.name} has a sample`);
       assert.equal(await createTracker({ db: await freshDb(), config: { l27Mode: 'live' }, log: quiet }).ensureSample(), 0, 'never in production');
     } finally {
       await db.close();
@@ -519,7 +519,8 @@ describe('Tracker and adjustments over the API', () => {
   test('everyone signed in can work complaints and send an adjustment; loading from Kustomer is for admins', async () => {
     const db = await openDb();
     const mock = createMockLaunch27({ password: 'demo' });
-    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' });
+    // Kustomer's tracker, as production runs it; the guided tracker has its own tests (tracker-guided.test.js).
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo', TRACKER_GUIDED: '0' });
     const server = createApp(config, { db, fetchImpl: mock, log: quiet }).listen(0);
     await new Promise((r) => server.once('listening', r));
     try {

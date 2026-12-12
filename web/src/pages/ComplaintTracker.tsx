@@ -9,6 +9,8 @@ import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
 import { ComplaintEngine } from '../tracker/ComplaintEngine';
+import { DeleteDialog, DeletedBanner, NewComplaintGuided, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
+import { CLOSED, groupViews, missingToResolve, needTag } from '../tracker/guidedView';
 import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
@@ -29,14 +31,23 @@ export function ComplaintTrackerPage() {
     <div className="ct">
       <aside className="ct-views" aria-label="Complaint searches">
         <div className="ct-views-title">Complaint Tracking</div>
-        {meta.data.views.map((v) => (
-          <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && slug !== 'high-complainers' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
-            <span className="clip">{v.name}</span>
-            {counts.data?.[v.slug] ? <span className="count">{counts.data[v.slug]}</span> : null}
-          </Link>
+        {(meta.data.guided ? groupViews(meta.data.views, meta.data.view_groups) : [{ key: 'all', label: '', views: meta.data.views }]).map((g) => (
+          <div key={g.key} className={g.label ? 'ct-view-group' : undefined}>
+            {g.label && <div className="ct-view-group-title">{g.label}</div>}
+            {g.views.map((v) => (
+              <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && slug !== 'high-complainers' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
+                <span className="clip">{v.name}</span>
+                {counts.data?.[v.slug] ? <span className="count">{counts.data[v.slug]}</span> : null}
+              </Link>
+            ))}
+            {(!g.label || g.key === 'checks') && (
+              <>
+                <Link to="/complaint-tracking?view=high-complainers" className={!id && slug === 'high-complainers' ? 'ct-view active' : 'ct-view'} title="Customers who complain often for how much they book"><span className="clip">High complainers</span></Link>
+                {meta.data.extras && <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>}
+              </>
+            )}
+          </div>
         ))}
-        <Link to="/complaint-tracking?view=high-complainers" className={!id && slug === 'high-complainers' ? 'ct-view active' : 'ct-view'} title="Customers who complain often for how much they book"><span className="clip">High complainers</span></Link>
-        {meta.data.extras && <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>}
         <KustomerLoad meta={meta.data} />
         <MatchNames />
       </aside>
@@ -87,6 +98,7 @@ function KustomerLoad({ meta }: { meta: TrackerMeta }) {
 function cell(r: ComplaintRecord, key: string) {
   const v = r[key];
   if (key === 'created_at') return fmtDateTime(r.created_at);
+  if (key === 'deleted_at') return v ? fmtDateTime(String(v)) : '—';
   if (key === 'ltv_of_client') return money(v);
   if (key === 'due_date' || key === 'original_service_date' || key === 'closed_date') return day(v);
   if (key === 'manager_impact_assessment') return v === null || v === undefined || v === '' ? '—' : money(String(v).replace(/[$,\s]/g, ''));
@@ -113,6 +125,8 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
   useEffect(() => setPicked(new Set()), [view.slug]);
   const rows = list.data?.rows || [];
   const portal = view.slug === 'um-portal-required';
+  // Deleted complaints can only be opened and restored, one at a time.
+  const selectable = view.slug !== 'deleted';
   const columns = useMemo(() => [...meta.columns, ...(view.columns || [])], [meta.columns, view.columns]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (qq) => qq.queryKey[1] !== 'meta' });
   const bulk = useMutation({
@@ -148,15 +162,17 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
           <button onClick={() => setCreating(!creating)}>New complaint</button>
         </div>
       </header>
-      {creating && <NewComplaint onCancel={() => setCreating(false)} onMade={(id) => navigate(`/complaint-tracking/${id}`)} />}
-      {picked.size > 0 && (
+      {creating && (meta.guided ? <NewComplaintGuided meta={meta} onCancel={() => setCreating(false)} onMade={(id) => navigate(`/complaint-tracking/${id}`)} /> : <NewComplaint onCancel={() => setCreating(false)} onMade={(id) => navigate(`/complaint-tracking/${id}`)} />)}
+      {view.slug === 'deleted' && <p className="muted small">Deleted in the last {meta.restore_days ?? 30} days. Open one to see what it was and restore it (whoever deleted it, a supervisor or an admin).</p>}
+      {view.slug === 'marked-done' && <p className="muted small">Marked Done before "Update status" replaced it, and never closed. Open each one and say where it stands; it then leaves this list.</p>}
+      {picked.size > 0 && selectable && (
         <div className="ct-bulk actions">
           <b>{picked.size} selected</b>
           <button className="secondary small-btn" disabled={bulk.isPending} onClick={() => bulk.mutate({ assigned_user_id: 'me' })}>Assign to me</button>
-          <button className="secondary small-btn" disabled={bulk.isPending} onClick={() => bulk.mutate({ state: 'done' })}>Mark done</button>
-          <select aria-label="Set status" value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value)}>
+          {!meta.guided && <button className="secondary small-btn" disabled={bulk.isPending} onClick={() => bulk.mutate({ state: 'done' })}>Mark done</button>}
+          <select aria-label="Set status" value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value)} title={meta.guided ? 'Closing asks for each complaint\'s resolution: open the complaint and use Update status' : undefined}>
             <option value="">Set status…</option>
-            {meta.statuses.map((s) => <option key={s}>{s}</option>)}
+            {meta.statuses.filter((s) => !meta.guided || s !== CLOSED).map((s) => <option key={s}>{s}</option>)}
           </select>
           <button className="secondary small-btn" disabled={!bulkStatus || bulk.isPending} onClick={() => bulk.mutate({ status: bulkStatus })}>Apply</button>
           <button className="link small" onClick={() => setPicked(new Set())}>Clear</button>
@@ -169,7 +185,7 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
         <table className="ct-table">
           <thead>
             <tr>
-              <th className="ct-check"><input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((r) => r.id)))} /></th>
+              <th className="ct-check">{selectable && <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((r) => r.id)))} />}</th>
               {header('title', 'Complaint')}
               {portal && header('rating_days_left', 'Rating link')}
               {columns.map((c) => header(c.key, c.label))}
@@ -178,10 +194,10 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
           <tbody>
             {rows.map((r) => (
               <tr key={r.id} className={picked.has(r.id) ? 'picked' : undefined}>
-                <td className="ct-check"><input type="checkbox" aria-label={`Select ${r.title}`} checked={picked.has(r.id)} onChange={() => toggle(r.id)} /></td>
+                <td className="ct-check">{selectable && <input type="checkbox" aria-label={`Select ${r.title}`} checked={picked.has(r.id)} onChange={() => toggle(r.id)} />}</td>
                 <td>
                   <Link to={`/complaint-tracking/${r.id}`} className="ct-title">{r.title}</Link>
-                  {r.state !== 'open' && <span className={`status-pill ${r.state}`}>{STATE_LABEL[r.state]}</span>}
+                  {r.state !== 'open' && (!meta.guided || r.state === 'snoozed') && <span className={`status-pill ${r.state}`}>{STATE_LABEL[r.state]}</span>}
                 </td>
                 {portal && <td>{daysLeft(r.rating_days_left)}</td>}
                 {columns.map((c) => <td key={c.key}>{cell(r, c.key)}</td>)}
@@ -754,14 +770,38 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   const detail = useQuery({ queryKey: ['tracker', 'record', id], queryFn: () => tracker.get(id) });
   const [snoozing, setSnoozing] = useState(false);
   const [until, setUntil] = useState('');
+  const [asking, setAsking] = useState<'status' | 'delete' | null>(null);
+  const refreshLists = () => queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (q) => q.queryKey[1] === 'counts' || q.queryKey[1] === 'list' });
   const save = useMutation({
     mutationFn: (patch: ComplaintPatch) => tracker.patch(id, patch),
     onSuccess: (d) => {
       queryClient.setQueryData(['tracker', 'record', id], d);
-      queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (q) => q.queryKey[1] === 'counts' || q.queryKey[1] === 'list' });
+      refreshLists();
       setSnoozing(false);
     },
   });
+  // The Update status question saves on its own, so a refused save shows inside it.
+  const setStatus = useMutation({
+    mutationFn: (patch: ComplaintPatch) => tracker.patch(id, patch),
+    onSuccess: (d) => {
+      queryClient.setQueryData(['tracker', 'record', id], d);
+      refreshLists();
+      setAsking(null);
+    },
+  });
+  const remove = useMutation({
+    mutationFn: () => tracker.remove(id),
+    onSuccess: () => {
+      setAsking(null);
+      queryClient.invalidateQueries({ queryKey: ['tracker', 'record', id] });
+      refreshLists();
+    },
+  });
+  const ask = (what: 'status' | 'delete' | null) => {
+    setStatus.reset();
+    remove.reset();
+    setAsking(what);
+  };
   const byPanel = useMemo(() => meta.panels.map((p) => ({ ...p, fields: meta.fields.filter((f) => f.panel === p.key) })), [meta]);
   // After a refused close, the fields it asked for are outlined until they're filled.
   const closeNeeds = save.error && /close/i.test((save.error as Error).message) && detail.data ? missingCloseKeys(detail.data.record) : [];
@@ -769,6 +809,11 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   if (detail.error || !detail.data) return <div className="error">{(detail.error as Error)?.message || 'Complaint not found'}</div>;
   const r = detail.data.record;
   const mine = me.data && r.assigned_user_id === me.data.id;
+  const guided = !!meta.guided;
+  const deleted = !!r.deleted_at;
+  const closed = r.status === CLOSED;
+  const lead = me.data?.role === 'admin' || me.data?.role === 'supervisor';
+  const toResolve = guided && !closed ? missingToResolve(r, meta.resolve_fields) : [];
   const tomorrow9 = () => {
     const t = new Date();
     t.setDate(t.getDate() + 1);
@@ -781,11 +826,20 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
       <header className="ct-record-head">
         <div className="ct-record-title">
           <TitleInput value={r.title} onSave={(title) => save.mutate({ title })} />
-          <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>
+          {guided ? <StatusPill record={r} /> : <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>}
         </div>
-        <div className="actions">
-          {r.state !== 'done' && <button className="secondary" onClick={() => setSnoozing(!snoozing)}>Snooze</button>}
-          {r.state !== 'done' ? <button onClick={() => save.mutate({ state: 'done' })}>Mark done</button> : <button className="secondary" onClick={() => save.mutate({ state: 'open' })}>Reopen</button>}
+        <div className="actions" hidden={deleted}>
+          {guided ? (
+            <>
+              {closed ? <button className="secondary" onClick={() => ask('status')}>Reopen</button> : <button onClick={() => ask('status')}>Update status</button>}
+              {!closed && <button className="secondary" onClick={() => setSnoozing(!snoozing)}>Snooze</button>}
+            </>
+          ) : (
+            <>
+              {r.state !== 'done' && <button className="secondary" onClick={() => setSnoozing(!snoozing)}>Snooze</button>}
+              {r.state !== 'done' ? <button onClick={() => save.mutate({ state: 'done' })}>Mark done</button> : <button className="secondary" onClick={() => save.mutate({ state: 'open' })}>Reopen</button>}
+            </>
+          )}
           {!mine && <button className="secondary" onClick={() => save.mutate({ assigned_user_id: 'me' })}>Assign to me</button>}
           <label className="inline small">Assigned User
             <select value={r.assigned_user_id ?? ''} onChange={(e) => save.mutate({ assigned_user_id: e.target.value ? Number(e.target.value) : null })}>
@@ -793,8 +847,13 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
               {meta.users.map((u) => <option key={u.id} value={u.id}>{u.name || u.email}</option>)}
             </select>
           </label>
+          {guided && <button className="link ct-delete" title="For a complaint made by mistake. It can be restored for 30 days." onClick={() => ask('delete')}>Delete</button>}
         </div>
       </header>
+      {deleted && <DeletedBanner record={r} days={meta.restore_days ?? 30} canRestore={lead || (!!me.data && Number(r.deleted_by) === me.data.id)} />}
+      {guided && !deleted && <StillNeeded record={r} meta={meta} />}
+      {asking === 'status' && <StatusDialog record={r} meta={meta} saving={setStatus.isPending} error={setStatus.error ? (setStatus.error as Error).message : null} onSave={(patch) => setStatus.mutate(patch)} onClose={() => ask(null)} />}
+      {asking === 'delete' && <DeleteDialog record={r} days={meta.restore_days ?? 30} busy={remove.isPending} error={remove.error ? (remove.error as Error).message : null} onDelete={() => remove.mutate()} onClose={() => ask(null)} />}
       {snoozing && (
         <div className="inline-panel">
           <div className="actions">
@@ -816,21 +875,29 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {r.l27_booking_id ? <> · <Link to={`/bookings/${r.l27_booking_id}`}>Booking #{r.l27_booking_id}</Link></> : null}
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
-      <CustomerCard id={id} record={r} />
-      {meta.engine && <ComplaintEngine id={id} record={r} />}
-      {meta.playbook && <WorkedBefore id={id} record={r} />}
-      {meta.extras && <LogDecision id={id} users={meta.users} />}
-      <div className="ct-panels">
-        {byPanel.map((p) => (
-          <section key={p.key} className="card ct-panel">
-            <h2>{p.label}</h2>
-            {p.fields.map((f) => (
-              <label key={f.key} className={closeNeeds.includes(f.key) ? 'ct-needs' : undefined}>{f.label}{r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? <span className="ct-close-tag">{f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close'}</span> : null}{f.id ? <LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /> : <FieldInput field={f} value={r[f.key]} onSave={(v) => save.mutate({ [f.key]: v })} />}</label>
-            ))}
-          </section>
-        ))}
-      </div>
-      <Comments id={id} comments={detail.data.comments} users={meta.users} />
+      {!deleted && <CustomerCard id={id} record={r} />}
+      {meta.engine && !deleted && <ComplaintEngine id={id} record={r} />}
+      {meta.playbook && !deleted && <WorkedBefore id={id} record={r} />}
+      {meta.extras && !deleted && <LogDecision id={id} users={meta.users} />}
+      <fieldset className="ct-panels" disabled={deleted}>
+        {byPanel.map((p) => {
+          const left = p.fields.filter((f) => toResolve.includes(f.key)).length;
+          return (
+            <section key={p.key} className="card ct-panel">
+              <h2>{p.label}{left > 0 && <span className="ct-panel-left" title="Asked for by Update status › Fully resolved">{left} to fill before resolving</span>}</h2>
+              {p.fields.map((f) => {
+                const tag = guided ? needTag(f.key, r, meta) : r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? (f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close') : null;
+                return (
+                  <label key={f.key} data-field={f.key} className={closeNeeds.includes(f.key) ? 'ct-needs' : tag === 'needed' ? 'ct-basic' : undefined}>{f.label}{tag ? <span className="ct-close-tag">{tag}</span> : null}{guided && f.key === 'status' ? (
+                    <span className="ct-linked"><StatusPill record={r} /> <button type="button" className="link small" onClick={() => ask('status')}>{closed ? 'Reopen' : 'Update status'}</button></span>
+                  ) : f.id ? <LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /> : <FieldInput field={f} value={r[f.key]} onSave={(v) => save.mutate({ [f.key]: v })} />}</label>
+                );
+              })}
+            </section>
+          );
+        })}
+      </fieldset>
+      {!deleted && <Comments id={id} comments={detail.data.comments} users={meta.users} />}
     </div>
   );
 }

@@ -343,7 +343,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const records = await many(db, `SELECT r.id, r.source, r.source_id, r.final_resolution_category AS category, r.customer_name, r.case_closed_by, r.manager_approval, r.at_risk_mia_amount AS at_risk,
         coalesce(r.l27_customer_id, k.l27_customer_id) AS l27_customer_id, coalesce(r.complaint_created_on::timestamptz, r.created_at) AS complained_at, r.closed_date
       FROM complaint_records r LEFT JOIN contacts k ON k.id = r.contact_id
-      WHERE r.final_resolution_category IS NOT NULL AND btrim(r.final_resolution_category) <> ''`).catch(() => null);
+      WHERE r.deleted_at IS NULL AND r.final_resolution_category IS NOT NULL AND btrim(r.final_resolution_category) <> ''`).catch(() => null);
     if (!records) return { records: 0, linked: 0 }; // no tracker in this database
     const cases = await many(db, `SELECT id, source, source_id, merged_into, l27_customer_id, opened_at FROM complaint_cases WHERE excluded_at IS NULL`);
     const live = (c) => {
@@ -1274,7 +1274,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
         (SELECT min(created_at)::date::text FROM messages) AS first_message, (SELECT count(*) FROM contacts)::int AS contacts, (SELECT count(*) FROM contacts WHERE l27_customer_id IS NOT NULL)::int AS contacts_with_l27`);
     const [reviews] = await q('SELECT count(*)::int AS imported, count(*) FILTER (WHERE case_id IS NOT NULL)::int AS matched FROM google_reviews');
     const [checks] = await q(`SELECT count(*)::int AS checked, count(*) FILTER (WHERE cause_verdict IS NOT NULL)::int AS cause_checked, count(*) FILTER (WHERE cause_verdict = 'correct')::int AS cause_right FROM complaint_reviews`);
-    const [tracker] = await q(`SELECT count(*)::int AS complaints, count(*) FILTER (WHERE ltv_of_client > 0)::int AS with_ltv, count(*) FILTER (WHERE state = 'done' OR status = 'Closed')::int AS closed, count(*) FILTER (WHERE final_resolution_category IS NOT NULL AND final_resolution_category <> '')::int AS with_final_resolution FROM complaint_records`);
+    const [tracker] = await q(`SELECT count(*)::int AS complaints, count(*) FILTER (WHERE ltv_of_client > 0)::int AS with_ltv, count(*) FILTER (WHERE state = 'done' OR status = 'Closed')::int AS closed, count(*) FILTER (WHERE final_resolution_category IS NOT NULL AND final_resolution_category <> '')::int AS with_final_resolution FROM complaint_records WHERE deleted_at IS NULL`);
     const runs = await q(`SELECT status AS k, count(*)::int AS n FROM complaint_runs GROUP BY 1`);
     const [mined] = await q(`SELECT min(window_from)::text AS "from", max(window_to)::text AS "to", max(finished_at)::text AS last_finished FROM complaint_runs WHERE status IN ('done', 'partial')`);
     return {
@@ -1366,7 +1366,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
       reviews,
       checks,
       tracker,
-      tracker_resolutions: pairs(await q(`SELECT final_resolution_category AS k, count(*)::int AS n FROM complaint_records WHERE final_resolution_category IS NOT NULL AND final_resolution_category <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 20`)),
+      tracker_resolutions: pairs(await q(`SELECT final_resolution_category AS k, count(*)::int AS n FROM complaint_records WHERE deleted_at IS NULL AND final_resolution_category IS NOT NULL AND final_resolution_category <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 20`)),
       runs: pairs(runs),
       mined,
     };
@@ -1538,7 +1538,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
               (SELECT outcome FROM complaint_outcomes o WHERE o.case_id = c.id AND o.day = 120) AS outcome_120,
               -- The complaint on the tracker, to open it from here: the one its resolution came from, or the same Kustomer complaint.
               coalesce((SELECT nullif(split_part(x.source_id, ':', 2), '')::bigint FROM complaint_resolutions x WHERE x.case_id = c.id AND x.source = 'tracker' LIMIT 1),
-                       (SELECT t.id FROM complaint_records t WHERE c.source = 'kustomer' AND t.source = 'kustomer' AND t.source_id = c.source_id LIMIT 1)) AS tracker_record_id,
+                       (SELECT t.id FROM complaint_records t WHERE c.source = 'kustomer' AND t.source = 'kustomer' AND t.source_id = c.source_id AND t.deleted_at IS NULL LIMIT 1)) AS tracker_record_id,
               j.tenure_days, j.cleaner_name, j.frequency
          FROM complaint_cases c LEFT JOIN complaint_journeys j ON j.case_id = c.id
         WHERE ${where} ORDER BY c.opened_at DESC LIMIT $${params.length}`,
@@ -1626,7 +1626,7 @@ export function createComplaints({ db, config, reports, fetchImpl = fetch, gmail
     const trackerRows = await many(db, `SELECT r.id, btrim(r.final_resolution_category) AS category,
         EXISTS (SELECT 1 FROM complaint_resolutions x WHERE x.source = 'tracker' AND x.source_id LIKE 'record:' || r.id || ':%') AS linked
       FROM complaint_records r
-      WHERE r.final_resolution_category IS NOT NULL AND btrim(r.final_resolution_category) <> ''
+      WHERE r.deleted_at IS NULL AND r.final_resolution_category IS NOT NULL AND btrim(r.final_resolution_category) <> ''
         AND coalesce(r.complaint_created_on, r.created_at::date) >= $1::date AND coalesce(r.complaint_created_on, r.created_at::date) <= $2::date`, [from, to]).catch(() => []);
     const trackerCheck = (() => {
       const by = new Map();

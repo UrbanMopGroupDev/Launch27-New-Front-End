@@ -16,6 +16,12 @@ works today's complaints. Neither reads or changes the other's tables.
 > time, deliberately, after the move. Still on: the 15-minute copy of Kustomer, and cleaner,
 > customer and staff names linked to real records (the fields look the same, as dropdowns).
 
+> **Guided tracker (Dec 12, 2026, Derek's request; a change to "Kustomer first").** One status
+> instead of Done plus Status, Delete with restore, and the few fields a complaint needs to be
+> created and to be resolved. Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
+> production** until Derek says, so production stays Kustomer's tracker through the move. See
+> [Guided tracker](#guided-tracker-tracker_guided) below.
+
 > **Complaint engine demo (dev and QA only).** Each open complaint shows a "Complaint engine" card:
 > the replies to choose from (Recommended, Alternative, Not recommended, Not allowed here), each
 > with its email written, and Send. Sample numbers, never in production:
@@ -151,6 +157,64 @@ admins have "Sync now". Limits:
 - Photos aren't copied ("Received Photos" is Yes/No).
 
 Dev and QA have no Kustomer: they start with eight invented complaints.
+
+## Guided tracker (`TRACKER_GUIDED`)
+
+What the office asked for after using the copy: no accidental complaints left lying around, one
+clear answer to "where is this complaint?", and a complaint that says how it ended. On by default
+in dev and QA, off in production unless `TRACKER_GUIDED=1` (`config.trackerGuided`). With it off
+the tracker is exactly as described above; nothing below applies.
+
+| Part | Where |
+| --- | --- |
+| Needed fields, view groups, guided views | `server/src/tracker/fields.js` (`CREATE_FIELDS`, `RESOLVE_FIELDS`, `VIEW_GROUPS`) |
+| Status rules, delete, restore | `server/src/tracker/service.js` |
+| Routes | `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore` |
+| Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
+| Table change | `server/migrations/0063_complaint_delete.sql` (`deleted_at`, `deleted_by`) |
+| Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |
+
+**One status.** "Mark done" is gone. **Update status** asks one question:
+
+| Answer | Status it sets |
+| --- | --- |
+| Waiting on the client | Awaiting client response |
+| Waiting on us | One of the in-progress statuses, picked from a short list in plain words (review, schedule a reclean, reclean scheduled, refund, damaged item, internal follow-up) |
+| Fully resolved | Closed, after the resolution is filled in (below) |
+
+Status is the one truth: Closed also sets the old `state` to done, and any other status on a
+complaint that was done sets it back to open, so a complaint is never "done" and "For Review" at
+once. Snooze stays. A resolved complaint shows **Resolved** and a **Reopen** button (which offers
+the two waiting answers). The API refuses `state: done` on its own. Complaints that were marked
+done before without being closed are listed under **Marked done, not closed** so someone can
+finish them.
+
+**To create: three things.** Customer (a linked contact, or the name as typed), what happened
+(Complaint Notes) and Complaint Type. Service date and title are optional; the title defaults to
+"Complaint for <customer>". From an Inbox conversation it is still one click: the complaint is
+made with what the conversation knows, and the page lists what is left under "To finish setting
+this up".
+
+**To resolve: eight fields, asked in one dialog.** Final Resolution Category, Final Resolution
+Details, Is the client fully satisfied?, Manager Impact Assessment (the dollars; 0 when it cost
+nothing), MIA Categories (only when it cost something), Complaint Type, Complaint Category and
+Tier Level. Whatever the complaint already has is filled in; the button reads "N left to answer"
+until all are, then "Close complaint". The same fields are tagged "to resolve" on the page, and
+each panel says how many it still needs. The server applies the same rule, whatever the screen
+sends.
+
+**Delete.** Anyone can delete a complaint, after a warning that names it ("Delete this
+complaint?" / Keep it / Delete complaint). A deleted complaint leaves every list, count, the
+customer's history, High complainers and the Inbox strip. It is kept in the database
+(`deleted_at`, `deleted_by`; nothing is purged) and listed under **Deleted (last 30 days)**,
+where the person who deleted it, a supervisor or an admin can **Restore** it for 30 days. A
+deleted complaint cannot be changed or commented on until it is restored. Both actions go in the
+audit log (`complaint.deleted`, `complaint.restored`).
+
+**Left menu.** The same saved views, grouped: In progress, Resolved, Follow-ups, Everything.
+
+**Not built yet.** Checking the Customer card's figures (first on record, cleaner pattern, tone,
+value, how often and for how much they book) against Launch27 is a later piece of work.
 
 ## Cleaner Adjustment (pay adjustments)
 
