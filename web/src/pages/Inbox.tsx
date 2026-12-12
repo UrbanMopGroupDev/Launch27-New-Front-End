@@ -7,6 +7,7 @@ import { ConversationView, DonePanel, type ComposerHandle } from '../inbox/Conve
 import { Avatar, Customer360 } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
+import { searchGroups, searchName } from '../inbox/searches';
 import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
 import { Icon } from '../components/Icon';
 import { l27 } from '../api';
@@ -160,6 +161,17 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
   const [sort, setSortState] = useState<Sort>(() => prefs.get<Sort>('sort', 'newest'));
   const [since, setSinceState] = useState<Since>(() => prefs.get<Since>('since', ''));
   const [showFilters, setShowFilters] = useState(false);
+  // Searches menu: opens over the list, closes on a choice, a click elsewhere or Escape.
+  const [searchesOpen, setSearchesOpen] = useState(false);
+  const searchesRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!searchesOpen) return;
+    const away = (e: MouseEvent) => { if (!searchesRef.current?.contains(e.target as Node)) setSearchesOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setSearchesOpen(false); };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [searchesOpen]);
   // "New conversation": find or add the person, then text or email them.
   const [composing, setComposing] = useState(false);
   // Select: tick several conversations and mark them done together.
@@ -204,7 +216,9 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
     { key: 'breached', label: 'Late', n: counts.data?.breached, hint: 'Past their reply target' },
     { key: 'mentions', label: 'Mentions', n: counts.data?.mentions, hint: 'Teammates @mentioned you' },
   ].filter((v) => !!v.n || view === v.key);
-  const queueId = view.startsWith('queue:') ? view.slice(6) : '';
+  // Searches: the master inbox, each teammate's inbox and each queue, with open counts.
+  const groups = searchGroups({ counts: counts.data, queues: meta.data?.queues, meId: me.data?.id });
+  const currentSearch = searchName(view, groups);
   const extraFilters = (status !== 'open' ? 1 : 0) + (channel ? 1 : 0) + (role ? 1 : 0);
   const now = Date.now();
   const grouped = sort !== 'due';
@@ -222,26 +236,34 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
           </button>
         ))}
       </div>
-      {(attention.length > 0 || (meta.data?.queues.length ?? 0) > 1) && (
-        <div className="ws-attention">
-          {attention.map((v) => (
-            <button key={v.key} title={v.hint} className={`ws-pill ${v.key === 'breached' ? 'late' : ''} ${view === v.key ? 'active' : ''}`} onClick={() => setView(view === v.key ? 'all' : v.key)}>
-              <Icon name={VIEW_ICON[v.key] || 'inbox'} size={13} /> {v.label} {!!v.n && <span className="count">{v.n}</span>}
-            </button>
-          ))}
-          {/* One queue is just the inbox: nothing to choose between. */}
-          {(meta.data?.queues.length || 0) > 1 && (
-            <select className={queueId ? 'ws-queue active' : 'ws-queue'} aria-label="Queue" value={queueId} onChange={(e) => setView(e.target.value ? `queue:${e.target.value}` : 'all')}>
-              <option value="">All queues</option>
-              {meta.data?.queues.map((qu) => (
-                <option key={qu.id} value={qu.id}>
-                  {qu.name}{qu.restricted ? ' (restricted)' : ''}{counts.data?.queues[qu.id] ? ` · ${counts.data.queues[qu.id]}` : ''}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      )}
+      <div className="ws-searches" ref={searchesRef}>
+        <button type="button" className={searchesOpen ? 'ws-searches-head open' : 'ws-searches-head'} aria-haspopup="true" aria-expanded={searchesOpen} onClick={() => setSearchesOpen((x) => !x)} title="The lists the team opens every day: the master inbox, each person's inbox, each queue">
+          <Icon name="inbox" size={13} />
+          <span className="ws-searches-title">Searches</span>
+          <span className="ws-searches-current">{currentSearch || 'Choose one'}</span>
+          <Icon name="chevron-down" size={13} />
+        </button>
+        {attention.map((v) => (
+          <button key={v.key} title={v.hint} className={`ws-pill ${v.key === 'breached' ? 'late' : ''} ${view === v.key ? 'active' : ''}`} onClick={() => setView(view === v.key ? 'all' : v.key)}>
+            <Icon name={VIEW_ICON[v.key] || 'inbox'} size={13} /> {v.label} {!!v.n && <span className="count">{v.n}</span>}
+          </button>
+        ))}
+        {searchesOpen && (
+          <nav className="ws-search-list" aria-label="Searches">
+            {groups.map((g) => (
+              <div key={g.title} className="ws-search-group">
+                <div className="ws-search-group-title">{g.title}</div>
+                {g.items.map((it) => (
+                  <button key={it.view} type="button" title={it.hint} aria-current={view === it.view ? 'true' : undefined} className={view === it.view ? 'ws-search active' : 'ws-search'} onClick={() => { setView(it.view); setSearchesOpen(false); }}>
+                    <span className="ws-search-name">{it.label}</span>
+                    {!!it.n && <span className="count">{it.n}</span>}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
+        )}
+      </div>
       <div className="ws-filters">
         <input type="search" placeholder="Search name, number, message" value={q} onChange={(e) => setQ(e.target.value)} />
         <select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
