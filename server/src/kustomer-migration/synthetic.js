@@ -152,6 +152,14 @@ export function createSyntheticKustomer(data, { hooks = {} } = {}) {
       }
       if (parts[1] === 'conversations' && parts[3] === 'messages') return page(data.messages.get(parts[2]) || [], q, u.pathname);
       if (parts[1] === 'conversations' && parts[3] === 'notes') return page(data.notes.get(parts[2]) || [], q, u.pathname);
+      // One message by itself: here it always carries its full text, as the real one may.
+      if (parts[1] === 'messages' && parts.length === 3) {
+        for (const list of data.messages.values()) {
+          const m = list.find((x) => x.id === parts[2]);
+          if (m) return { data: { ...m, attributes: { ...m.attributes, body: `${m.attributes.body ?? m.attributes.preview}\n\nThe rest of the message, which the list leaves out.` } } };
+        }
+        throw notFound();
+      }
       if (parts[1] === 'users' && parts.length === 2) return page(data.users || [], q, u.pathname);
       if (parts[1] === 'routing' && parts[2] === 'queues') return page(data.queues || [], q, u.pathname);
       if (parts[1] === 'attachments') {

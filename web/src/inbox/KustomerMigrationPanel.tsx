@@ -8,7 +8,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type KustomerCutoverCheck, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope } from './api';
+import { inbox, type KustomerCutoverCheck, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope, type KustomerMessageShape } from './api';
+import { shapeText } from './kustomerShape';
 import { ago, useInboxMe } from './util';
 
 const n = (v: number | null | undefined) => (v ?? 0).toLocaleString('en-CA');
@@ -45,6 +46,8 @@ export function KustomerMigrationPanel() {
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<KustomerTest | null>(null);
   const [scope, setScope] = useState<KustomerScope | null>(null);
+  const [shape, setShape] = useState<KustomerMessageShape | null>(null);
+  const [copied, setCopied] = useState(false);
   const [since, setSince] = useState('');
   const [attachments, setAttachments] = useState(true);
 
@@ -87,6 +90,7 @@ export function KustomerMigrationPanel() {
         <div className="backfill-actions">
           <button type="button" className="secondary" disabled={busy || !d.available} onClick={() => act(inbox.kustomerTest, setTest)}>Test API connection</button>
           <button type="button" className="secondary" disabled={busy || !d.available} onClick={() => act(inbox.kustomerScope, setScope)}>Preview export scope</button>
+          <button type="button" className="secondary" disabled={busy || !d.available || !d.stored.message?.count} title="Looks at a few recent emails: where Kustomer keeps the full text. Field names and lengths only." onClick={() => act(inbox.kustomerMessageShape, (v) => { setShape(v); setCopied(false); })}>Check email text</button>
         </div>
         {test && (
           <table className="table wl-table">
@@ -99,6 +103,16 @@ export function KustomerMigrationPanel() {
               ))}
             </tbody>
           </table>
+        )}
+        {shape && (
+          <div>
+            <p className="small"><b>Email text:</b> {shape.summary} Checked {n(shape.checked)} recent emails.</p>
+            <div className="backfill-actions">
+              <button type="button" className="secondary" onClick={() => void navigator.clipboard?.writeText(shapeText(shape)).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy the details'}</button>
+              <span className="muted small">Field names and lengths only: no message text, names or addresses.</span>
+            </div>
+            <pre className="wl-json">{shapeText(shape)}</pre>
+          </div>
         )}
         {scope && <p className="small">{scope.customers_total != null ? `${n(scope.customers_total)} customers in Kustomer.` : `${n(scope.customers_on_first_page)} customers on the first page${scope.more_pages ? ', more after that' : ''}.`} {scope.note}{scope.rate_per_minute ? ` Paced at ${scope.rate_per_minute} requests a minute.` : ''}</p>}
       </section>

@@ -53,6 +53,8 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
     conversations: (customerId) => all(`/v1/customers/${enc(customerId)}/conversations`),
     messages: (conversationId) => all(`/v1/conversations/${enc(conversationId)}/messages`),
     notes: (conversationId) => all(`/v1/conversations/${enc(conversationId)}/notes`),
+    // One message asked for by itself, the whole answer (the message-shape check reads its fields).
+    messageBody: (id) => get(`/v1/messages/${enc(id)}`),
     attachment: async (id) => (await get(`/v1/attachments/${enc(id)}`))?.data || null,
     // For the cutover: who Kustomer's user ids and queue ids are (names, and users' emails).
     // One conversation as it is now: the cutover asks again for each one it would keep open.
