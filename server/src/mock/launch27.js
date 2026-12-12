@@ -653,7 +653,9 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
       phone: c.phone,
       frequency: freq,
       payment_method_info: card ? { code: 'stripe', text: 'visa - 4242', brand: 'visa', last4: '4242' } : { code: 'check', text: 'Cash / cheque' },
-      services: [{ id: svc.id, name: isReclean ? 'Reclean' : svc.name, price: isReclean ? 0 : svc.price, extras: extras.map((x) => ({ ...x, total: x.price, recurring: false })), pricing_parameters: pp, commercial: svc.id === 21 }],
+      // An hourly booking says how many cleaners it is for ("2 Cleaners x 3.00 Hours"); one in four is booked for
+      // two with one cleaner on it, so the planner's "Short a cleaner" has something to show.
+      services: [{ id: svc.id, name: isReclean ? 'Reclean' : svc.name, price: isReclean ? 0 : svc.price, hourly: svc.id === 1186 ? { title: 'Cleaner', quantity: id % 4 === 0 ? 2 : 1, minutes: duration } : undefined, extras: extras.map((x) => ({ ...x, total: x.price, recurring: false })), pricing_parameters: pp, commercial: svc.id === 21 }],
       teams: unassigned ? [] : [{ id: team.id, title: team.title, image: null, share: rate, hours, earned: Math.round(rate * hours * 100) / 100, fg_color: '#000000', bg_color: team.bg_color }],
       staff_notes: sp?.notes || null,
       customer_notes: r.next() < 0.1 ? 'Please use the side door.' : null,

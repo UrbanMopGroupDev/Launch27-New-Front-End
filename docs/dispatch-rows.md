@@ -71,7 +71,8 @@ match ("Recurring: 12 of 14 bookings") with **Show all bookings** to clear it. K
 Each booking on a row starts its second line with **Solo** or **Team of 2** (3, …). Hovering the
 booking names who else is on it ("Team of 2: with Ben Example").
 
-Team bookings carry a filled badge; Solo stays plain text.
+Team bookings carry a filled badge; Solo stays plain text. A booking with fewer cleaners than it
+calls for reads "Solo · needs 2" in amber ([short-a-cleaner.md](short-a-cleaner.md)).
 
 ## Colours on the timeline
 

@@ -1,5 +1,7 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { auth, l27, l27All } from './api';
+import type { CrewRule } from './lib/crew';
 import type { Team } from './types';
 
 // Whether the server lets writes through (L27_ALLOW_WRITES). Edit buttons hide when it doesn't.
@@ -9,6 +11,14 @@ export function useMe() {
 
 export function useCanWrite() {
   return !!useMe().data?.allowWrites;
+}
+
+/** The lengths from which a booking calls for two and for three cleaners (lib/crew); 0 while unknown or off. */
+export function useCrewRule(): CrewRule {
+  const h = useMe().data?.crewHours;
+  const two = h?.two || 0;
+  const three = h?.three || 0;
+  return useMemo(() => ({ two, three }), [two, three]);
 }
 
 export interface Location {

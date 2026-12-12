@@ -111,7 +111,7 @@ export function createApp(
     const session = sessions.get(req.signedCookies[COOKIE]);
     if (!session) return res.status(401).json({ error: 'Not logged in' });
     const features = { utilization: canSeeUtilization(config, session.email), kpi: !!kpi && canSeeKpi(config, session.email) };
-    res.json({ email: session.email, allowWrites: config.allowWrites, env: config.appEnv, l27Mode: config.l27Mode, notificationsMode: config.notificationsMode, features });
+    res.json({ email: session.email, allowWrites: config.allowWrites, env: config.appEnv, l27Mode: config.l27Mode, notificationsMode: config.notificationsMode, crewHours: config.crewHours, features });
   });
 
   app.post('/auth/logout', (req, res) => {

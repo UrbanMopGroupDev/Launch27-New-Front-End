@@ -463,6 +463,8 @@ input.qty { width: 64px; padding: 3px 6px; }
 /* A team booking carries a filled badge; a solo one stays plain. */
 .tl-crew.team { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 6px; }
 .tl-block.s-done .tl-crew.team { background: #fff; color: #374151; }
+/* Booked for more cleaners than are on it: the marker turns amber ("Solo · needs 2"). */
+.tl-crew.short, .tl-crew.team.short { background: #fdecc8; color: #8a3b05; border-radius: 999px; padding: 0 6px; }
 .dispatch-hidden { padding: 10px 14px; }
 .dispatch-hidden summary { cursor: pointer; font-size: 13px; color: var(--text-2); }
 .dispatch-hidden summary button.link { margin-left: 10px; font-size: 13px; }
@@ -1550,7 +1552,7 @@ a.seg-card { text-decoration: none; }
 .sch-change-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sch-change-title { font-size: 15px; }
 .sch-kind { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); background: #f1f5f9; border-radius: 4px; padding: 2px 6px; }
-.sch-kind.k-unassigned, .sch-kind.k-cleaner_unavailable, .sch-kind.k-double_booked { background: #fdecc8; color: #8a3b05; }
+.sch-kind.k-unassigned, .sch-kind.k-cleaner_unavailable, .sch-kind.k-double_booked, .sch-kind.k-short_team { background: #fdecc8; color: #8a3b05; }
 .sch-kind.k-moved, .sch-kind.k-cancelled, .sch-kind.k-availability, .sch-kind.k-cleaner_changed { background: #dce7fd; color: #1e40af; }
 .sch-kind.k-different_cleaner { background: #ddf3f6; color: #0e5a6e; }
 .sch-due { font-size: 12px; color: var(--muted); }
