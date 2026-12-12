@@ -27,6 +27,7 @@ export function skipReason(parsed, ours) {
 export function createEmailSync({ db, client, mailboxes, identify = async () => null, ourIdentities = [], intervalMs = 60_000, log = () => {} }) {
   const ours = new Set([...mailboxes.sendAs.keys(), ...ourIdentities.map((x) => x.toLowerCase())]);
   const attempts = new Map(); // gmail id -> failures, so one bad message can't block a mailbox
+  const gaveUp = new Set(); // ids given up on, until their mailbox's batch is through
   let running = null;
   let lastStart = 0;
 
@@ -108,19 +109,32 @@ export function createEmailSync({ db, client, mailboxes, identify = async () => 
       changes = { ids: (await client.list(account, 'newer_than:7d', 500)).reverse(), historyId: profile.historyId };
     }
     let n = 0;
+    let gone = 0;
     for (const id of changes.ids) {
+      if (gaveUp.has(id)) continue;
       try {
         n += (await ingestOne(account, id)) ? 1 : 0;
         attempts.delete(id);
       } catch (err) {
+        // Deleted from the mailbox since Gmail listed it (a discarded draft, a message someone
+        // deleted): there is nothing to read, and trying again would hold up the mail after it.
+        if (err.status === 404) {
+          gone++;
+          continue;
+        }
         const tries = (attempts.get(id) || 0) + 1;
         attempts.set(id, tries);
         if (tries < MAX_ATTEMPTS) throw err; // retry the batch next tick; ingest is idempotent
         log('error', 'gave up on an email after repeated failures', { mailbox: account, gmail_id: id, error: err.message });
         attempts.delete(id);
+        // Stays given up while the rest of the batch is retried, or two bad messages in one
+        // batch take turns failing and the mailbox never moves on.
+        gaveUp.add(id);
       }
     }
+    if (gone) log('info', 'email no longer in the mailbox: skipped', { mailbox: account, messages: gone });
     await save(account, { cursor: String(changes.historyId), ingested: n });
+    for (const id of changes.ids) gaveUp.delete(id);
     return n;
   }
 

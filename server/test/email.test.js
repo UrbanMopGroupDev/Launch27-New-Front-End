@@ -400,6 +400,30 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     assert.ok(Number(cursor) > 50);
   });
 
+  test('mail deleted from the mailbox since Gmail listed it is skipped; the mail after it still arrives', async () => {
+    for (const id of ['gone1', 'gone2']) gmail.deliver('info@urbanmop.ca', gmailMsg({ id, threadId: `T-${id}`, from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Draft', messageId: `<${id}@example.com>`, text: 'never sent' }));
+    gmail.deliver('info@urbanmop.ca', gmailMsg({ id: 'after-gone', threadId: 'T-after', from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Still here', messageId: '<after-gone@example.com>', text: 'Did you get this?' }));
+    for (const id of ['gone1', 'gone2']) gmail.box('info@urbanmop.ca').messages.delete(id);
+    assert.equal(await sync.run(), 1); // one run, not held up
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id = 'email:<after-gone@example.com>'")).rows[0].n, 1);
+    assert.equal((await db.query("SELECT last_error FROM channel_accounts WHERE address = 'info@urbanmop.ca'")).rows[0].last_error, null);
+    assert.equal(await sync.run(), 0); // and the mailbox has moved on
+  });
+
+  test('two messages that keep failing are given up on together, and the mail after them arrives', async () => {
+    const real = createGmailClient({ auth: { serviceAccount: SA }, fetchImpl: gmail.fetchImpl });
+    const flaky = { ...real, message: async (account, id) => (['bad1', 'bad2'].includes(id) ? Promise.reject(Object.assign(new Error('Gmail 500: backend error'), { status: 500 })) : real.message(account, id)) };
+    const s2 = createEmailSync({ db, client: flaky, mailboxes: parseMailboxes('info@urbanmop.ca'), ourIdentities: OUR_IDENTITIES.email, intervalMs: 0 });
+    for (const id of ['bad1', 'bad2']) gmail.deliver('info@urbanmop.ca', gmailMsg({ id, threadId: `T-${id}`, from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Unreadable', messageId: `<${id}@example.com>`, text: 'x' }));
+    gmail.deliver('info@urbanmop.ca', gmailMsg({ id: 'after-bad', threadId: 'T-after-bad', from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'After', messageId: '<after-bad@example.com>', text: 'Hello again' }));
+    const runs = [];
+    for (let i = 0; i < 6 && !runs.includes(1); i++) runs.push(await s2.run());
+    // bad1 takes three tries, then bad2 takes its three while bad1 stays given up: six runs at most.
+    assert.equal(runs.at(-1), 1, `runs: ${runs.join(',')}`);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id = 'email:<after-bad@example.com>'")).rows[0].n, 1);
+    assert.equal(await sync.run(), 0);
+  });
+
   test('a Gmail failure is recorded on the mailbox and shown, not thrown', async () => {
     const broken = createEmailSync({ db, client: { profile: async () => ({ historyId: 1 }), list: async () => [], changes: async () => { throw new Error('Gmail 403: Delegation denied'); }, message: async () => ({}) }, mailboxes: parseMailboxes('info@urbanmop.ca'), intervalMs: 0 });
     assert.equal(await broken.run(), 0);
