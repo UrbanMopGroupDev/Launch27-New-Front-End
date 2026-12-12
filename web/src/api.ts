@@ -68,6 +68,8 @@ export interface Me {
   env?: 'development' | 'staging' | 'production';
   l27Mode?: 'live' | 'mock';
   notificationsMode?: 'live' | 'sandbox';
+  /** Short a cleaner: two cleaners from `two` hours, three over `three` (0: that step is off). */
+  crewHours?: { two: number; three: number };
   features?: { utilization?: boolean; kpi?: boolean };
 }
 

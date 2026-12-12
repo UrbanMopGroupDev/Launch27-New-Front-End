@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { nameMatches, nameIs, resolvePrefs, windowBlocks, openMinutes, parseCleaner, customerPrefs, cycleWeek, cycleWeeks, frequencyKind, fitsDay, rankCleaners, workingWindow, openGaps, mainCleaner, seriesDates } from '../src/schedule/rules.js';
 import { createSchedule } from '../src/schedule/service.js';
+import { cleanersNeeded, hourlyCleaners, shortBy } from '../src/schedule/crew.js';
 import { createWriteLog } from '../src/writes.js';
 import { openDb } from '../src/db/index.js';
 import { loadConfig } from '../src/config.js';
@@ -587,5 +588,124 @@ describe('QA copy: cleaner hours come from their visits', () => {
     const b = await get(78);
     assert.deepEqual(b.filter((d) => !d.dayoff).map((d) => d.weekday), [1, 2, 3, 4, 5]);
     assert.equal(typeof copyAvailability, 'function');
+  });
+});
+
+describe('schedule: short a cleaner', () => {
+  const hourly = (cleaners, minutes = 180) => ({ services: [{ name: 'Hourly Cleaning', hourly: { title: 'Cleaner', quantity: cleaners, minutes } }] });
+  // Four bookings in the week of Nov 2: booked for two with one on it, a long one with one cleaner, a long one
+  // with two, and an hourly one that says one cleaner for six hours.
+  function shortWorld() {
+    const w = world();
+    w.bookings.push(
+      B(4, '2026-11-05', 13, 'One time', 2, hourly(2)),
+      B(5, '2026-11-06', 9, 'One time', 1, { duration: 360 }),
+      B(6, '2026-11-09', 9, 'One time', 1, { duration: 360, teams: [{ id: 1, hours: 3 }, { id: 2, hours: 3 }] }),
+      B(7, '2026-11-10', 9, 'One time', 1, { duration: 360, ...hourly(1, 360) }),
+    );
+    return w;
+  }
+  const setup = async (env = {}) => {
+    const w = shortWorld();
+    const db = await openDb();
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo', ...env });
+    let clock = NOW;
+    const s = createSchedule({ db, config, fetchImpl: w.fetchImpl, log: quiet, now: () => clock });
+    await s.sync();
+    return { w, s, later: () => { clock += 20 * 60_000; return s.sync(); } };
+  };
+  const short = async (s) => (await s.changes()).items.filter((i) => i.kind === 'short_team');
+
+  test('the rule: an hourly service says how many; otherwise a long booking calls for two', () => {
+    assert.equal(hourlyCleaners(hourly(2).services), 2);
+    assert.equal(hourlyCleaners([{ name: 'Standard clean' }]), null);
+    const rule = { two: 5, three: 9 };
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: 3, duration: 120 }, rule), { needed: 3, why: 'hourly', hours: null });
+    assert.equal(cleanersNeeded({ hourly_cleaners: 1, duration: 600 }, rule), null, 'one cleaner for ten hours is what was booked');
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 300 }, rule), { needed: 2, why: 'long', hours: 5 });
+    assert.equal(cleanersNeeded({ hourly_cleaners: null, duration: 299 }, rule), null);
+    // Three cleaners only over nine hours: nine exactly is still two.
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 540 }, rule), { needed: 2, why: 'long', hours: 5 });
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 570 }, rule), { needed: 3, why: 'long', hours: 9 });
+    assert.equal(cleanersNeeded({ hourly_cleaners: null, duration: 600 }, { two: 0, three: 0 }), null, '0 turns the length rule off');
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 600 }, { two: 5, three: 0 }), { needed: 2, why: 'long', hours: 5 }, 'three off: a long booking still calls for two');
+    assert.equal(shortBy({ team_ids: [], hourly_cleaners: 2, duration: 180 }, rule), null, 'no cleaner at all is "Needs a cleaner"');
+    assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: 3, duration: 180 }, rule), { needed: 3, why: 'hourly', hours: null, have: 2 });
+    assert.equal(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 540 }, rule), null);
+    assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 600 }, rule), { needed: 3, why: 'long', hours: 9, have: 2 }, 'two on a ten-hour booking: short one');
+  });
+
+  test('flags the booking with one cleaner of two, says why, and lists who is free to join', async () => {
+    const { s } = await setup();
+    const items = await short(s);
+    assert.deepEqual(items.map((i) => i.visit.customer).sort(), ['Client 4', 'Client 5']);
+    const booked = items.find((i) => i.visit.customer === 'Client 4');
+    assert.match(booked.title, /Short a cleaner: Client 4 · Thu, Nov 5 1pm · 1 of 2/);
+    assert.equal(booked.detail.why, 'hourly');
+    assert.equal(booked.detail.needed, 2);
+    // Bea is on it and stays; Ann is free then; Cat is on hold.
+    assert.deepEqual(booked.suggestions.map((x) => x.name), ['Ann Usual']);
+    const long = items.find((i) => i.visit.customer === 'Client 5');
+    assert.equal(long.detail.why, 'long');
+    assert.equal(long.detail.visit_hours, 6);
+    assert.equal(long.detail.long_hours, 5);
+    assert.equal((await s.overview()).counts.open_changes >= 2, true);
+  });
+
+  test('a second cleaner added in Launch27 clears it on the next refresh', async () => {
+    const { w, s, later } = await setup();
+    w.bookings.find((b) => b.user.id === 4).teams.push({ id: 1, hours: 3 });
+    await later();
+    assert.deepEqual((await short(s)).map((i) => i.visit.customer), ['Client 5']);
+  });
+
+  test('dismissed or handled: that visit is not flagged again', async () => {
+    const { s, later } = await setup();
+    const [a, b] = await short(s);
+    await s.resolveChange(a.id, 'dismissed', null);
+    await s.resolveChange(b.id, 'fixed', null);
+    await later();
+    assert.equal((await short(s)).length, 0);
+  });
+
+  test('a repeating client: Dismiss covers the later visits of the series, Handled only that visit', async () => {
+    const { w, s, later } = await setup();
+    // Client 8 every week, six hours, one cleaner: this Thursday and next.
+    w.bookings.push(B(8, '2026-11-05', 9, 'Weekly - 15% off', 1, { duration: 360 }), B(8, '2026-11-12', 9, 'Weekly - 15% off', 1, { duration: 360 }));
+    await later();
+    const theirs = async () => (await short(s)).filter((i) => i.visit.customer === 'Client 8');
+    assert.equal((await theirs()).length, 2);
+    await s.resolveChange((await theirs())[0].id, 'fixed', null);
+    await later();
+    assert.deepEqual((await theirs()).map((i) => i.visit.date), ['2026-11-12'], 'Handled settles that visit only');
+    await s.resolveChange((await theirs())[0].id, 'dismissed', null);
+    w.bookings.push(B(8, '2026-11-16', 9, 'Weekly - 15% off', 1, { duration: 360 }), B(8, '2026-11-13', 13, 'Weekly - 15% off', 1, { duration: 360 }));
+    await later();
+    // Same weekday and time is the same series (Mon Nov 16 is another one, as is Friday at 1).
+    assert.deepEqual((await theirs()).map((i) => i.visit.date).sort(), ['2026-11-13', '2026-11-16']);
+  });
+
+  test('over nine hours calls for three: two cleaners on it is still short one', async () => {
+    const { w, s, later } = await setup();
+    w.bookings.push(B(9, '2026-11-11', 8, 'One time', 1, { duration: 600, teams: [{ id: 1, hours: 5 }, { id: 2, hours: 5 }] }));
+    await later();
+    const item = (await short(s)).find((i) => i.visit.customer === 'Client 9');
+    assert.match(item.title, /Short a cleaner: Client 9 · Wed, Nov 11 8am · 2 of 3/);
+    assert.deepEqual([item.detail.needed, item.detail.have, item.detail.why, item.detail.long_hours], [3, 2, 'long', 9]);
+  });
+
+  test("the planner's Assign swaps the cleaner, so it leaves the flag open", async () => {
+    const { w, s } = await setup();
+    const visit = String(w.bookings.find((b) => b.user.id === 5).id);
+    await s.assign({ visit_keys: [visit], cleaner_id: 2 }, 'user-bearer');
+    assert.ok((await short(s)).some((i) => i.visit.customer === 'Client 5'));
+  });
+
+  test('TWO_CLEANER_HOURS and THREE_CLEANER_HOURS: other lengths, or 0 to turn a step off', async () => {
+    assert.deepEqual(loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }).crewHours, { two: 5, three: 9 });
+    assert.deepEqual(loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', TWO_CLEANER_HOURS: '6', THREE_CLEANER_HOURS: '0' }).crewHours, { two: 6, three: 0 });
+    assert.deepEqual((await short((await setup({ TWO_CLEANER_HOURS: '0' })).s)).map((i) => i.visit.customer), ['Client 4']);
+    assert.deepEqual((await short((await setup({ TWO_CLEANER_HOURS: '7' })).s)).map((i) => i.visit.customer), ['Client 4']);
+    assert.equal((await short((await setup({ TWO_CLEANER_HOURS: '3' })).s)).length > 2, true, 'every 3-hour booking with one cleaner');
   });
 });

@@ -289,6 +289,13 @@ export function loadConfig(env = process.env) {
     trackerExtras: truthy(env.TRACKER_EXTRAS), // complaint tracker beyond Kustomer: playbook card, What we did, credits, closing rules
     // Complaint engine demo (made-up numbers, prewritten replies): dev and QA only, never production. COMPLAINT_ENGINE_DEMO=0 hides it.
     complaintEngineDemo: !isProd && (env.COMPLAINT_ENGINE_DEMO === undefined || env.COMPLAINT_ENGINE_DEMO === '' ? true : truthy(env.COMPLAINT_ENGINE_DEMO)),
+    // Scheduling planner and Dispatch board (docs/short-a-cleaner.md): a booking of `two` hours or longer calls for
+    // two cleaners, and one over `three` hours for three. An hourly service's own "2 Cleaners" always counts.
+    // 0 turns that step off.
+    crewHours: {
+      two: env.TWO_CLEANER_HOURS === undefined || env.TWO_CLEANER_HOURS === '' ? 5 : Math.min(24, Math.max(0, Number(env.TWO_CLEANER_HOURS) || 0)),
+      three: env.THREE_CLEANER_HOURS === undefined || env.THREE_CLEANER_HOURS === '' ? 9 : Math.min(24, Math.max(0, Number(env.THREE_CLEANER_HOURS) || 0)),
+    },
     trackerSyncMinutes: env.TRACKER_SYNC_MINUTES === undefined || env.TRACKER_SYNC_MINUTES === '' ? 15 : Math.min(1440, Math.max(0, Number(env.TRACKER_SYNC_MINUTES) || 0)),
     ratingLinkDays: Math.min(60, Math.max(1, Number(env.RATING_LINK_DAYS) || 5)),
     // Kustomer migration (docs/kustomer-migration.md): exported records are encrypted with this.
