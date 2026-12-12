@@ -8,7 +8,7 @@ import { fmtDateTime, fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
 import { useContactConversations } from './Customer360';
-import { ConvCard, OpenCard, TimelineFilters, UpcomingStrip, VisitRows } from './PersonTimeline';
+import { ConvCard, OpenCard, TimelineFilters, VisitRows } from './PersonTimeline';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 
 export interface ComposerHandle {
@@ -164,7 +164,6 @@ function PersonTimeline({ detail: d, rows, counts, more, loadingMore, onMore, mi
     <div className="timeline ptl">
       {d.contact && (
         <div className="ptl-head">
-          {cid && <UpcomingStrip cid={cid} />}
           <TimelineFilters filter={filter} setFilter={setFilter} status={status} setStatus={setStatus} counts={counts} visits={!!cid} />
         </div>
       )}

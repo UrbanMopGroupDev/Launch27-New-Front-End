@@ -146,6 +146,7 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
             !loading && <div className="muted small">No visits yet.</div>
           )}
         </section>
+        <UpcomingBookings upcoming={data.upcoming.data || []} loading={data.upcoming.isLoading} />
         <HomeAccess customer={c} addresses={data.addresses.data} next={ins.next || ins.live || ins.last} compact />
         <section className="rail-block">
           <div className="eyebrow">Other conversations</div>
@@ -736,6 +737,33 @@ export function Story({ past = [], contactId, customer, loading = false, current
       {(rows.length > shown || more) && (
         <button type="button" className="secondary wide" onClick={earlier} disabled={convs.isFetchingNextPage}>
           {convs.isFetchingNextPage ? 'Loading…' : rows.length > shown ? `Show earlier (${rows.length - shown}${more ? '+' : ''} more)` : 'Show earlier'}
+        </button>
+      )}
+    </section>
+  );
+}
+
+// Beside a conversation: what is booked next, each date a link that opens the booking in a new
+// tab (the conversation stays where it is). The next four show; the rest open on a click.
+export function UpcomingBookings({ upcoming, loading = false }: { upcoming: Booking[]; loading?: boolean }) {
+  const [all, setAll] = useState(false);
+  const rows = all ? upcoming : upcoming.slice(0, 4);
+  return (
+    <section className="rail-block">
+      <div className="eyebrow">Upcoming bookings{upcoming.length ? ` · ${upcoming.length}${upcoming.length >= 50 ? '+' : ''}` : ''}</div>
+      {loading && <div className="muted small">Loading…</div>}
+      {!loading && !upcoming.length && <div className="muted small">Nothing booked.</div>}
+      {rows.map((b) => (
+        <Link key={b.id} to={`/bookings/${b.id}`} target="_blank" rel="noreferrer" className="up-row small" title="Opens the booking in a new tab">
+          <span className="up-date">
+            {dayLabel(b.service_date)} · {fmtTime(b.service_date)}
+          </span>
+          <span className={b.teams?.length ? 'muted' : 'warn'}>{b.teams?.map((t) => t.title).join(', ') || 'No cleaner yet'}</span>
+        </Link>
+      ))}
+      {upcoming.length > 4 && (
+        <button type="button" className="link small" onClick={() => setAll(!all)} aria-expanded={all}>
+          {all ? 'Show fewer' : `Show all ${upcoming.length}${upcoming.length >= 50 ? '+' : ''}`}
         </button>
       )}
     </section>

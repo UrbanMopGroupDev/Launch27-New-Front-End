@@ -1,12 +1,10 @@
 // The person's timeline around the open conversation (see timeline.ts): a card per conversation
-// on a rail of channel icons, the next bookings on one line above it, and filters.
+// on a rail of channel icons, and filters. Upcoming bookings are in the panel on the right.
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { l27, l27All } from '../api';
-import type { Booking } from '../types';
+import { l27All } from '../api';
 import type { RatedBooking } from '../lib/feedbackModel';
-import { fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { inbox } from './api';
 import { RATING, TONE } from './Customer360';
@@ -86,36 +84,6 @@ export function OpenCard({ c, onMinimise, children }: { c: TimelineRow; onMinimi
           )}
         </div>
         <div className="ptl-thread">{children}</div>
-      </div>
-    </div>
-  );
-}
-
-/** What is booked next, on one line; the rest open below it. */
-export function UpcomingStrip({ cid }: { cid: number }) {
-  const [all, setAll] = useState(false);
-  const upcoming = useQuery({ queryKey: ['customer', String(cid), '360', 'upcoming'], queryFn: () => l27<Booking[]>('/v1/staff/bookings', { customers: cid, options: 'not_completed', sort: 'asc', limit: 50 }), refetchInterval: 60_000 });
-  const rows = upcoming.data || [];
-  if (upcoming.isLoading) return null;
-  const line = (b: Booking) => (
-    <Link key={b.id} to={`/bookings/${b.id}`} className="ptl-up-row">
-      <span>{day(b.service_date)} · {fmtTime(b.service_date)}</span>
-      <span className={b.teams?.length ? 'muted' : 'warn'}>{b.teams?.map((t) => t.title).join(', ') || 'No cleaner yet'}</span>
-    </Link>
-  );
-  return (
-    <div className="ptl-up">
-      <span className="ptl-dot booking"><Icon name="calendar" size={14} /></span>
-      <div className="ptl-up-body">
-        <div className="ptl-up-head">
-          <b>{rows.length ? 'Next booking' : 'Nothing booked'}</b>
-          {rows.length > 1 && (
-            <button type="button" className="link small" onClick={() => setAll(!all)} aria-expanded={all}>
-              {all ? 'Show only the next' : `All ${rows.length}${rows.length === 50 ? '+' : ''} upcoming`}
-            </button>
-          )}
-        </div>
-        {(all ? rows : rows.slice(0, 1)).map(line)}
       </div>
     </div>
   );

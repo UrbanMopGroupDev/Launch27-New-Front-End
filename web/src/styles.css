@@ -2726,13 +2726,8 @@ a.rep-factor:hover b { text-decoration: underline; }
 .tl-from { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .tl-from .tl-to { color: var(--muted); font-size: 12px; }
 .tl-end { height: 0; margin: -12px 0 0; }
-.ptl-up { display: flex; gap: 12px; align-items: flex-start; }
-.ptl-up .ptl-dot { margin-top: 2px; }
-.ptl-up-body { flex: 1; min-width: 0; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; padding: 8px 14px; font-size: 13px; }
-.ptl-up-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.ptl-up-head button.link { padding: 0; min-height: 0; }
-.ptl-up-row { display: flex; justify-content: space-between; gap: 10px; color: var(--text); padding: 2px 0; }
-.ptl-up-row:hover { color: var(--accent); text-decoration: none; }
+.up-row .up-date { color: var(--accent); font-weight: 600; }
+.up-row:hover .up-date { text-decoration: underline; }
 .ptl-visit { cursor: pointer; }
 .ptl-none { text-align: center; padding: 8px 0; }
 @media (max-width: 700px) {
