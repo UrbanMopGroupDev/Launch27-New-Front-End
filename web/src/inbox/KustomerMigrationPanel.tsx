@@ -2,12 +2,14 @@
 // (read-only), preview whose Story each historical conversation would land on (every one goes to
 // someone: a Launch27 customer, a cleaner, an inbox contact, or a new profile), then import that
 // plan into the inbox as closed, historical conversations (batches, progress, stop/resume,
-// rollback). Nothing is ever sent to a customer.
+// rollback). A later sync adds the messages and notes that came after. The last step, the cutover,
+// makes the inbox's open list match Kustomer's on the day the team moves over. Nothing is ever
+// sent to a customer.
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope } from './api';
-import { ago } from './util';
+import { inbox, type KustomerCutoverCheck, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope } from './api';
+import { ago, useInboxMe } from './util';
 
 const n = (v: number | null | undefined) => (v ?? 0).toLocaleString('en-CA');
 const day = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/Toronto', year: 'numeric', month: 'short', day: 'numeric' }) : '—');
@@ -92,7 +94,7 @@ export function KustomerMigrationPanel() {
               {test.checks.map((c) => (
                 <tr key={c.name}>
                   <td>{c.name}</td>
-                  <td>{c.ok ? <span className="wl-pill wl-done">OK</span> : <span className="error small">{c.error}{c.hint ? ` ${c.hint}` : ''}</span>}</td>
+                  <td>{c.ok ? <span className="wl-pill wl-done">OK</span> : <span className={c.optional ? 'muted small' : 'error small'}>{c.optional ? 'Not allowed for this API key: owners and queues are then picked by hand at the cutover. ' : ''}{c.error}{c.hint ? ` ${c.hint}` : ''}</span>}</td>
                 </tr>
               ))}
             </tbody>
@@ -152,6 +154,8 @@ export function KustomerMigrationPanel() {
             <div className="backfill-stats">
               <Stat label="Kustomer customers" value={r.customers} sub={`${n(r.l27_customers)} Launch27 customers`} />
               <Stat label="Conversations" value={r.conversations} sub={`${n(r.new_conversations)} would be added · ${n(r.already_imported)} already imported`} />
+              <Stat label="Imported earlier, changed since" value={k(r.updated_conversations)} tone={r.updated_conversations ? 'warn' : undefined} sub={`${n(r.missed_messages)} messages and ${n(r.missed_notes)} notes to add to them · the next import adds them`} />
+              <Stat label="Open in Kustomer" value={k(r.open_in_kustomer) + k(r.snoozed_in_kustomer)} sub={`${n(r.open_in_kustomer)} open · ${n(r.snoozed_in_kustomer)} snoozed · kept open at the cutover (step 6)`} />
               <Stat label="Messages" value={r.messages} sub={Object.entries(r.by_channel).map(([k, v]) => `${k} ${n(v)}`).join(' · ')} />
               <Stat label="Internal notes" value={r.notes} />
               <Stat label="To Launch27 customers" value={k(r.match.confident) + k(r.match.phone) + k(r.match.picked)} tone="ok" sub={`${n(k(r.conversations_by_match.confident) + k(r.conversations_by_match.phone) + k(r.conversations_by_match.picked))} conversations · ${n(r.match.phone)} by phone only`} />
@@ -170,9 +174,11 @@ export function KustomerMigrationPanel() {
         )}
       </section>
 
-      <Imports imports={d.imports} enabled={d.import_enabled} canStart={!!r && r.plan_version === 2 && !busy && d.available && !open} busy={busy} act={act} newConversations={r?.new_conversations ?? 0} newProfiles={r?.new_profiles ?? 0} dryRunId={run?.id ?? null} />
+      <Imports imports={d.imports} enabled={d.import_enabled} canStart={!!r && r.plan_version === 2 && !busy && d.available && !open} busy={busy} act={act} newConversations={r?.new_conversations ?? 0} updates={r?.updated_conversations ?? 0} newProfiles={r?.new_profiles ?? 0} dryRunId={run?.id ?? null} />
 
       <PinnedNotesStep runs={d.pinned_note_runs || []} enabled={d.import_enabled} ready={!!d.stored.conversation && !open && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
+
+      <CutoverStep runs={d.cutovers || []} quiet={!open && run?.status !== 'running' && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
 
       <section className="channel-block">
         <h3>Exported data</h3>
@@ -185,22 +191,23 @@ export function KustomerMigrationPanel() {
   );
 }
 
-function Imports({ imports, enabled, canStart, busy, act, newConversations, newProfiles, dryRunId }: { imports: KustomerImport[]; enabled: boolean; canStart: boolean; busy: boolean; act: <T>(fn: () => Promise<T>) => Promise<void>; newConversations: number; newProfiles: number; dryRunId: number | null }) {
+function Imports({ imports, enabled, canStart, busy, act, newConversations, updates, newProfiles, dryRunId }: { imports: KustomerImport[]; enabled: boolean; canStart: boolean; busy: boolean; act: <T>(fn: () => Promise<T>) => Promise<void>; newConversations: number; updates: number; newProfiles: number; dryRunId: number | null }) {
   const running = imports.some((x) => x.status === 'running');
+  const what = [newConversations ? `${n(newConversations)} conversations` : '', updates ? `later messages on ${n(updates)}` : ''].filter(Boolean).join(' and ');
   return (
     <section className="channel-block">
       <h3>4. Import into the inbox</h3>
       <p className="small">
-        Imports the latest dry run's plan in batches of 50. Every conversation goes onto someone's Story as a closed conversation with its original dates, messages and internal notes: its Launch27 customer's, a cleaner's profile, a contact already in the inbox, or a new profile made from the Kustomer name, emails and phones (internal accounts too). New profiles aren't added to Launch27. Messages already in the inbox are skipped, existing contacts aren't changed, and anything imported before is never imported twice.
+        Imports the latest dry run's plan in batches of 50. Every conversation goes onto someone's Story as a closed conversation with its original dates, messages and internal notes: its Launch27 customer's, a cleaner's profile, a contact already in the inbox, or a new profile made from the Kustomer name, emails and phones (internal accounts too). New profiles aren't added to Launch27. Messages already in the inbox are skipped, existing contacts aren't changed, and anything imported before is never imported twice. After a later export, the messages and notes that came since are added to the conversations already here; their status, queue and owner are not changed.
       </p>
       {!enabled && <p className="error small">Importing is switched off in this version.</p>}
       <div className="backfill-actions">
         <button
           type="button"
-          disabled={!enabled || !canStart || running || !newConversations}
-          onClick={() => window.confirm(`Import ${n(newConversations)} historical conversations from dry run #${dryRunId} into the inbox, making about ${n(newProfiles)} new profiles? Nothing is sent to customers, and the import can be rolled back.`) && act(inbox.kustomerImport)}
+          disabled={!enabled || !canStart || running || !(newConversations || updates)}
+          onClick={() => window.confirm(`Import from dry run #${dryRunId}: ${n(newConversations)} historical conversations added${updates ? `, and the later messages and notes added to ${n(updates)} conversations imported earlier` : ''}, making about ${n(newProfiles)} new profiles? Nothing is sent to customers, and the import can be rolled back.`) && act(inbox.kustomerImport)}
         >
-          Import {n(newConversations)} conversations
+          Import {what || '0 conversations'}
         </button>
         {!dryRunId && <span className="muted small">Run the dry run first.</span>}
       </div>
@@ -227,12 +234,13 @@ function Imports({ imports, enabled, canStart, busy, act, newConversations, newP
               </div>
             )}
             <p className="small">
-              {n(x.processed)} of {n(x.planned)} planned ({pct}%) · {n(x.batches)} batches · {n(x.conversations)} conversations, {n(x.messages)} messages and {n(x.notes)} notes imported · {n(x.profiles)} new profiles · {n(x.skipped)} skipped
+              {n(x.processed)} of {n(x.planned)} planned ({pct}%) · {n(x.batches)} batches · {n(x.conversations)} conversations, {n(x.messages)} messages and {n(x.notes)} notes imported{x.updated ? ` · ${n(x.updated)} earlier conversations brought up to date` : ''} · {n(x.profiles)} new profiles · {n(x.skipped)} skipped
             </p>
             {x.last_error && <div className="error small">{x.last_error}</div>}
             {x.reconcile && (
               <p className={`small${x.reconcile.missing || x.reconcile.different || x.reconcile.without_customer ? ' error' : ''}`}>
                 Check against the plan: {n(x.reconcile.imported)} of {n(x.reconcile.planned)} conversations imported
+                {x.reconcile.updates_planned ? ` · ${n(x.reconcile.updates_planned)} earlier ones brought up to date` : ''}
                 {x.reconcile.missing ? ` · ${n(x.reconcile.missing)} missing (already imported earlier, or skipped)` : ''}
                 {x.reconcile.different ? ` · ${n(x.reconcile.different)} with fewer messages or notes than planned` : ''}
                 {x.reconcile.without_customer ? ` · ${n(x.reconcile.without_customer)} without a customer` : ''}
@@ -306,6 +314,199 @@ function PinnedNotesStep({ runs, enabled, ready, busy, act }: { runs: KustomerNo
           )}
           {x.last_error && <div className="error small">{x.last_error}</div>}
           {x.status === 'rolled_back' && <p className="muted small">Rolled back {ago(x.rolled_back_at!)}: {n(x.rolled_back_notes)} notes removed{x.kept_notes ? `, ${n(x.kept_notes)} kept because someone changed them` : ''}.</p>}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+// ---- Step 6: the cutover ----
+
+const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' }) : '—');
+// A <input type="datetime-local"> value for a moment, in this computer's time, and back.
+const toLocalInput = (iso: string) => {
+  const t = new Date(iso);
+  return new Date(t.getTime() - t.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
+const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);
+const HOW: Record<string, string> = { email: 'same email', name: 'same name', picked: 'picked by hand', default: 'no queue here with that name', none: 'no queue in Kustomer' };
+
+function Tally({ title, rows, late }: { title: string; rows: KustomerCutoverTally[]; late?: boolean }) {
+  if (!rows.length) return null;
+  return (
+    <table className="table wl-table km-tally">
+      <thead><tr><th>{title}</th><th>Conversations</th>{late && <th>Late</th>}</tr></thead>
+      <tbody>{rows.map((r) => <tr key={r.name}><td>{r.name}</td><td>{n(r.n)}</td>{late && <td>{n(r.late)}</td>}</tr>)}</tbody>
+    </table>
+  );
+}
+
+// The day the team moves over: every open conversation that isn't open in Kustomer is marked
+// done, and Kustomer's open ones are opened here in its queue with its owner. Check only reads.
+function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; quiet: boolean; busy: boolean; act: <T>(fn: () => Promise<T>, after?: (v: T) => void) => Promise<void> }) {
+  const me = useInboxMe();
+  const lead = ['supervisor', 'admin'].includes(me.data?.role || '');
+  const [check, setCheck] = useState<KustomerCutoverCheck | null>(null);
+  const [cutoff, setCutoff] = useState('');
+  const [exclude, setExclude] = useState<number[]>([]);
+  const [force, setForce] = useState(false);
+  const latestApplied = runs.find((x) => x.status === 'applied')?.id;
+
+  const runCheck = (at: string | null, skip: number[]) =>
+    act(() => inbox.kustomerCutoverCheck({ cutoff_at: at, exclude: skip }), (c) => {
+      setCheck(c);
+      // No time picked: the server starts from when the last export began (nothing after that is in the import).
+      if (!at) setCutoff(toLocalInput(c.cutoff_at));
+    });
+  const again = (skip = exclude) => runCheck(fromLocalInput(cutoff), skip);
+  const toggle = (id: number) => {
+    const next = exclude.includes(id) ? exclude.filter((x) => x !== id) : [...exclude, id];
+    setExclude(next);
+    void again(next);
+  };
+  const pick = (kind: 'user' | 'queue', t: KustomerCutoverTarget, value: string) => t.kustomer_id && act(() => inbox.kustomerCutoverMap({ kind, kustomer_id: t.kustomer_id!, portal_id: value ? Number(value) : null }), () => void again());
+  const unmatched = check ? check.keep.users.filter((u) => !u.id).length : 0;
+  const stale = !!check && toLocalInput(check.cutoff_at) !== cutoff;
+
+  return (
+    <section className="channel-block">
+      <h3>6. Cutover: make the open list match Kustomer</h3>
+      <p className="small">
+        For the day the team moves over. Conversations still open or snoozed in Kustomer are opened here, in the same queue, with the same owner (snoozed ones are marked "Snoozed in Kustomer"). Every other open conversation whose last message is before the cutoff is marked done, with no owner and nothing late: it was handled in Kustomer. Anything with a message after the cutoff is left alone. Nothing is sent to anyone, and the latest cutover can be undone. Check first: it only counts.
+      </p>
+      <div className="backfill-actions">
+        <label className="small">Cutoff <input type="datetime-local" value={cutoff} onChange={(e) => setCutoff(e.target.value)} aria-label="Cutoff date and time" /></label>
+        <button type="button" className="secondary" disabled={busy} onClick={() => again()}>{check ? 'Check again' : 'Check'}</button>
+        {!cutoff && <span className="muted small">Leave the cutoff empty to start from when the last export began.</span>}
+      </div>
+      {check && (
+        <div className="backfill-job">
+          {!check.sync.ready && (
+            <div className="error small">
+              The import is not up to date with Kustomer:
+              <ul>{check.sync.problems.map((p) => <li key={p}>{p}</li>)}</ul>
+            </div>
+          )}
+          {check.warnings.map((w) => <p key={w} className="warn small">{w}</p>)}
+          {stale && <p className="warn small">The cutoff changed since this check: check again.</p>}
+          <div className="backfill-stats">
+            <Stat label="Kept open" value={check.keep.total} tone="ok" sub={`open in Kustomer now${check.keep.closed_since_export ? ` · ${n(check.keep.closed_since_export)} more were closed there since the export` : ''}`} />
+            <Stat label="Marked done" value={check.close.total} sub={`open here, last message before ${when(check.cutoff_at)}`} />
+            <Stat label="Late cleared" value={check.close.late} sub="of those, past their reply target" />
+            <Stat label="Left alone" value={check.newer} sub="a message since the cutoff: new work" />
+          </div>
+
+          <h4>Kept open ({n(check.keep.total)})</h4>
+          {check.keep.rows.length === 0 && <p className="muted small">Nothing imported is open in Kustomer. If Kustomer has open conversations, run a catch-up export, the dry run and the import first.</p>}
+          {check.keep.rows.length > 0 && (
+            <table className="table wl-table">
+              <thead><tr><th>Keep</th><th>Who</th><th>Subject</th><th>Last message</th><th>Queue</th><th>Owner</th><th /></tr></thead>
+              <tbody>
+                {check.keep.rows.map((row) => (
+                  <tr key={row.id} className={row.excluded ? 'muted' : undefined}>
+                    <td><input type="checkbox" checked={!row.excluded} disabled={busy} onChange={() => toggle(row.id)} aria-label={`Keep conversation ${row.id} open`} /></td>
+                    <td><Link to={`/inbox/${row.id}`}>{row.contact_name || `#${row.id}`}</Link></td>
+                    <td>{row.subject || <span className="muted">{row.channel === 'sms' ? 'Text' : row.channel}</span>}</td>
+                    <td className="small">{when(row.last_message_at)}</td>
+                    <td>{row.queue.name || '—'}{row.queue.how === 'default' && <span className="muted small"> (Kustomer: {row.queue.kustomer_name || 'a queue not known here'})</span>}</td>
+                    <td>{row.owner ? row.owner.name || <span className="error small">{row.owner.kustomer_name || 'Kustomer user'}: not matched</span> : <span className="muted">Unassigned</span>}</td>
+                    <td>
+                      {row.snoozed && <span className="wl-pill wl-refused" title={row.snooze_until ? `Until ${when(row.snooze_until)}` : undefined}>Snoozed in Kustomer</span>}
+                      {!row.verified && <span className="wl-pill wl-blocked" title="Kustomer could not be asked just now: shown as the last export saw it">Not rechecked</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {check.keep.total > check.keep.rows.length && <p className="muted small">Showing the latest {n(check.keep.rows.length)}.</p>}
+
+          {(check.keep.users.length > 0 || check.keep.queues.some((x) => x.kustomer_id)) && (
+            <details className="small" open={unmatched > 0}>
+              <summary>Who is who ({unmatched ? `${unmatched} Kustomer ${unmatched === 1 ? 'owner' : 'owners'} not matched: their conversations come over unassigned` : 'everyone matched'})</summary>
+              <table className="table wl-table">
+                <thead><tr><th>In Kustomer</th><th>Conversations</th><th>Here</th></tr></thead>
+                <tbody>
+                  {check.keep.users.map((u) => (
+                    <tr key={`u${u.kustomer_id}`}>
+                      <td>{u.kustomer_name || <span className="mono">{u.kustomer_id}</span>}</td>
+                      <td>{n(u.conversations)}</td>
+                      <td>
+                        <select value={u.id ?? ''} disabled={busy || !lead} onChange={(e) => pick('user', u, e.target.value)} aria-label={`Who ${u.kustomer_name || u.kustomer_id} is here`}>
+                          <option value="">{u.how === 'picked' || !u.id ? 'Nobody (unassigned)' : 'Match again automatically'}</option>
+                          {check.staff.filter((x) => x.active || x.id === u.id).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                        </select>
+                        {u.how && <span className="muted small"> {HOW[u.how]}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                  {check.keep.queues.filter((x) => x.kustomer_id).map((x) => (
+                    <tr key={`q${x.kustomer_id}`}>
+                      <td>Queue: {x.kustomer_name || <span className="mono">{x.kustomer_id}</span>}</td>
+                      <td>{n(x.conversations)}</td>
+                      <td>
+                        <select value={x.how === 'default' ? '' : x.id ?? ''} disabled={busy || !lead} onChange={(e) => pick('queue', x, e.target.value)} aria-label={`Which queue ${x.kustomer_name || x.kustomer_id} is here`}>
+                          <option value="">{x.how === 'default' ? `${x.name} (no queue here with that name)` : 'Match again automatically'}</option>
+                          {check.queues.map((y) => <option key={y.id} value={y.id}>{y.name}</option>)}
+                        </select>
+                        {x.how && x.how !== 'default' && <span className="muted small"> {HOW[x.how]}</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {!lead && <p className="muted small">A supervisor or admin picks these.</p>}
+            </details>
+          )}
+
+          <details className="small">
+            <summary>Marked done ({n(check.close.total)}): by queue and by owner</summary>
+            <p className="muted small">{n(check.close.total - check.close.from_kustomer)} arrived here while the team was answering in Kustomer{check.close.from_kustomer ? ` · ${n(check.close.from_kustomer)} came from Kustomer and are no longer open there` : ''}. Each gets "Handled in Kustomer before the move" as its reason, and its unread notifications are cleared.</p>
+            <div className="km-tallies">
+              <Tally title="Queue" rows={check.close.by_queue} late />
+              <Tally title="Owner now" rows={check.close.by_owner} late />
+            </div>
+          </details>
+
+          <div className="backfill-actions">
+            {!check.sync.ready && <label className="small"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> Apply anyway, with what is imported now</label>}
+            <button
+              type="button"
+              disabled={busy || !lead || !quiet || stale || (!check.sync.ready && !force)}
+              onClick={() =>
+                window.confirm(`Apply the cutover? ${n(check.close.total)} open conversations from before ${when(check.cutoff_at)} are marked done (${n(check.close.late)} late ones cleared) and ${n(check.keep.total)} are kept open as in Kustomer${unmatched ? `, ${unmatched} Kustomer ${unmatched === 1 ? 'owner is' : 'owners are'} not matched so their conversations come over unassigned` : ''}. Nothing is sent to anyone, and it can be undone.`) &&
+                act(() => inbox.kustomerCutoverApply({ cutoff_at: check.cutoff_at, exclude, force }), () => { setCheck(null); setExclude([]); setForce(false); })
+              }
+            >
+              Apply the cutover
+            </button>
+            {!lead && <span className="muted small">A supervisor or admin applies it.</span>}
+            {lead && !quiet && <span className="muted small">Wait for the export, dry run or import to finish.</span>}
+          </div>
+        </div>
+      )}
+      {runs.map((x) => (
+        <div className="backfill-job" key={x.id}>
+          <div className="backfill-job-head">
+            <b>Cutover #{x.id}</b>
+            <span className={`wl-pill ${x.status === 'applied' ? 'wl-done' : 'wl-blocked'}`}>{x.status === 'applied' ? 'Applied' : 'Undone'}</span>
+            <span className="muted small">{x.created_by_name ? `by ${x.created_by_name} · ` : ''}applied {ago(x.applied_at)} · cutoff {when(x.cutoff_at)}</span>
+            <span className="grow" />
+            {x.status === 'applied' && x.id === latestApplied && lead && (
+              <button type="button" className="secondary" disabled={busy || !quiet} onClick={() => window.confirm(`Undo cutover #${x.id}? Every conversation it changed goes back to how it was, except the ones someone has worked on since.`) && act(() => inbox.kustomerCutoverUndo(x.id), () => setCheck(null))}>
+                Undo
+              </button>
+            )}
+          </div>
+          {x.counts && (
+            <p className="small">
+              {n(x.counts.closed)} marked done ({n(x.counts.late_cleared)} late cleared, {n(x.counts.notifications_read)} notifications cleared) · {n(x.counts.opened)} kept open as in Kustomer ({n(x.counts.snoozed)} snoozed there, {n(x.counts.unassigned)} unassigned)
+              {x.counts.threads ? ` · ${n(x.counts.threads)} email threads moved onto them, so replies land there` : ''}
+              {x.counts.excluded ? ` · ${n(x.counts.excluded)} left out by hand` : ''}
+              {x.counts.forced ? ' · applied although the import was behind' : ''}
+            </p>
+          )}
+          {x.status === 'undone' && x.undone && <p className="muted small">Undone {ago(x.undone_at!)}{x.undone_by_name ? ` by ${x.undone_by_name}` : ''}: {n(x.undone.reopened)} reopened, {n(x.undone.put_back_to_done)} put back to done{x.undone.kept_as_changed_since ? `, ${n(x.undone.kept_as_changed_since)} left as they are because someone worked on them since` : ''}.</p>}
         </div>
       ))}
     </section>
