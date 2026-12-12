@@ -15,6 +15,7 @@ import { createKustomerImporter, createKustomerImportJob, KUSTOMER_IMPORT_ENABLE
 import { createKustomerMigration } from '../src/kustomer-migration/service.js';
 import { createKustomerCutover } from '../src/kustomer-migration/cutover.js';
 import { createSyntheticKustomer } from '../src/kustomer-migration/synthetic.js';
+import { createKustomerMessageShape, shapeOf } from '../src/kustomer-migration/message-shape.js';
 import * as K from '../src/kustomer-migration/normalize.js';
 
 const KEY = 'test-only-kustomer-export-key-0123456789abcdef';
@@ -573,6 +574,7 @@ describe('admin page API', () => {
     assert.equal(o.body.import_enabled, true);
     assert.deepEqual(o.body.imports, []);
     assert.equal((await call(admin, '/admin/kustomer/test', {})).body.ok, true);
+    assert.equal((await call(admin, '/admin/kustomer/message-shape', {})).status, 409); // no emails stored yet
     assert.equal((await call(admin, '/admin/kustomer/dry-runs', {})).status, 409); // nothing exported yet
     const started = await call(admin, '/admin/kustomer/exports', { kind: 'full' });
     assert.equal(started.status, 201);
@@ -967,5 +969,74 @@ describe('the cutover', () => {
     const forced = await cut.apply(boss, { cutoff_at: CUTOFF, force: true });
     assert.equal(forced.counts.forced, true);
     await cut.undo(boss, forced.id);
+  });
+});
+
+describe('where the full email text is', () => {
+  test('a shape lists field names, kinds and lengths, never the text', () => {
+    const shape = shapeOf({ id: 'm1', attributes: { channel: 'email', size: 5321, preview: 'Hello Ada Example', auto: false, meta: { to: [{ email: 'ada@example.com' }], 'ada@example.com': 'x' } } });
+    assert.deepEqual(shape, [
+      { path: 'id', kind: 'text', length: 2 },
+      { path: 'attributes.channel', kind: 'text', length: 5, value: 'email' },
+      { path: 'attributes.size', kind: 'number', value: 5321 },
+      { path: 'attributes.preview', kind: 'text', length: 17 },
+      { path: 'attributes.auto', kind: 'yes/no', value: false },
+      { path: 'attributes.meta.to', kind: 'list', length: 1 },
+      { path: 'attributes.meta.to[0].email', kind: 'text', length: 15 },
+      { path: 'attributes.meta.(key)', kind: 'text', length: 1 },
+    ]);
+    assert.doesNotMatch(JSON.stringify(shape), /Ada|example\.com/);
+  });
+
+  test('says whether the stored export or the single message has more than the preview', async () => {
+    const db = await openDb();
+    await seed(db);
+    const k = kustomer();
+    const ada = k.customer({ name: 'Ada Example', emails: [{ email: 'ada@example.com' }] });
+    const LONG = 'A long email from Ada Example about the keys at 1 Test St, cut short in the list.';
+    k.conversation(ada, { channel: 'email', at: '2026-12-01T10:00:00Z', msgs: [{ dir: 'in', subject: 'Keys', text: LONG, at: '2026-12-01T10:00:00Z', previewOnly: true, meta: { from: 'ada@example.com', to: ['help@ourco.example'] }, attachments: ['keys.pdf'] }] });
+    k.conversation(ada, { channel: 'sms', at: '2026-12-02T10:00:00Z', msgs: [{ dir: 'in', text: 'A text, not an email', at: '2026-12-02T10:00:00Z' }] });
+    const full = createSyntheticKustomer(k.data);
+    const exporter = createKustomerExport({ db, vault, getSource: async () => sourceOf(full) });
+    const job = await exporter.create({ id: null }, {});
+    await exporter.wait(job.id);
+
+    // The single message carries the text the list left out.
+    const r = await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(full) }).check();
+    assert.equal(r.checked, 1); // the email only
+    assert.equal(r.where, 'message');
+    assert.deepEqual(r.with_fuller_text, { stored: 0, message: 1 });
+    assert.equal(r.samples[0].preview_only, true);
+    assert.equal(r.samples[0].stored.fuller, null);
+    assert.equal(r.samples[0].fetched.fuller.path, 'data.attributes.body');
+    assert.ok(r.samples[0].attachment.fields.some((f) => f.path === 'attributes.contentType' && f.value === 'application/pdf'));
+    assert.doesNotMatch(JSON.stringify(r), /Ada|Test St|keys\.pdf|example\.com/); // nothing of the message itself
+
+    // Kustomer gives the single message no more than the list did.
+    const same = { get: async (path, q) => (/\/v1\/messages\//.test(path) ? { data: [...k.data.messages.values()].flat().find((m) => path.endsWith(m.id)) } : full.get(path, q)) };
+    assert.equal((await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(same) }).check()).where, 'neither');
+
+    // The key may not read single messages.
+    const refused = { get: async (path, q) => { if (/\/v1\/messages\//.test(path)) throw Object.assign(new Error('403'), { status: 403 }); return full.get(path, q); } };
+    const u = await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(refused) }).check();
+    assert.equal(u.where, 'unknown');
+    assert.equal(u.samples[0].fetched.status, 403);
+    await db.close();
+  });
+
+  test('the full text already in the stored export is found there', async () => {
+    const db = await openDb();
+    await seed(db);
+    const k = kustomer();
+    const ada = k.customer({ name: 'Ada Example', emails: [{ email: 'ada@example.com' }] });
+    k.conversation(ada, { channel: 'email', at: '2026-12-01T10:00:00Z', msgs: [{ dir: 'in', text: 'An email whose whole text came with the list.', at: '2026-12-01T10:00:00Z' }] });
+    const client = createSyntheticKustomer(k.data);
+    const exporter = createKustomerExport({ db, vault, getSource: async () => sourceOf(client) });
+    const job = await exporter.create({ id: null }, {});
+    await exporter.wait(job.id);
+    const r = await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(client) }).check();
+    assert.equal(r.where, 'stored');
+    assert.equal(r.samples[0].stored.fuller.path, 'attributes.body');
+    await db.close();
   });
 });

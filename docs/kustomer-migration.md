@@ -287,7 +287,11 @@ written to Launch27 and nothing is sent to anyone.
   `/v1/customers` list, `/v1/conversations/{id}/notes` and `/v1/attachments/{id}`.
   **Test API connection** confirms each one before an export.
 - Some messages may come with only a preview of the text; the dry run counts them ("Preview
-  only"). If that number is large, the full bodies need another Kustomer endpoint.
+  only"). **Check email text** (step 1, beside Test API connection) says where Kustomer keeps the
+  rest: it takes three recent stored emails and lists the fields of the stored record, of
+  Kustomer's single-message answer (`/v1/messages/{id}`) and of one attachment record. Field
+  names, kinds and lengths only (no text, names, addresses or ids), so the result can be copied
+  into a work session. It reads Kustomer (up to 6 requests) and changes nothing.
 - Attachment files aren't copied (no file storage yet); their details and original links are
   kept in the export. On an imported email the conversation shows each file as "Attachment 1 ·
   in Kustomer, not copied" (the message holds Kustomer's id for the file, not its name): open

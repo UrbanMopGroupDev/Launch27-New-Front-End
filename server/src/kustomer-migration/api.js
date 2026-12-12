@@ -21,6 +21,7 @@ export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   };
   r.get('/admin/kustomer', team, h(async (req, res) => res.json(await migration.overview())));
   r.post('/admin/kustomer/test', team, h(async (req, res) => res.json(await migration.testConnection())));
+  r.post('/admin/kustomer/message-shape', team, h(async (req, res) => res.json(await migration.messageShape())));
   r.get('/admin/kustomer/scope', team, h(async (req, res) => res.json(await migration.scope())));
   r.post('/admin/kustomer/exports', team, h(async (req, res) => {
     const { kind = 'full', since = null, attachments = true } = req.body || {};

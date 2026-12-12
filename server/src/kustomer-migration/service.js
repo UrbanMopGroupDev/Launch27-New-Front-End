@@ -12,6 +12,7 @@ import { createSyntheticKustomer, generateKustomerData } from './synthetic.js';
 import { KUSTOMER_IMPORT_ENABLED, createKustomerImporter, createKustomerImportJob } from './import.js';
 import { createKustomerPinnedNotes } from './pinned-notes.js';
 import { createKustomerCutover } from './cutover.js';
+import { createKustomerMessageShape } from './message-shape.js';
 
 const csv = (v) => {
   const s = v == null ? '' : Array.isArray(v) ? v.join(' ') : String(v);
@@ -53,6 +54,8 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
   const pinned = vault ? createKustomerPinnedNotes({ db, vault, enabled: KUSTOMER_IMPORT_ENABLED, log }) : null;
   // The cutover (cutover.js): the inbox's open list made to match Kustomer's.
   const cutover = createKustomerCutover({ db, getSource, log });
+  // Where the full text of an email is (message-shape.js): field names and lengths only.
+  const shape = vault ? createKustomerMessageShape({ db, vault, getSource }) : null;
   const quiet = async () => {
     if (exporter && (await exporter.isActive())) throw new MigrationError(409, 'Wait for the export to finish (or pause it) first');
     if (imports?.isActive() || dryRun?.isActive()) throw new MigrationError(409, 'Wait for the import or dry run to finish first');
@@ -97,6 +100,8 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
       if (!src) throw new MigrationError(409, 'KUSTOMER_API_KEY is not set in this environment');
       return { source: src.kind, ...(await src.source.testConnection()) };
     },
+    /** Where Kustomer keeps an email's full text: a few stored emails, fields and lengths only. */
+    messageShape: async () => (need(), shape.check()),
     /** What a full export would cover, from the first page of customers (no history is read). */
     async scope() {
       need();

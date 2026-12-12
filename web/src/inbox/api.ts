@@ -554,6 +554,9 @@ export interface KustomerImport {
   last_error: string | null;
 }
 export interface KustomerTest { source: string; ok: boolean; checks: { name: string; ok: boolean; optional?: boolean; status?: number | null; error?: string; hint?: string | null }[]; sample: { customers_on_first_page: number; more_pages: boolean; total_reported: number | null } }
+export interface KustomerShapeField { path: string; kind: string; length?: number; value?: string | number | boolean }
+export interface KustomerShapePlace { ok?: boolean; status?: number | null; error?: string; fields?: KustomerShapeField[]; longest?: { path: string; length: number }[]; fuller?: { path: string; length: number } | null }
+export interface KustomerMessageShape { source: string; checked: number; where: 'stored' | 'message' | 'neither' | 'unknown'; summary: string; with_fuller_text: { stored: number; message: number }; samples: { preview_length: number; preview_only: boolean; stored: KustomerShapePlace; fetched: KustomerShapePlace | null; attachment: KustomerShapePlace | null }[] }
 export interface KustomerScope { source: string; customers_total: number | null; customers_on_first_page: number; more_pages: boolean; oldest_on_first_page: string | null; rate_per_minute: number | null; note: string }
 export interface KustomerMatch { kustomer_customer_id: string; name: string | null; match: KustomerMatchKind; target: KustomerTarget | null; method: string | null; l27_customer_id: number | null; l27_team_id: number | null; contact_id: number | null; candidates: number[]; reason: string | null; conversations: number; messages: number; notes: number }
 export interface KustomerPlanConversation { kustomer_conversation_id: string; l27_customer_id: number | null; action: 'new' | 'already_imported' | 'skip'; match: string; channels: string[]; messages: number; notes: number; duplicate_messages: number; preview_only_messages: number; first_at: string | null; last_at: string | null; reason: string | null }
@@ -654,6 +657,7 @@ export const inbox = {
   channels: () => call<ChannelStatus>('GET', '/channels'),
   kustomer: () => call<KustomerOverview>('GET', '/admin/kustomer'),
   kustomerTest: () => call<KustomerTest>('POST', '/admin/kustomer/test'),
+  kustomerMessageShape: () => call<KustomerMessageShape>('POST', '/admin/kustomer/message-shape'),
   kustomerScope: () => call<KustomerScope>('GET', '/admin/kustomer/scope'),
   kustomerExport: (body: { kind: 'full' | 'catchup'; since?: string | null; attachments: boolean }) => call<KustomerExport>('POST', '/admin/kustomer/exports', body),
   kustomerExportAction: (id: number, action: 'pause' | 'resume' | 'cancel') => call<KustomerExport>('POST', `/admin/kustomer/exports/${id}/${action}`),
