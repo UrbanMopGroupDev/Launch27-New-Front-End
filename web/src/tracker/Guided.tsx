@@ -15,6 +15,7 @@ const text = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 /** The status, as the one thing to read at the top of a complaint and in the lists. */
 export function StatusPill({ record }: { record: ComplaintRecord }) {
   const status = text(record.status);
+  if (record.deleted_at) return <span className="ct-status deleted">Deleted</span>;
   return (
     <>
       <span className={`ct-status ${status === CLOSED ? 'closed' : status === WAITING_ON_CLIENT ? 'waiting' : 'open'}`}>{status === CLOSED ? 'Resolved' : status || 'No status yet'}</span>

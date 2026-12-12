@@ -127,7 +127,8 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
   const portal = view.slug === 'um-portal-required';
   // Deleted complaints can only be opened and restored, one at a time.
   const selectable = view.slug !== 'deleted';
-  const columns = useMemo(() => [...meta.columns, ...(view.columns || [])], [meta.columns, view.columns]);
+  // The Deleted list leads with when and by whom; other views add their columns after Kustomer's.
+  const columns = useMemo(() => (view.slug === 'deleted' ? [...(view.columns || []), ...meta.columns] : [...meta.columns, ...(view.columns || [])]), [meta.columns, view.columns, view.slug]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (qq) => qq.queryKey[1] !== 'meta' });
   const bulk = useMutation({
     mutationFn: (patch: ComplaintPatch) => tracker.bulk([...picked], patch),
@@ -828,7 +829,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
           <TitleInput value={r.title} onSave={(title) => save.mutate({ title })} />
           {guided ? <StatusPill record={r} /> : <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>}
         </div>
-        <div className="actions" hidden={deleted}>
+        {!deleted && <div className="actions">
           {guided ? (
             <>
               {closed ? <button className="secondary" onClick={() => ask('status')}>Reopen</button> : <button onClick={() => ask('status')}>Update status</button>}
@@ -848,7 +849,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
             </select>
           </label>
           {guided && <button className="link ct-delete" title="For a complaint made by mistake. It can be restored for 30 days." onClick={() => ask('delete')}>Delete</button>}
-        </div>
+        </div>}
       </header>
       {deleted && <DeletedBanner record={r} days={meta.restore_days ?? 30} canRestore={lead || (!!me.data && Number(r.deleted_by) === me.data.id)} />}
       {guided && !deleted && <StillNeeded record={r} meta={meta} />}
@@ -889,7 +890,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
                 const tag = guided ? needTag(f.key, r, meta) : r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? (f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close') : null;
                 return (
                   <label key={f.key} data-field={f.key} className={closeNeeds.includes(f.key) ? 'ct-needs' : tag === 'needed' ? 'ct-basic' : undefined}>{f.label}{tag ? <span className="ct-close-tag">{tag}</span> : null}{guided && f.key === 'status' ? (
-                    <span className="ct-linked"><StatusPill record={r} /> <button type="button" className="link small" onClick={() => ask('status')}>{closed ? 'Reopen' : 'Update status'}</button></span>
+                    <span className="ct-linked"><StatusPill record={r} /> {!deleted && <button type="button" className="link small" onClick={() => ask('status')}>{closed ? 'Reopen' : 'Update status'}</button>}</span>
                   ) : f.id ? <LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /> : <FieldInput field={f} value={r[f.key]} onSave={(v) => save.mutate({ [f.key]: v })} />}</label>
                 );
               })}
