@@ -317,7 +317,7 @@ export interface Contact {
   conversations?: (Pick<Conversation, 'id' | 'channel' | 'status' | 'subject' | 'l27_booking_id' | 'disposition' | 'complaint'> & { last_preview: string | null; last_message_at: string })[];
 }
 
-export type ContactConversation = NonNullable<Contact['conversations']>[number];
+export type ContactConversation = NonNullable<Contact['conversations']>[number] & { owner_id?: number | null; owner_name?: string | null; queue_name?: string | null; snooze_until?: string | null; source?: string | null };
 export interface ConversationDetail {
   conversation: Conversation;
   messages: Message[];
@@ -695,7 +695,7 @@ export const inbox = {
   start: (body: { contact_id: number; channel: 'email' | 'sms'; to?: string; from?: string; subject?: string; body?: string; l27_booking_id?: number }) => call<Conversation>('POST', '/conversations', body),
   contact: (id: number) => call<Contact>('GET', `/contacts/${id}`),
   /** Every conversation of a contact, newest first; pass the previous page's `next` to continue. */
-  contactConversations: (id: number, before?: string | null, limit = 100) => call<{ rows: ContactConversation[]; next: string | null }>('GET', `/contacts/${id}/conversations${qs({ before: before || undefined, limit })}`),
+  contactConversations: (id: number, before?: string | null, limit = 100) => call<{ rows: ContactConversation[]; next: string | null; counts?: { open: number; snoozed: number; done: number } }>('GET', `/contacts/${id}/conversations${qs({ before: before || undefined, limit })}`),
   findContacts: (q: string) => call<Contact[]>('GET', `/contacts${qs({ q })}`),
   createContact: (body: NewContactInput) => call<Contact & { existing: boolean }>('POST', '/contacts', body),
   // merged_into: linking to a Launch27 customer or cleaner who already had a contact merged

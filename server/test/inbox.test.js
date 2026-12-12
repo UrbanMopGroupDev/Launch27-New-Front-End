@@ -380,6 +380,14 @@ describe('/api end to end', () => {
     } while (next && pages < 10);
     assert.equal(pages, 3);
     assert.deepEqual(seen, [ids[4], ids[3], ids[2], ids[1], ids[0]]);
+    // The first page counts them all by status and names who has each (the timeline's cards).
+    await db.query("UPDATE conversations SET status = 'open', owner_id = (SELECT id FROM users ORDER BY id LIMIT 1) WHERE id = $1", [ids[4]]);
+    const first = (await api(`/api/contacts/${who.id}/conversations?limit=2`)).body;
+    assert.deepEqual(first.counts, { open: 1, snoozed: 0, done: 4 });
+    assert.equal(first.rows[0].status, 'open');
+    assert.ok('owner_name' in first.rows[0] && 'queue_name' in first.rows[0] && 'snooze_until' in first.rows[0]);
+    assert.equal((await api(`/api/contacts/${who.id}/conversations?limit=2&before=${encodeURIComponent(first.next)}`)).body.counts, undefined); // later pages: rows only
+    await db.query("UPDATE conversations SET status = 'done', owner_id = NULL WHERE id = $1", [ids[4]]); // as it was, for the tests after this one
     assert.equal((await api('/api/contacts/abc/conversations')).status, 400);
   });
 

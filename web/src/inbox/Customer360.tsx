@@ -85,8 +85,8 @@ const windowLabel = (b: Booking) => {
   const a = fmtTime(new Date(s.windowStart).toISOString());
   return s.windowEnd > s.windowStart ? `${a}–${fmtTime(new Date(s.windowEnd).toISOString())}` : a;
 };
-const RATING = ['Unhappy', 'Okay', 'Happy'];
-const TONE = ['neg', 'warn', 'ok'];
+export const RATING = ['Unhappy', 'Okay', 'Happy'];
+export const TONE = ['neg', 'warn', 'ok'];
 const compactMoney = (n: number) => (n >= 1000 ? `$${(n / 1000).toFixed(1)}k` : fmtMoney(n));
 const wholeMoney = (n: number) => fmtMoney(n).replace(/\.\d\d$/, '');
 

@@ -7,6 +7,9 @@ import { CHANNEL_LABEL, ROLE_LABEL, ago, displayIdentity, drafts, fillTemplate, 
 import { fmtDateTime, fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
+import { useContactConversations } from './Customer360';
+import { ConvCard, OpenCard, TimelineFilters, UpcomingStrip, VisitRows } from './PersonTimeline';
+import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 
 export interface ComposerHandle {
   insert: (text: string) => void;
@@ -15,33 +18,15 @@ export interface ComposerHandle {
 export function ConversationView({ id, composerRef, assist, onShowPerson }: { id: number; composerRef?: React.Ref<ComposerHandle>; assist?: React.ReactNode; onShowPerson?: () => void }) {
   const queryClient = useQueryClient();
   const detail = useQuery({ queryKey: ['inbox', 'conversation', id], queryFn: () => inbox.get(id), refetchInterval: 5_000 });
-  // One timeline per person: their texts, calls and emails together, however they reached
-  // us. Email conversations open on their own thread instead: one sender often writes about
-  // several things, and each email thread is its own piece of work. The choice is remembered
-  // separately for email and for texts and calls.
-  const isEmail = detail.data?.conversation.channel === 'email';
-  const prefKey = isEmail ? 'inbox.wholeHistory.email' : 'inbox.wholeHistory';
-  const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const stored = (() => {
-    try {
-      const v = localStorage.getItem(prefKey);
-      return v === null ? !isEmail : v !== 'off';
-    } catch {
-      return !isEmail;
-    }
-  })();
-  const whole = picked[prefKey] ?? stored;
-  const hasContact = !!detail.data?.contact;
-  const history = useQuery({ queryKey: ['inbox', 'history', id], queryFn: () => inbox.personHistory(id), enabled: whole && hasContact, refetchInterval: 5_000 });
-  const toggleWhole = () => {
-    const next = !whole;
-    setPicked((p) => ({ ...p, [prefKey]: next }));
-    try {
-      localStorage.setItem(prefKey, next ? 'on' : 'off');
-    } catch {
-      /* not remembered */
-    }
-  };
+  // The person's timeline, the way the team read a customer in Kustomer: every conversation
+  // with them is a card, newest first, and the open one sits in its place among them, expanded,
+  // with its own thread and reply box. Minimised, the page is the person: all their cards.
+  const [min, setMin] = useState(false);
+  const [filter, setFilter] = useState<TimelineFilter>('conversations');
+  const [status, setStatus] = useState<StatusFilter>('any');
+  const contactId = detail.data?.contact?.id;
+  const convs = useContactConversations(contactId);
+  const others = useMemo(() => convs.data?.pages.flatMap((p) => p.rows) || [], [convs.data]);
   const me = useInboxMe();
   const meta = useMeta();
   const [panel, setPanel] = useState<null | 'done' | 'snooze' | 'assign'>(null);
@@ -78,75 +63,149 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
             {d.contact?.name || displayIdentity(c.their_identity) || 'Unknown sender'}
             {d.contact?.roles?.map((r) => <span key={r} className={`role-badge ${r}`}>{ROLE_LABEL[r]}</span>)}
           </h2>
-          <div className="muted small">
-            <Icon name={c.channel} size={13} /> {CHANNEL_LABEL[c.channel]} · {displayIdentity(c.their_identity)} → {displayIdentity(c.our_identity)} · #{c.id}
-            {c.subject && <> · <span className="clip">{c.subject}</span></>}
-          </div>
-        </div>
-        <div className="conv-state">
-          <span className={`status-pill ${c.status}`}>{c.status === 'snoozed' ? `Snoozed until ${fmtDateTime(c.snooze_until || undefined)}` : c.status}</span>
-          {sla && <span className={`sla ${sla.tone}`} title={d.sla_policy?.name}>{sla.text}</span>}
-          {c.priority >= 4 && <span className="pill late">P{c.priority}</span>}
-        </div>
-      </header>
-
-      <div className="conv-toolbar">
-        <span className="small">
-          <CleanerField detail={d} onSave={(cleaner) => act.mutate(() => inbox.patch(id, cleaner))} /> ·{' '}
-          {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <b>{d.owner.name || d.owner.email}</b>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
-        </span>
-        <div className="actions">
-          {!c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
-          <button className="secondary" onClick={() => setPanel(panel === 'assign' ? null : 'assign')}>Assign</button>
-          {c.status !== 'done' && <button className="secondary" onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')}>Snooze</button>}
-          <ComplaintButtons detail={d} />
-          {c.status !== 'done' ? (
-            <button onClick={() => setPanel(panel === 'done' ? null : 'done')}>Done</button>
+          {min ? (
+            <div className="muted small">Every conversation with {d.contact?.name?.split(' ')[0] || 'this person'}, newest first. Open one to read and reply.</div>
           ) : (
-            <button className="secondary" onClick={() => act.mutate(() => inbox.patch(id, { status: 'open' }))}>Reopen</button>
+            <div className="muted small">
+              <Icon name={c.channel} size={13} /> {CHANNEL_LABEL[c.channel]} · {displayIdentity(c.their_identity)} → {displayIdentity(c.our_identity)} · #{c.id}
+              {c.subject && <> · <span className="clip">{c.subject}</span></>}
+            </div>
           )}
         </div>
-      </div>
+        {!min && (
+          <div className="conv-state">
+            <span className={`status-pill ${c.status}`}>{c.status === 'snoozed' ? `Snoozed until ${fmtDateTime(c.snooze_until || undefined)}` : c.status}</span>
+            {sla && <span className={`sla ${sla.tone}`} title={d.sla_policy?.name}>{sla.text}</span>}
+            {c.priority >= 4 && <span className="pill late">P{c.priority}</span>}
+          </div>
+        )}
+      </header>
+
+      {!min && (
+        <div className="conv-toolbar">
+          <span className="small">
+            <CleanerField detail={d} onSave={(cleaner) => act.mutate(() => inbox.patch(id, cleaner))} /> ·{' '}
+            {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <b>{d.owner.name || d.owner.email}</b>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
+          </span>
+          <div className="actions">
+            {!c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
+            <button className="secondary" onClick={() => setPanel(panel === 'assign' ? null : 'assign')}>Assign</button>
+            {c.status !== 'done' && <button className="secondary" onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')}>Snooze</button>}
+            <ComplaintButtons detail={d} />
+            {c.status !== 'done' ? (
+              <button onClick={() => setPanel(panel === 'done' ? null : 'done')}>Done</button>
+            ) : (
+              <button className="secondary" onClick={() => act.mutate(() => inbox.patch(id, { status: 'open' }))}>Reopen</button>
+            )}
+          </div>
+        </div>
+      )}
       {error && <div className="error small">{error}</div>}
 
       {panel === 'done' && meta.data && <DonePanel initial={c.disposition || {}} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}
       {panel === 'assign' && <AssignPanel detail={d} onCancel={() => setPanel(null)} onAssign={(userId, reason) => act.mutate(() => inbox.assign(id, userId, reason))} onMove={(queueId) => act.mutate(() => inbox.patch(id, { queue_id: queueId }))} />}
 
-      {d.contact && (d.others.length > 0 || (history.data?.conversations || 0) > 1) && (
-        <div className="tl-scope small">
-          <button type="button" className={whole ? 'tab active' : 'tab'} onClick={() => !whole && toggleWhole()}>Everything with {d.contact.name?.split(' ')[0] || 'them'}</button>
-          <button type="button" className={!whole ? 'tab active' : 'tab'} onClick={() => whole && toggleWhole()}>This {CHANNEL_LABEL[c.channel].toLowerCase()} thread only</button>
-          {whole && <span className="muted"> Texts, calls and emails in one timeline. Your reply goes by {CHANNEL_LABEL[c.channel].toLowerCase()}.</span>}
-        </div>
-      )}
-      <Timeline subject={c.subject} currentId={id} messages={whole && history.data ? history.data.messages.filter((m) => m.conversation_id === id || m.kind !== 'event') : d.messages} />
-      {assist}
+      <PersonTimeline
+        detail={d}
+        rows={others}
+        counts={convs.data?.pages[0]?.counts}
+        more={!!convs.hasNextPage}
+        loadingMore={convs.isFetchingNextPage}
+        onMore={() => convs.fetchNextPage()}
+        min={min}
+        setMin={setMin}
+        filter={filter}
+        setFilter={(f) => {
+          setFilter(f);
+          if (f === 'visits') setMin(true); // visits are about the person, not this conversation
+        }}
+        status={status}
+        setStatus={setStatus}
+      />
+      {!min && assist}
 
-      {c.status === 'done' && c.disposition && (
+      {!min && c.status === 'done' && c.disposition && (
         <div className="done-banner small">
           Done: {c.disposition.audience} · {c.disposition.reason} · {c.disposition.outcome}
           {c.disposition.note && <> · {c.disposition.note}</>}
         </div>
       )}
-      <Composer ref={composerRef} detail={d} mine={!!mine} onSent={refresh} />
+      {/* Hidden, not removed, while minimised: a reply being written is kept. */}
+      <div className="conv-composer" hidden={min}>
+        <Composer ref={composerRef} detail={d} mine={!!mine} onSent={refresh} />
+      </div>
     </div>
   );
 }
 
-function Timeline({ messages, subject, currentId }: { messages: Message[]; subject?: string | null; currentId?: number }) {
+interface TimelineProps {
+  detail: ConversationDetail;
+  rows: TimelineRow[];
+  counts?: { open: number; snoozed: number; done: number };
+  more: boolean;
+  loadingMore: boolean;
+  onMore: () => void;
+  min: boolean;
+  setMin: (v: boolean) => void;
+  filter: TimelineFilter;
+  setFilter: (f: TimelineFilter) => void;
+  status: StatusFilter;
+  setStatus: (s: StatusFilter) => void;
+}
+
+function PersonTimeline({ detail: d, rows, counts, more, loadingMore, onMore, min, setMin, filter, setFilter, status, setStatus }: TimelineProps) {
+  const c = d.conversation;
+  const cid = d.contact?.l27_customer_id || null;
+  const current: TimelineRow = { id: c.id, channel: c.channel, status: c.status, subject: c.subject, last_preview: c.last_preview, last_message_at: c.last_message_at, owner_id: c.owner_id, owner_name: d.owner?.name || d.owner?.email || null, snooze_until: c.snooze_until, source: (c as { source?: string | null }).source ?? null };
+  const { newer, older } = around(rows, current, filter, status);
+  const first = d.contact?.name?.split(' ')[0] || 'this person';
+  return (
+    <div className="timeline ptl">
+      {d.contact && (
+        <div className="ptl-head">
+          {cid && <UpcomingStrip cid={cid} />}
+          <TimelineFilters filter={filter} setFilter={setFilter} status={status} setStatus={setStatus} counts={counts} visits={!!cid} />
+        </div>
+      )}
+      {filter === 'visits' && cid ? (
+        <VisitRows cid={cid} />
+      ) : (
+        <>
+          {newer.map((o) => <ConvCard key={o.id} c={o} />)}
+          {min ? (
+            <ConvCard c={current} current onOpen={() => setMin(false)} />
+          ) : (
+            <OpenCard c={current} onMinimise={d.contact ? () => setMin(true) : undefined}>
+              <Timeline subject={c.subject} messages={d.messages} />
+            </OpenCard>
+          )}
+          {older.map((o) => <ConvCard key={o.id} c={o} />)}
+          {more && (
+            <button type="button" className="secondary" onClick={onMore} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : `Show earlier conversations with ${first}`}
+            </button>
+          )}
+          {min && !newer.length && !older.length && !more && <div className="muted small ptl-none">{filter === 'conversations' && status === 'any' ? `Nothing else with ${first} yet.` : 'Nothing else matches this filter.'}</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
+// One conversation's thread, oldest first, inside its card on the timeline.
+function Timeline({ messages, subject }: { messages: Message[]; subject?: string | null }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // Braces matter: newer browsers return a promise from scrollIntoView, which React would treat as a cleanup.
     end.current?.scrollIntoView({ block: 'end' });
   }, [messages.length]);
   let lastDay = '';
-  // An email's subject shows only when it changes: the header already names the thread, and
+  // An email's subject shows only when it changes: the card already names the thread, and
   // "Re: Booking" under "Booking" is the same subject.
   let lastSubject = sameSubject(subject);
-  let lastOther: number | null = null;
   return (
-    <div className="timeline">
+    <>
       {messages.map((m) => {
         const day = dayHeading(m.created_at);
         const sep = day !== lastDay ? <div key={`d-${m.id}`} className="tl-day"><span>{day}</span></div> : null;
@@ -157,19 +216,10 @@ function Timeline({ messages, subject, currentId }: { messages: Message[]; subje
           showSubject = !!s && s !== lastSubject;
           lastSubject = s || lastSubject;
         }
-        // In "Everything with them", say which other conversation a message belongs to, so a
-        // reply here is not mistaken for an answer to it.
-        const other = currentId && m.conversation_id && m.conversation_id !== currentId && m.kind !== 'event';
-        const tag = other && m.conversation_id !== lastOther ? (
-          <div key={`o-${m.id}`} className="tl-other">
-            From another conversation{m.subject ? <>: <b>{m.subject}</b></> : ''} · <Link to={`/inbox/${m.conversation_id}`}>Open</Link>
-          </div>
-        ) : null;
-        lastOther = other ? m.conversation_id : null;
-        return [sep, tag, renderMessage(m, showSubject && !other)];
+        return [sep, renderMessage(m, showSubject)];
       })}
-      <div ref={end} />
-    </div>
+      <div ref={end} className="tl-end" />
+    </>
   );
 }
 
@@ -256,15 +306,25 @@ function renderMessage(m: Message, showSubject = true) {
           );
         }
         const notSent = m.delivery_state === 'not_connected' || m.delivery_state === 'failed';
+        // An email reads as an email: who it is from and to on top, the full width of the card.
+        const isEmail = m.channel === 'email';
         return (
-          <div key={m.id} className={`tl-msg ${m.direction}`}>
+          <div key={m.id} className={`tl-msg ${m.direction}${isEmail ? ' email' : ''}`}>
+            {isEmail && (
+              <div className="tl-from">
+                <Icon name="email" size={13} />
+                <b>{m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)}</b>
+                {m.to_addr && <span className="tl-to">to {displayIdentity(m.to_addr)}</span>}
+                <span className="tl-time">{fmtTime(m.created_at)}</span>
+              </div>
+            )}
             {showSubject && m.subject && m.channel === 'email' && <div className="tl-subject">{m.subject}</div>}
             <LongText text={m.body || ''} />
             {m.channel === 'email' && <EmailExtras m={m} />}
             <div className="tl-meta">
-              {m.channel && <Icon name={m.channel} size={12} />} {m.channel ? CHANNEL_LABEL[m.channel] : ''} · {m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)} · {fmtTime(m.created_at)}
-              {m.direction === 'out' && !!m.meta?.via && <span className="muted"> · sent from {String(m.meta.via)}</span>}
-              {m.direction === 'out' && <span className={notSent ? 'delivery bad' : 'delivery'}> · {deliveryLabel(m.delivery_state)}</span>}
+              {!isEmail && <>{m.channel && <Icon name={m.channel} size={12} />} {m.channel ? CHANNEL_LABEL[m.channel] : ''} · {m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)} · {fmtTime(m.created_at)}</>}
+              {m.direction === 'out' && !!m.meta?.via && <span className="muted">{isEmail ? '' : ' · '}sent from {String(m.meta.via)}</span>}
+              {m.direction === 'out' && <span className={notSent ? 'delivery bad' : 'delivery'}>{isEmail && !m.meta?.via ? '' : ' · '}{deliveryLabel(m.delivery_state)}</span>}
               {m.direction === 'out' && m.delivery_state === 'failed' && m.channel === 'sms' && m.meta?.note && <div className="error small">{String(m.meta.note)}</div>}
             </div>
           </div>
