@@ -58,6 +58,8 @@ export function conversation(rec) {
     created_at: iso(a.createdAt),
     updated_at: iso(first(a.updatedAt, a.modifiedAt)),
     ended_at: iso(first(a.endedAt, a.lastDone?.createdAt, a.lastDoneAt)),
+    // Snoozed in Kustomer: until when (the cutover carries it over as open, marked snoozed).
+    snooze_until: iso(first(a.snooze?.time, a.snoozeUntil, a.snooze?.until)),
     message_count: a.messageCount ?? null,
     note_count: a.noteCount ?? null,
   };
