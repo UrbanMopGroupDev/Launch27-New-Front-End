@@ -4,6 +4,7 @@
 // Kustomer history into the inbox (historical, closed conversations; nothing is sent).
 export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   const team = needRole('agent', 'supervisor', 'admin'); // everyone on the team
+  const lead = needRole('supervisor', 'admin'); // the cutover changes what everyone's inbox shows
   const h = (fn) =>
     wrap(async (req, res) => {
       try {
@@ -39,5 +40,11 @@ export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   r.post('/admin/kustomer/pinned-notes/check', team, h(async (req, res) => res.json(await migration.pinnedNotesCheck())));
   r.post('/admin/kustomer/pinned-notes/import', team, h(async (req, res) => res.status(201).json(await migration.pinnedNotesImport(req.user))));
   r.post('/admin/kustomer/pinned-notes/:id/rollback', team, h(async (req, res) => res.json(await migration.pinnedNotesRollback(req.user, id(req)))));
+  // The cutover: anyone can check what it would do; a supervisor or admin applies or undoes it.
+  const ids = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []);
+  r.post('/admin/kustomer/cutover/check', team, h(async (req, res) => res.json(await migration.cutoverCheck({ cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude) }))));
+  r.post('/admin/kustomer/cutover/map', lead, h(async (req, res) => res.json(await migration.cutoverMap(req.user, req.body || {}))));
+  r.post('/admin/kustomer/cutover/apply', lead, h(async (req, res) => res.status(201).json(await migration.cutoverApply(req.user, { cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude), force: req.body?.force === true }))));
+  r.post('/admin/kustomer/cutover/:id/undo', lead, h(async (req, res) => res.json(await migration.cutoverUndo(req.user, id(req)))));
   r.post('/admin/kustomer/purge', team, h(async (req, res) => res.json(await migration.purge())));
 }
