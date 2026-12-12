@@ -111,3 +111,7 @@ Agents can only pick "from" addresses that are in `GMAIL_MAILBOXES`.
   example an address not in `GMAIL_MAILBOXES`). Nothing was sent; fix and send again.
 - **Server hasn't read mail for over a week**: Gmail's history expires; the sync notices and
   catches up from the last 7 days of inbox mail on its own.
+- **A message Gmail listed is gone when it is read** (a discarded draft, mail someone deleted):
+  it is skipped at once and the mail after it is read in the same pass. A message that fails
+  for another reason is tried three times, then given up on ("gave up on an email" in the log)
+  without holding up the rest of the mailbox.
