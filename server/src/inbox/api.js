@@ -661,8 +661,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const visible = await visibleQueueIds(req.user);
     const rows = await many(
       db,
-      `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.l27_booking_id, c.queue_id, c.owner_id, c.disposition, c.complaint, c.source
-       FROM conversations c WHERE c.contact_id = $1 AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT}
+      `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.l27_booking_id, c.queue_id, c.owner_id, c.disposition, c.complaint, c.source,
+              c.snooze_until, u.name AS owner_name, q.name AS queue_name
+       FROM conversations c LEFT JOIN users u ON u.id = c.owner_id LEFT JOIN queues q ON q.id = c.queue_id WHERE c.contact_id = $1 AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT}
          AND ($4::timestamptz IS NULL OR (c.last_message_at, c.id) < ($4::timestamptz, $5::bigint))
        ORDER BY c.last_message_at DESC, c.id DESC LIMIT $6`,
       [id, visible, req.user.id, cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1],
@@ -670,7 +671,13 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const more = rows.length > limit;
     const page = rows.slice(0, limit);
     const last = page.at(-1);
-    res.json({ rows: page, next: more && last ? `${new Date(last.last_message_at).toISOString()}|${last.id}` : null });
+    // The first page also says how many there are in all, by status (the timeline's header).
+    let counts;
+    if (!cursor) {
+      const by = await many(db, `SELECT c.status, count(*)::int AS n FROM conversations c WHERE c.contact_id = $1 AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT} GROUP BY c.status`, [id, visible, req.user.id]);
+      counts = { open: 0, snoozed: 0, done: 0, ...Object.fromEntries(by.map((r) => [r.status, r.n])) };
+    }
+    res.json({ rows: page, next: more && last ? `${new Date(last.last_message_at).toISOString()}|${last.id}` : null, ...(counts ? { counts } : {}) });
   }));
 
   // Add a contact. If an email or phone given is already on a contact, that contact is used
