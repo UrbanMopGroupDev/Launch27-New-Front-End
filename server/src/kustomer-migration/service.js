@@ -11,6 +11,7 @@ import { MATCHES, PLAN_VERSION, createKustomerDryRun } from './dryrun.js';
 import { createSyntheticKustomer, generateKustomerData } from './synthetic.js';
 import { KUSTOMER_IMPORT_ENABLED, createKustomerImporter, createKustomerImportJob } from './import.js';
 import { createKustomerPinnedNotes } from './pinned-notes.js';
+import { createKustomerCutover } from './cutover.js';
 
 const csv = (v) => {
   const s = v == null ? '' : Array.isArray(v) ? v.join(' ') : String(v);
@@ -50,6 +51,12 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
   const imports = vault ? createKustomerImportJob({ db, importer, dedupe: (messages) => dryRun.duplicates(messages), log }) : null;
   // Pinned notes onto profiles: reads the stored export, writes contact_notes (see pinned-notes.js).
   const pinned = vault ? createKustomerPinnedNotes({ db, vault, enabled: KUSTOMER_IMPORT_ENABLED, log }) : null;
+  // The cutover (cutover.js): the inbox's open list made to match Kustomer's.
+  const cutover = createKustomerCutover({ db, getSource, log });
+  const quiet = async () => {
+    if (exporter && (await exporter.isActive())) throw new MigrationError(409, 'Wait for the export to finish (or pause it) first');
+    if (imports?.isActive() || dryRun?.isActive()) throw new MigrationError(409, 'Wait for the import or dry run to finish first');
+  };
   const need = () => {
     if (!vault) throw new MigrationError(409, `Kustomer migration is not set up: ${vaultError}`);
   };
@@ -81,6 +88,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
         dry_run: run,
         imports: imports ? await imports.list() : [],
         pinned_note_runs: pinned ? await pinned.list() : [],
+        cutovers: await cutover.list(),
       };
     },
     async testConnection() {
@@ -157,6 +165,20 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
       return pinned.start(user);
     },
     pinnedNotesRollback: async (user, id) => (need(), pinned.rollback(user, id)),
+    /** The cutover: what it would mark done and keep open (changes nothing in the inbox). */
+    cutoverCheck: async (opts) => (need(), cutover.check(opts)),
+    cutoverMap: async (user, body) => (need(), cutover.map(user, body)),
+    /** Mark done everything open from before the cutoff, except what is still open in Kustomer. */
+    async cutoverApply(user, opts) {
+      need();
+      await quiet();
+      return cutover.apply(user, opts);
+    },
+    async cutoverUndo(user, id) {
+      need();
+      await quiet();
+      return cutover.undo(user, id);
+    },
     async matches({ match = null, limit = 100, offset = 0 } = {}) {
       need();
       const run = await dryRun.latest();
@@ -222,6 +244,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
     _dryRun: dryRun,
     _imports: imports,
     _pinned: pinned,
+    _cutover: cutover,
     _vault: vault,
   };
 }

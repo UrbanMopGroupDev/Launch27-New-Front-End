@@ -192,9 +192,12 @@ export interface ConversationRow {
   contact_name: string | null;
   contact_roles: Role[] | null;
   has_complaint: boolean;
+  /** Open here, but snoozed in Kustomer when the team moved over. */
+  kustomer_snoozed?: boolean;
+  kustomer_snooze_until?: string | null;
 }
 
-export interface Conversation extends Omit<ConversationRow, 'queue_name' | 'owner_name' | 'contact_name' | 'contact_roles' | 'has_complaint'> {
+export interface Conversation extends Omit<ConversationRow, 'queue_name' | 'owner_name' | 'contact_name' | 'contact_roles' | 'has_complaint' | 'kustomer_snoozed' | 'kustomer_snooze_until'> {
   disposition: Disposition | null;
   complaint: Complaint | null;
   // The cleaner the conversation is about (feeds complaint counts on Cleaner reports).
@@ -398,6 +401,12 @@ export interface KustomerDryRunResults {
   preview_only_messages: number;
   new_conversations: number;
   already_imported: number;
+  /** Conversations imported earlier that a new import will add to or re-read (later syncs). */
+  updated_conversations?: number;
+  missed_messages?: number;
+  missed_notes?: number;
+  open_in_kustomer?: number;
+  snoozed_in_kustomer?: number;
   match: Partial<Record<KustomerMatchKind, number>>;
   conversations_by_match: Partial<Record<KustomerMatchKind, number>>;
   /** 2 since every conversation gets a customer; earlier dry runs can't be imported. */
@@ -425,6 +434,56 @@ export interface KustomerOverview {
   dry_run: KustomerDryRun | null;
   imports: KustomerImport[];
   pinned_note_runs?: KustomerNoteRun[];
+  cutovers?: KustomerCutoverRun[];
+}
+/** Who a Kustomer user or queue is here: matched by email or name, or picked by hand. */
+export interface KustomerCutoverTarget { kustomer_id: string | null; kustomer_name: string | null; id: number | null; name: string | null; how: 'picked' | 'email' | 'name' | 'default' | 'none' | null }
+export interface KustomerCutoverTally { name: string; n: number; late: number }
+export interface KustomerCutoverKeep {
+  id: number;
+  contact_name: string | null;
+  subject: string | null;
+  channel: Channel;
+  status: Status;
+  last_message_at: string | null;
+  /** Asked from Kustomer just now (false: as the last export saw it). */
+  verified: boolean;
+  snoozed: boolean;
+  snooze_until: string | null;
+  owner: KustomerCutoverTarget | null;
+  queue: KustomerCutoverTarget;
+  excluded: boolean;
+}
+/** What the cutover would do: nothing is changed by reading it. */
+export interface KustomerCutoverCheck {
+  cutoff_at: string;
+  sync: { ready: boolean; problems: string[]; last_export_started_at: string | null };
+  warnings: string[];
+  close: { total: number; late: number; by_queue: KustomerCutoverTally[]; by_owner: KustomerCutoverTally[]; from_kustomer: number };
+  keep: {
+    total: number;
+    closed_since_export: number;
+    rows: KustomerCutoverKeep[];
+    by_queue: KustomerCutoverTally[];
+    by_owner: KustomerCutoverTally[];
+    users: (KustomerCutoverTarget & { conversations: number })[];
+    queues: (KustomerCutoverTarget & { conversations: number })[];
+  };
+  /** Open conversations with a message at or after the cutoff: left as they are. */
+  newer: number;
+  staff: { id: number; name: string; active: boolean }[];
+  queues: { id: number; name: string }[];
+}
+export interface KustomerCutoverRun {
+  id: number;
+  status: 'applied' | 'undone';
+  cutoff_at: string;
+  applied_at: string;
+  counts: Partial<{ closed: number; late_cleared: number; notifications_read: number; opened: number; snoozed: number; unassigned: number; threads: number; closed_in_kustomer_since_export: number; excluded: number; forced: boolean }> | null;
+  created_by_name: string | null;
+  undone_at: string | null;
+  undone_by_name: string | null;
+  undone: Partial<{ reopened: number; put_back_to_done: number; kept_as_changed_since: number }> | null;
 }
 /** What importing Kustomer's pinned notes would do: counts only. */
 export interface KustomerPinnedCounts {
@@ -483,7 +542,9 @@ export interface KustomerImport {
   skipped: number;
   /** New profiles the import made. */
   profiles: number;
-  reconcile: { planned: number; imported: number; missing: number; different: number; without_customer?: number; missing_ids: string[]; different_ids: string[] } | null;
+  /** Conversations imported earlier that this run added later messages or notes to. */
+  updated?: number;
+  reconcile: { planned: number; imported: number; missing: number; different: number; without_customer?: number; updates_planned?: number; missing_ids: string[]; different_ids: string[] } | null;
   created_by_name: string | null;
   created_at: string;
   finished_at: string | null;
@@ -492,7 +553,7 @@ export interface KustomerImport {
   rolled_back_profiles: number | null;
   last_error: string | null;
 }
-export interface KustomerTest { source: string; ok: boolean; checks: { name: string; ok: boolean; status?: number | null; error?: string; hint?: string | null }[]; sample: { customers_on_first_page: number; more_pages: boolean; total_reported: number | null } }
+export interface KustomerTest { source: string; ok: boolean; checks: { name: string; ok: boolean; optional?: boolean; status?: number | null; error?: string; hint?: string | null }[]; sample: { customers_on_first_page: number; more_pages: boolean; total_reported: number | null } }
 export interface KustomerScope { source: string; customers_total: number | null; customers_on_first_page: number; more_pages: boolean; oldest_on_first_page: string | null; rate_per_minute: number | null; note: string }
 export interface KustomerMatch { kustomer_customer_id: string; name: string | null; match: KustomerMatchKind; target: KustomerTarget | null; method: string | null; l27_customer_id: number | null; l27_team_id: number | null; contact_id: number | null; candidates: number[]; reason: string | null; conversations: number; messages: number; notes: number }
 export interface KustomerPlanConversation { kustomer_conversation_id: string; l27_customer_id: number | null; action: 'new' | 'already_imported' | 'skip'; match: string; channels: string[]; messages: number; notes: number; duplicate_messages: number; preview_only_messages: number; first_at: string | null; last_at: string | null; reason: string | null }
@@ -605,6 +666,10 @@ export const inbox = {
   kustomerPinnedCheck: () => call<KustomerPinnedCheck>('POST', '/admin/kustomer/pinned-notes/check'),
   kustomerPinnedImport: () => call<KustomerNoteRun>('POST', '/admin/kustomer/pinned-notes/import'),
   kustomerPinnedRollback: (id: number) => call<KustomerNoteRun>('POST', `/admin/kustomer/pinned-notes/${id}/rollback`),
+  kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[] }) => call<KustomerCutoverCheck>('POST', '/admin/kustomer/cutover/check', body),
+  kustomerCutoverMap: (body: { kind: 'user' | 'queue'; kustomer_id: string; portal_id: number | null }) => call<{ kind: string; kustomer_id: string; portal_id: number | null }>('POST', '/admin/kustomer/cutover/map', body),
+  kustomerCutoverApply: (body: { cutoff_at: string | null; exclude: number[]; force: boolean }) => call<KustomerCutoverRun>('POST', '/admin/kustomer/cutover/apply', body),
+  kustomerCutoverUndo: (id: number) => call<KustomerCutoverRun>('POST', `/admin/kustomer/cutover/${id}/undo`),
   notes: (who: NoteOwner) => call<{ notes: ContactNote[] }>('GET', `/notes${qs(who)}`),
   addNote: (who: NoteOwner, body: string, pinned = true) => call<ContactNote>('POST', '/notes', { ...who, body, pinned }),
   updateNote: (id: number, patch: { body?: string; pinned?: boolean }) => call<ContactNote>('PATCH', `/notes/${id}`, patch),

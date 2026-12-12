@@ -312,6 +312,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                   <div className="ws-row-meta">
                     <Icon name={c.channel} size={14} label={c.channel === 'sms' ? 'Text' : c.channel === 'email' ? 'Email' : c.channel === 'voice' ? 'Call' : 'Chat'} />
                     {sla && <span className={sla.tone === 'late' ? 'chip neg' : sla.tone === 'warn' ? 'chip warn' : 'chip'}>{sla.text}</span>}
+                    {c.kustomer_snoozed && <span className="chip warn" title={c.kustomer_snooze_until ? `Snoozed in Kustomer until ${new Date(c.kustomer_snooze_until).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' })}` : 'Snoozed in Kustomer when the team moved over'}>Snoozed in Kustomer</span>}
                     {c.has_complaint && <span className="chip neg">Complaint</span>}
                     {c.l27_booking_id && <span className="chip">#{c.l27_booking_id}</span>}
                     {view !== 'mine' && <span className="muted small ws-owner">{c.owner_name || 'Unassigned'}</span>}
