@@ -272,7 +272,11 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.priority, c.sla_due_at, c.sla_breached_at,
               c.awaiting_reply_since, c.l27_booking_id, c.their_identity, c.our_identity, c.snooze_until,
               c.queue_id, qu.name AS queue_name, c.owner_id, u.name AS owner_name, c.contact_id, co.name AS contact_name, co.roles AS contact_roles,
-              c.complaint IS NOT NULL AS has_complaint
+              c.complaint IS NOT NULL AS has_complaint,
+              -- Open here, snoozed in Kustomer at the move (until its snooze there has passed).
+              (c.status = 'open' AND c.source_meta->'cutover'->>'snoozed' = 'true'
+                AND COALESCE((c.source_meta->'cutover'->>'snooze_until')::timestamptz, 'infinity') > now()) AS kustomer_snoozed,
+              c.source_meta->'cutover'->>'snooze_until' AS kustomer_snooze_until
        FROM conversations c
        LEFT JOIN contacts co ON co.id = c.contact_id
        LEFT JOIN queues qu ON qu.id = c.queue_id

@@ -1,5 +1,5 @@
 import { CleanerAdjustmentCard } from '../tracker/CleanerAdjustment';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type ConversationDetail } from '../inbox/api';
@@ -34,7 +34,7 @@ export function InboxPage() {
   return (
     <div className={`workspace${convId ? ' has-conv' : ''}${convId && person ? ' show-person' : ''}${sideHidden ? ' side-hidden' : ''}`}>
       <WorkList view={view} setView={(v) => setParams(v === 'all' ? {} : { view: v })} activeId={convId} />
-      <section className="ws-center">{convId ? <ConversationView key={convId} id={convId} composerRef={composer} onShowPerson={() => setPerson(true)} assist={detail.data ? <AssistBar detail={detail.data} onUse={(t) => composer.current?.insert(t)} /> : null} /> : <EmptyState />}</section>
+      <section className="ws-center">{convId ? <ViewSafe key={convId}><ConversationView key={convId} id={convId} composerRef={composer} onShowPerson={() => setPerson(true)} assist={detail.data ? <AssistBar detail={detail.data} onUse={(t) => composer.current?.insert(t)} /> : null} /></ViewSafe> : <EmptyState />}</section>
       <aside className="ws-right">
         {sideHidden ? (
           <button type="button" className="ws-side-toggle" title="Show the details panel" aria-label="Show the details panel" aria-expanded={false} onClick={() => setSideHidden(false)}><Icon name="panel-open" size={16} /></button>
@@ -126,6 +126,26 @@ function EmptyState() {
 
 type Sort = 'newest' | 'oldest' | 'due';
 
+// A conversation that can't be drawn (a message stored in a shape this page doesn't expect)
+// must not blank the whole inbox: say so in its place and leave the list and menu working.
+class ViewSafe extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(err: unknown) {
+    console.error('Conversation could not be shown', err);
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="muted pad" role="alert">
+        This conversation could not be shown. The rest of the inbox still works: pick another conversation, or reload the page to try again. If it keeps happening, tell whoever looks after the portal and send them this page's link.
+      </div>
+    );
+  }
+}
+
 const SORT_LABEL: Record<Sort, string> = { newest: 'Newest first', oldest: 'Oldest first', due: 'Reply deadline' };
 
 function WorkList({ view, setView, activeId }: { view: string; setView: (v: string) => void; activeId: number | null }) {
@@ -166,9 +186,12 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
   // Re-computed each minute so "today" rolls over without a reload.
   const minute = Math.floor(Date.now() / 60_000);
   const sinceAt = sinceISO(since, minute * 60_000);
+  // Searching looks through done and snoozed conversations too (history from Kustomer is all
+  // done), unless a status was picked under More filters.
+  const listStatus = q.trim() && status === 'open' ? 'all' : status;
   const list = useQuery({
-    queryKey: ['inbox', 'list', view, status, channel, role, q, sort, sinceAt],
-    queryFn: () => inbox.list({ view, status, channel: channel || undefined, role: role || undefined, q: q || undefined, sort, since: sinceAt }),
+    queryKey: ['inbox', 'list', view, listStatus, channel, role, q, sort, sinceAt],
+    queryFn: () => inbox.list({ view, status: listStatus, channel: channel || undefined, role: role || undefined, q: q || undefined, sort, since: sinceAt }),
     refetchInterval: 5_000,
   });
   const primary = [
@@ -286,7 +309,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
               ? 'Nothing assigned. Set yourself to Available to receive work.'
               : view === 'mine' && counts.data?.unassigned
                 ? <>Nothing assigned to you. <button type="button" className="link small" onClick={() => setView('unassigned')}>{counts.data.unassigned} unassigned</button> waiting.</>
-                : since ? 'Nothing in this time range.' : 'Nothing here.'}
+                : q.trim() ? `Nothing found for "${q.trim()}"${since ? ' in this time range' : ''}${view !== 'all' ? '. Try the All tab' : ''}.` : since ? 'Nothing in this time range.' : 'Nothing here.'}
           </div>
         )}
         {list.data?.map((c) => {
@@ -312,6 +335,8 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                   <div className="ws-row-meta">
                     <Icon name={c.channel} size={14} label={c.channel === 'sms' ? 'Text' : c.channel === 'email' ? 'Email' : c.channel === 'voice' ? 'Call' : 'Chat'} />
                     {sla && <span className={sla.tone === 'late' ? 'chip neg' : sla.tone === 'warn' ? 'chip warn' : 'chip'}>{sla.text}</span>}
+                    {c.kustomer_snoozed && <span className="chip warn" title={c.kustomer_snooze_until ? `Snoozed in Kustomer until ${new Date(c.kustomer_snooze_until).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' })}` : 'Snoozed in Kustomer when the team moved over'}>Snoozed in Kustomer</span>}
+                    {listStatus === 'all' && c.status !== 'open' && <span className="chip">{c.status === 'done' ? 'Done' : 'Snoozed'}</span>}
                     {c.has_complaint && <span className="chip neg">Complaint</span>}
                     {c.l27_booking_id && <span className="chip">#{c.l27_booking_id}</span>}
                     {view !== 'mine' && <span className="muted small ws-owner">{c.owner_name || 'Unassigned'}</span>}

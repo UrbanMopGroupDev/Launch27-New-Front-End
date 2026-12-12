@@ -52,7 +52,7 @@ export function generateKustomerData({ customers = [], teams = [], seed = 11, no
         type: 'conversation',
         id: id('v'),
         attributes: { name: r.pick(SUBJECTS), status: r.next() < 0.9 ? 'done' : 'open', channels: [ch], priority: 3, createdAt: new Date(start).toISOString() },
-        relationships: { customer: { data: { type: 'customer', id: c.id } }, tags: { data: r.next() < 0.3 ? [{ type: 'tag', id: 'tag-billing' }] : [] }, assignedUsers: { data: [{ type: 'user', id: 'user-agent1' }] }, assignedTeams: { data: [{ type: 'team', id: 'team-ops' }] } },
+        relationships: { customer: { data: { type: 'customer', id: c.id } }, tags: { data: r.next() < 0.3 ? [{ type: 'tag', id: 'tag-billing' }] : [] }, assignedUsers: { data: [{ type: 'user', id: 'user-agent1' }] }, assignedTeams: { data: [{ type: 'team', id: 'team-ops' }] }, queue: { data: { type: 'queue', id: 'queue-ops' } } },
       };
       const msgs = [];
       let at = start;
@@ -117,7 +117,10 @@ export function generateKustomerData({ customers = [], teams = [], seed = 11, no
   };
   kCustomers.filter((c) => /@example\.com$/.test(c.attributes.emails?.[0]?.email || '') && c.attributes.name !== 'Cleaner').slice(0, 6).forEach((c, k) => pin(c, PINNED[k % PINNED.length], k));
   kCustomers.filter((c) => c.attributes.name === 'Cleaner').forEach((c, k) => pin(c, 'Prefers texts to calls. Not available before 8:30.', 6 + k));
-  return { customers: kCustomers, conversations, messages, notes, attachments };
+  // Who the ids on conversations are (the cutover names each open conversation's owner and queue).
+  const users = [{ type: 'user', id: 'user-agent1', attributes: { name: 'Agent One', email: 'agent1@company.example' } }];
+  const queues = [{ type: 'queue', id: 'queue-ops', attributes: { name: 'Operations Queue', displayName: 'Operations Queue' } }];
+  return { customers: kCustomers, conversations, messages, notes, attachments, users, queues };
 }
 
 /** A fake Kustomer client (same get(path, query) as complaints/sources/kustomer.js). */
@@ -140,8 +143,17 @@ export function createSyntheticKustomer(data, { hooks = {} } = {}) {
         return { data: c };
       }
       if (parts[1] === 'customers' && parts[3] === 'conversations') return page(data.conversations.get(parts[2]) || [], q, u.pathname);
+      if (parts[1] === 'conversations' && parts.length === 3) {
+        for (const list of data.conversations.values()) {
+          const v = list.find((x) => x.id === parts[2]);
+          if (v) return { data: v };
+        }
+        throw notFound();
+      }
       if (parts[1] === 'conversations' && parts[3] === 'messages') return page(data.messages.get(parts[2]) || [], q, u.pathname);
       if (parts[1] === 'conversations' && parts[3] === 'notes') return page(data.notes.get(parts[2]) || [], q, u.pathname);
+      if (parts[1] === 'users' && parts.length === 2) return page(data.users || [], q, u.pathname);
+      if (parts[1] === 'routing' && parts[2] === 'queues') return page(data.queues || [], q, u.pathname);
       if (parts[1] === 'attachments') {
         const a = data.attachments.get(parts[2]);
         if (!a) throw notFound();

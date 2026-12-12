@@ -40,7 +40,7 @@ real messages; only production touches the real Launch27.
 | [docs/email.md](docs/email.md) | Email channel: Gmail setup, threading, sandbox in dev/QA, troubleshooting |
 | [docs/time-off.md](docs/time-off.md) | Cleaner report › Reliability: time off in days and notice in days, what counts and where it comes from |
 | [docs/sms.md](docs/sms.md) | SMS through Twilio: setup, matching, webhook and recovery, troubleshooting |
-| [docs/kustomer-migration.md](docs/kustomer-migration.md) | Kustomer history: encrypted export, dry-run matching report, the import (every conversation onto someone's Story) |
+| [docs/kustomer-migration.md](docs/kustomer-migration.md) | Kustomer history: encrypted export, dry-run matching report, the import (every conversation onto someone's Story), later syncs, and the cutover that makes the inbox's open list match Kustomer's |
 | [docs/kustomer-routing.md](docs/kustomer-routing.md) | Queues, routing rules and teams taken from Kustomer: rule order, how conditions translate, what was left out |
 | [docs/service-areas.md](docs/service-areas.md) | Who is offered for a visit: only cleaners who work in the visit's Launch27 location (Find a Slot, planner suggestions, Dispatch), and how the ones left out are shown |
 | [docs/complaint-engine-demo.md](docs/complaint-engine-demo.md) | Complaint engine demo (dev and QA only): on a complaint, the replies to choose from with their emails written, and Send; sample numbers, never in production |
@@ -126,7 +126,7 @@ inside a conversation.
 
 | Part | What it does |
 | --- | --- |
-| Inbox (`/inbox`) | Three panes: work list (opens on All; Mine and Unassigned tabs; Late and Mentions when they have something; a queue picker; sort, time range and more filters; rows grouped by day; **New conversation**; **Select** to mark several done), the conversation (**Everything with them**: texts, calls and emails in one timeline, or this thread only; long messages folded; email files downloaded from Gmail), and the customer or cleaner details, which can be folded away (phones show one pane at a time) |
+| Inbox (`/inbox`) | Three panes: work list (opens on All; Mine and Unassigned tabs; Late and Mentions when they have something; a queue picker; sort, time range and more filters; the search box looks through done and snoozed conversations too, each tagged, so history is found by name; rows grouped by day; **New conversation**; **Select** to mark several done), the conversation (**Everything with them**: texts, calls and emails in one timeline, or this thread only; long messages folded; email files downloaded from Gmail), and the customer or cleaner details, which can be folded away (phones show one pane at a time) |
 | Customer 360 | Health strip (frequency, lifetime spend, cleans, cancellations, last rating, risk flag), next or pinned booking with live en-route/check-in status and lateness, booking tabs, ratings and cleaners they liked or didn't, card on file, home notes, all conversations |
 | Cleaner 360 | Today's bookings with time tracking, availability, rating and happy %, late check-ins in 30 days, unhappy comments, quick texts (ask for ETA, confirm arrival) |
 | Pinned notes | The team's notes on a customer or cleaner, at the top of the customer profile, booking page, inbox side panel, cleaner profile and Dispatch booking panel. Add, edit, unpin, delete (with who and when). Kustomer's pinned notes come over in Support settings › Kustomer migration, step 5 ([docs/kustomer-migration.md](docs/kustomer-migration.md)). Platform only: nothing goes to Launch27 |
