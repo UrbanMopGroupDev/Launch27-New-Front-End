@@ -54,6 +54,11 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
     messages: (conversationId) => all(`/v1/conversations/${enc(conversationId)}/messages`),
     notes: (conversationId) => all(`/v1/conversations/${enc(conversationId)}/notes`),
     attachment: async (id) => (await get(`/v1/attachments/${enc(id)}`))?.data || null,
+    // For the cutover: who Kustomer's user ids and queue ids are (names, and users' emails).
+    // One conversation as it is now: the cutover asks again for each one it would keep open.
+    conversation: async (id) => (await get(`/v1/conversations/${enc(id)}`))?.data || null,
+    users: () => all('/v1/users'),
+    queues: () => all('/v1/routing/queues'),
 
     /**
      * Which endpoints the export uses this key can read, tried on the first customer that has
@@ -85,9 +90,15 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
         const att = (msgs.result || []).flatMap((m) => m.relationships?.attachments?.data || [])[0];
         if (att) rows.push((await check('Attachment details', () => get(`/v1/attachments/${enc(att.id)}`))).row);
       }
+      // Only the cutover needs these two (to name each open conversation's owner and queue);
+      // without them the owners and queues are picked by hand on the page.
+      for (const [name, path] of [['List users (cutover: who owns each open conversation)', '/v1/users'], ['List queues (cutover: which queue each open conversation is in)', '/v1/routing/queues']]) {
+        const r = await check(name, () => get(path, { page: 1, pageSize: 5 }));
+        rows.push({ ...r.row, optional: true, hint: r.row.ok ? null : 'Not needed for the export. Without it, owners and queues are picked by hand at the cutover.' });
+      }
       const meta = list.result?.meta || {};
       return {
-        ok: rows.every((r) => r.ok),
+        ok: rows.every((r) => r.ok || r.optional),
         checks: rows,
         sample: { customers_on_first_page: list.result?.records?.length ?? 0, more_pages: !!list.result?.next, total_reported: meta.totalCount ?? meta.total ?? null },
       };
