@@ -288,8 +288,21 @@ const FILE_KINDS: [RegExp, string, string][] = [
 ];
 export const fileKind = (name: string) => {
   const hit = FILE_KINDS.find(([re]) => re.test(name));
-  return hit ? { label: hit[1], cls: hit[2] } : { label: (name.split('.').pop() || 'FILE').slice(0, 4).toUpperCase(), cls: 'other' };
+  const ext = name.includes('.') ? name.split('.').pop() || '' : '';
+  return hit ? { label: hit[1], cls: hit[2] } : { label: (ext || 'FILE').slice(0, 4).toUpperCase(), cls: 'other' };
 };
+
+// The files listed on an email. A live email lists each file's name and size. History imported
+// from Kustomer lists only Kustomer's id for each file (the file was not copied), so those get
+// a plain name and never a download. Whatever is stored, this returns something safe to draw.
+export function listedFiles(meta: Message['meta'] | null | undefined): { filename: string; size: number; kept: boolean }[] {
+  const list = Array.isArray(meta?.attachments) ? (meta.attachments as unknown[]) : [];
+  return list.map((f, i) => {
+    const o = f && typeof f === 'object' ? (f as Record<string, unknown>) : null;
+    const name = o && typeof (o.filename ?? o.name) === 'string' ? String(o.filename ?? o.name).trim() : '';
+    return { filename: name || `Attachment ${i + 1}`, size: Number(o?.size) || 0, kept: !!name };
+  });
+}
 
 // A file shown as a small card: what kind it is (or a thumbnail), its name and size.
 function FileCard({ name, size, thumb, note, action }: { name: string; size: number; thumb?: string | null; note?: string | null; action?: React.ReactNode }) {
@@ -356,7 +369,8 @@ function PickedFile({ file, onRemove }: { file: File; onRemove: () => void }) {
 function EmailExtras({ m }: { m: Message }) {
   const [open, setOpen] = useState(false);
   const cc = Array.isArray(m.meta?.cc) ? (m.meta.cc as string[]) : [];
-  const files = Array.isArray(m.meta?.attachments) ? (m.meta.attachments as { filename: string; size: number }[]) : [];
+  const files = listedFiles(m.meta);
+  const fromKustomer = m.meta?.source === 'kustomer';
   const full = typeof m.meta?.full_body === 'string' ? m.meta.full_body : null;
   if (!cc.length && !files.length && !full && !(m.delivery_state === 'failed' && m.meta?.note)) return null;
   return (
@@ -364,7 +378,15 @@ function EmailExtras({ m }: { m: Message }) {
       {cc.length > 0 && <div>Cc: {cc.join(', ')}</div>}
       {files.length > 0 && (
         <div className="email-files">
-          {files.map((f, i) => <FileChip key={`${i}-${f.filename}`} messageId={m.id} index={i} file={f} canGet={!!m.meta?.gmail_id} />)}
+          {files.map((f, i) =>
+            fromKustomer || !f.kept ? (
+              <span key={`${i}-${f.filename}`} className="file-card-wrap off" title="This email came from Kustomer's history. The file itself was not copied: open the conversation in Kustomer to get it.">
+                <FileCard name={f.filename} size={f.size} note={`${f.size ? `${fileSize(f.size)} · ` : ''}in Kustomer, not copied`} />
+              </span>
+            ) : (
+              <FileChip key={`${i}-${f.filename}`} messageId={m.id} index={i} file={f} canGet={!!m.meta?.gmail_id} />
+            ),
+          )}
         </div>
       )}
       {m.delivery_state === 'failed' && m.meta?.note && <div className="error small">Not sent: {String(m.meta.note)}</div>}
