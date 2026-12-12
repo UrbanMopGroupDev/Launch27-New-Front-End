@@ -240,7 +240,7 @@ export function createEngine({ db, config, connectors: given = {}, today, applyP
          FROM complaint_records r
          LEFT JOIN contacts co ON co.id = r.contact_id
          LEFT JOIN conversations cv ON cv.id = r.conversation_id
-        WHERE r.id = $1`,
+        WHERE r.id = $1 AND r.deleted_at IS NULL`,
       [id],
     );
 
