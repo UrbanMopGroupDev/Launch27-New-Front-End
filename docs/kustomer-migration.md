@@ -212,6 +212,16 @@ one transaction:
 
 The cutoff defaults to when the last finished export began: nothing after that is in the import.
 
+**Check and Apply run in the background.** Asking Kustomer about each conversation still open
+there is one request each, paced: minutes on a real account, longer than a web request may last.
+So the server runs each as a job (one at a time) and the page shows how far it is; the page can
+be left and reopened. A check that answers within a few seconds comes straight back, as before.
+Kustomer's answers are kept for half an hour, so checking again after picking an owner or
+unticking a conversation, and Apply after a Check, read what was just read instead of asking
+again. If the server restarts while one runs, press Check again (`POST
+/admin/kustomer/cutover/check` and `/apply` answer 202 `{ running, job }` while it runs; `GET
+/admin/kustomer/cutover/job` is the job and its result).
+
 **Owners and queues.** Kustomer's users and queues are read (`/v1/users`, `/v1/routing/queues`)
 into `kustomer_directory`. A user is matched to a person here by email, then by a name only one
 person has; a queue by name. Anything left is picked by hand under "Who is who" (kept for later

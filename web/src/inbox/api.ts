@@ -455,6 +455,9 @@ export interface KustomerCutoverKeep {
   queue: KustomerCutoverTarget;
   excluded: boolean;
 }
+/** A Check or Apply the server is working on (reading Kustomer takes minutes on a real account). */
+export interface KustomerCutoverJob { id: number; kind: 'check' | 'apply'; status: 'running' | 'done' | 'failed'; done: number; total: number; started_at: string; finished_at: string | null; error: string | null }
+export interface KustomerCutoverPending { running: true; job: KustomerCutoverJob }
 /** What the cutover would do: nothing is changed by reading it. */
 export interface KustomerCutoverCheck {
   cutoff_at: string;
@@ -677,9 +680,10 @@ export const inbox = {
   kustomerPinnedCheck: () => call<KustomerPinnedCheck>('POST', '/admin/kustomer/pinned-notes/check'),
   kustomerPinnedImport: () => call<KustomerNoteRun>('POST', '/admin/kustomer/pinned-notes/import'),
   kustomerPinnedRollback: (id: number) => call<KustomerNoteRun>('POST', `/admin/kustomer/pinned-notes/${id}/rollback`),
-  kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[] }) => call<KustomerCutoverCheck>('POST', '/admin/kustomer/cutover/check', body),
+  kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[] }) => call<KustomerCutoverCheck | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/check', body),
+  kustomerCutoverJob: () => call<{ job: KustomerCutoverJob | null; result: KustomerCutoverCheck | KustomerCutoverRun | null }>('GET', '/admin/kustomer/cutover/job'),
   kustomerCutoverMap: (body: { kind: 'user' | 'queue'; kustomer_id: string; portal_id: number | null }) => call<{ kind: string; kustomer_id: string; portal_id: number | null }>('POST', '/admin/kustomer/cutover/map', body),
-  kustomerCutoverApply: (body: { cutoff_at: string | null; exclude: number[]; force: boolean }) => call<KustomerCutoverRun>('POST', '/admin/kustomer/cutover/apply', body),
+  kustomerCutoverApply: (body: { cutoff_at: string | null; exclude: number[]; force: boolean }) => call<KustomerCutoverRun | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/apply', body),
   kustomerCutoverUndo: (id: number) => call<KustomerCutoverRun>('POST', `/admin/kustomer/cutover/${id}/undo`),
   notes: (who: NoteOwner) => call<{ notes: ContactNote[] }>('GET', `/notes${qs(who)}`),
   addNote: (who: NoteOwner, body: string, pinned = true) => call<ContactNote>('POST', '/notes', { ...who, body, pinned }),

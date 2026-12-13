@@ -8,7 +8,9 @@
 //
 // Check (changes nothing) and Apply do the same reading:
 //   keep   the conversations still open or snoozed in Kustomer. Each is asked from Kustomer
-//          again at that moment, so one closed there since the export is not kept. They are
+//          again, so one closed there since the export is not kept (asking takes minutes on a
+//          real account, so service.js runs Check and Apply in the background and reuses an
+//          answer for half an hour: a re-check, and Apply after a Check, don't ask twice). They are
 //          opened here in Kustomer's queue, with Kustomer's owner (matched by email, then name,
 //          or picked by hand), with no reply target. Snoozed ones come over open and marked.
 //   close  every other open or snoozed conversation whose last message is before the cutoff:
@@ -119,7 +121,9 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
    * The conversations to keep open: imported ones Kustomer had as open or snoozed, each asked
    * from Kustomer again so the answer is as of now.
    */
-  async function keepList(exclude = []) {
+  // known: Kustomer's answers already read a moment ago (Kustomer id -> its conversation), filled
+  // in as this reads more. onProgress({ done, total }) after each conversation.
+  async function keepList(exclude = [], { known = null, onProgress = null } = {}) {
     const stored = await many(
       db,
       `SELECT c.id, c.source_id, c.subject, c.channel, c.status, c.their_identity, c.our_identity, c.thread_key, c.last_message_at, co.name AS contact_name,
@@ -134,8 +138,15 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
     const rows = [];
     let closedSince = 0;
     let unverified = 0;
+    let asked = 0;
+    onProgress?.({ done: 0, total: stored.length });
     for (const c of stored) {
-      const now = src?.source.conversation ? await fresh(src, c.source_id) : null;
+      let now = known?.get(String(c.source_id)) || null;
+      if (!now && src?.source.conversation) {
+        now = await fresh(src, c.source_id);
+        if (now && known) known.set(String(c.source_id), now);
+      }
+      onProgress?.({ done: ++asked, total: stored.length });
       if (!now) unverified++;
       const state = now ? { status: now.status, users: now.assigned_users, queue: now.queue, snooze: now.snooze_until } : { status: c.k_status, users: c.k_users || [], queue: c.k_queue, snooze: c.k_snooze };
       if (!openInKustomer(state.status)) {
@@ -204,13 +215,13 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
   };
 
   /** What a cutover would do (reads only, apart from refreshing Kustomer's user and queue names). */
-  async function check({ cutoff_at = null, exclude = [] } = {}) {
+  async function check({ cutoff_at = null, exclude = [], known = null, onProgress = null } = {}) {
     const sync = await syncState();
     // No time given: when the last finished export began. Nothing after that is in the import,
     // so anything newer is new work.
     const cutoff = cutoffOf(cutoff_at || sync.last_export_started_at);
     const directoryProblems = await refreshDirectory();
-    const keep = await keepList(exclude);
+    const keep = await keepList(exclude, { known, onProgress });
     const kept = keep.rows.filter((r) => !r.excluded);
     const keepIds = kept.map((r) => r.id);
     const closing = await many(
@@ -306,12 +317,12 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
     'sla_due_at', c.sla_due_at, 'sla_breached_at', c.sla_breached_at, 'sla_warned_at', c.sla_warned_at, 'awaiting_reply_since', c.awaiting_reply_since,
     'disposition', c.disposition, 'routed_by', c.routed_by, 'thread_key', c.thread_key, 'our_identity', c.our_identity, 'their_identity', c.their_identity, 'source_meta', c.source_meta)`;
 
-  async function apply(user, { cutoff_at = null, exclude = [], force = false } = {}) {
+  async function apply(user, { cutoff_at = null, exclude = [], force = false, known = null, onProgress = null } = {}) {
     const cutoff = cutoffOf(cutoff_at);
     const sync = await syncState();
     if (!sync.ready && !force) throw new MigrationError(409, `${sync.problems[0]}. Tick "apply anyway" to go ahead with what is imported now.`);
     await refreshDirectory();
-    const keep = await keepList(exclude);
+    const keep = await keepList(exclude, { known, onProgress });
     const kept = keep.rows.filter((r) => !r.excluded);
     const keepIds = kept.map((r) => r.id);
     const copies = await liveCopies(keepIds, cutoff);

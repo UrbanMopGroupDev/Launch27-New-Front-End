@@ -5,11 +5,12 @@
 // rollback). A later sync adds the messages and notes that came after. The last step, the cutover,
 // makes the inbox's open list match Kustomer's on the day the team moves over. Nothing is ever
 // sent to a customer.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type KustomerCutoverCheck, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope, type KustomerMessageShape } from './api';
+import { inbox, type KustomerCutoverCheck, type KustomerCutoverJob, type KustomerCutoverPending, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope, type KustomerMessageShape } from './api';
 import { shapeText } from './kustomerShape';
+import { isPending, jobKey, progressPercent, progressText } from './cutoverJob';
 import { ago, useInboxMe } from './util';
 
 const n = (v: number | null | undefined) => (v ?? 0).toLocaleString('en-CA');
@@ -365,13 +366,52 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
   const [exclude, setExclude] = useState<number[]>([]);
   const [force, setForce] = useState(false);
   const latestApplied = runs.find((x) => x.status === 'applied')?.id;
+  const qc = useQueryClient();
 
-  const runCheck = (at: string | null, skip: number[]) =>
-    act(() => inbox.kustomerCutoverCheck({ cutoff_at: at, exclude: skip }), (c) => {
+  // Check and Apply ask Kustomer about every conversation still open there: minutes on a real
+  // account. The server runs each as a job; this watches it (also after the page is reloaded)
+  // and takes its result when it is done.
+  const jobQ = useQuery({ queryKey: ['inbox', 'kustomer-cutover-job'], queryFn: inbox.kustomerCutoverJob, refetchInterval: (q) => (q.state.data?.job?.status === 'running' ? 2000 : false) });
+  const job = jobQ.data?.job || null;
+  const running = job?.status === 'running';
+  const taken = useRef<string | null>(null);
+  const [jobError, setJobError] = useState<string | null>(null);
+  const showCheck = (c: KustomerCutoverCheck, at: string | null) => {
+    setCheck(c);
+    // No time picked: the server starts from when the last export began (nothing after that is in the import).
+    if (!at) setCutoff(toLocalInput(c.cutoff_at));
+  };
+  const applied = () => { setCheck(null); setExclude([]); setForce(false); };
+  useEffect(() => {
+    const d = jobQ.data;
+    if (!d?.job || d.job.status === 'running' || taken.current === jobKey(d.job)) return;
+    taken.current = jobKey(d.job);
+    // One that finished a while ago (before this page was opened) is not news.
+    const recent = !!d.job.finished_at && Date.now() - new Date(d.job.finished_at).getTime() < 30 * 60_000;
+    if (!recent) return;
+    if (d.job.status === 'failed') setJobError(d.job.error || 'It did not finish. Try again.');
+    else if (d.job.kind === 'check' && d.result) {
+      const c = d.result as KustomerCutoverCheck;
       setCheck(c);
-      // No time picked: the server starts from when the last export began (nothing after that is in the import).
-      if (!at) setCutoff(toLocalInput(c.cutoff_at));
-    });
+      setCutoff(toLocalInput(c.cutoff_at));
+    } else if (d.job.kind === 'apply') {
+      setCheck(null);
+      setExclude([]);
+      setForce(false);
+      void qc.invalidateQueries({ queryKey: ['inbox', 'kustomer'] });
+    }
+  }, [jobQ.data, qc]);
+  // What the server answered: the result itself when it came quickly, else it is running.
+  const settle = <T,>(v: T | KustomerCutoverPending, done: (r: T) => void) => {
+    setJobError(null);
+    if (isPending(v)) qc.setQueryData(['inbox', 'kustomer-cutover-job'], { job: v.job, result: null });
+    else {
+      done(v);
+      void qc.invalidateQueries({ queryKey: ['inbox', 'kustomer-cutover-job'] }).then(() => { const j = qc.getQueryData<{ job: KustomerCutoverJob | null }>(['inbox', 'kustomer-cutover-job'])?.job; if (j) taken.current = jobKey(j); });
+    }
+  };
+
+  const runCheck = (at: string | null, skip: number[]) => act(() => inbox.kustomerCutoverCheck({ cutoff_at: at, exclude: skip }), (v) => settle(v, (c) => showCheck(c, at)));
   const again = (skip = exclude) => runCheck(fromLocalInput(cutoff), skip);
   const toggle = (id: number) => {
     const next = exclude.includes(id) ? exclude.filter((x) => x !== id) : [...exclude, id];
@@ -390,9 +430,17 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
       </p>
       <div className="backfill-actions">
         <label className="small">Cutoff <input type="datetime-local" value={cutoff} onChange={(e) => setCutoff(e.target.value)} aria-label="Cutoff date and time" /></label>
-        <button type="button" className="secondary" disabled={busy} onClick={() => again()}>{check ? 'Check again' : 'Check'}</button>
+        <button type="button" className="secondary" disabled={busy || running} onClick={() => again()}>{check ? 'Check again' : 'Check'}</button>
         {!cutoff && <span className="muted small">Leave the cutoff empty to start from when the last export began.</span>}
       </div>
+      {running && job && (
+        <div className="backfill-job" role="status">
+          <b>{progressText(job)}</b>
+          <div className="km-progress"><div style={{ width: `${progressPercent(job)}%` }} /></div>
+          <p className="muted small">This takes a few minutes: Kustomer is asked about one conversation at a time. You can leave this page and come back; nothing in the inbox changes{job.kind === 'apply' ? ' until Kustomer has answered for all of them, and then it changes all at once' : ' during a check'}.</p>
+        </div>
+      )}
+      {jobError && !running && <div className="error small">{jobError}</div>}
       {check && (
         <div className="backfill-job">
           {!check.sync.ready && (
@@ -486,10 +534,10 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
             {!check.sync.ready && <label className="small"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> Apply anyway, with what is imported now</label>}
             <button
               type="button"
-              disabled={busy || !lead || !quiet || stale || (!check.sync.ready && !force)}
+              disabled={busy || running || !lead || !quiet || stale || (!check.sync.ready && !force)}
               onClick={() =>
                 window.confirm(`Apply the cutover? ${n(check.close.total)} open conversations from before ${when(check.cutoff_at)} are marked done (${n(check.close.late)} late ones cleared) and ${n(check.keep.total)} are kept open as in Kustomer${unmatched ? `, ${unmatched} Kustomer ${unmatched === 1 ? 'owner is' : 'owners are'} not matched so their conversations come over unassigned` : ''}. Nothing is sent to anyone, and it can be undone.`) &&
-                act(() => inbox.kustomerCutoverApply({ cutoff_at: check.cutoff_at, exclude, force }), () => { setCheck(null); setExclude([]); setForce(false); })
+                act(() => inbox.kustomerCutoverApply({ cutoff_at: check.cutoff_at, exclude, force }), (v) => settle(v, applied))
               }
             >
               Apply the cutover
