@@ -5,7 +5,7 @@ import { l27, l27All, l27Write } from '../api';
 import { useBrand } from '../brands/useBrand';
 import { CustomerTags } from '../components/CustomerTags';
 import { PinnedNotes } from '../components/PinnedNotes';
-import { useActiveTeams, useCanWrite, useLocations } from '../hooks';
+import { useActiveTeams, useCanWrite, useLocations, useCrewRule } from '../hooks';
 import { NO_AREA, elsewhereNote, noArea } from '../lib/dispatchArea';
 import { fmtMoney, todayISO } from '../format';
 import { LatePanel } from '../components/LatePanel';
@@ -31,7 +31,7 @@ import { scheduleApi } from '../schedule/api';
 import { DROP_REASONS, reportsApi } from '../reports/api';
 import { ROW_ORDERS, readOrder, saveOrder, sortRows, type RowOrder } from '../lib/dispatchOrder';
 import { CLEANER_VIEWS, OFF_TEXT, WHY_TEXT, boardTeams, splitRows, trackNote, whyTitle, type CleanerView } from '../lib/dispatchRows';
-import { BOOKING_SHOWS, isBookingShow, matchedFirst, showsBooking, teamLabel, teamNote, type BookingShow } from '../lib/dispatchFilter';
+import { BOOKING_SHOWS, isBookingShow, matchedFirst, shortOn, showsBooking, teamLabel, teamNote, type BookingShow } from '../lib/dispatchFilter';
 
 // Dispatch board: one row per cleaner, the day's bookings as blocks on a timeline.
 //   GET  /v1/staff/bookings?from=D&to=D                 (refreshes every minute)
@@ -109,6 +109,9 @@ type DropAsk = { booking: DispatchBooking; teamId: number; verb: string; run: ()
 
 export function DispatchPage() {
   const canWrite = useCanWrite();
+  // The lengths from which a booking calls for two or three cleaners (Solo · needs 2); an hourly service's own
+  // count always applies.
+  const crewRule = useCrewRule();
   const queryClient = useQueryClient();
   // The day, location and open booking live in the address (?date=…&loc=…&open=…), so coming
   // back from a booking (or reloading, or sharing the link) lands on the same view, not on today.
@@ -259,10 +262,10 @@ export function DispatchPage() {
     const split = splitRows(all, showAll || view !== 'active');
     const list = split.shown.filter((r) => !q || nameHit(r.team) || r.blocks.some((b) => matches(b.booking)));
     // Female first A–Z unless the person picked another order (lib/dispatchOrder).
-    return { rows: matchedFirst(sortRows(list, order), show), hidden: split.hidden.filter((h) => !q || nameHit(h.row.team)).sort((a, b) => cleanName(a.row.team.title).localeCompare(cleanName(b.row.team.title))) };
+    return { rows: matchedFirst(sortRows(list, order), show, crewRule), hidden: split.hidden.filter((h) => !q || nameHit(h.row.team)).sort((a, b) => cleanName(a.row.team.title).localeCompare(cleanName(b.row.team.title))) };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nameHit and matches only read q
-  }, [boardList, board, availability, hours.failed, teamsQ.isSuccess, date, showAll, view, show, q, order]);
-  const matchCount = useMemo(() => bookings.filter((b) => showsBooking(b, show)).length, [bookings, show]);
+  }, [boardList, board, availability, hours.failed, teamsQ.isSuccess, date, showAll, view, show, q, order, crewRule]);
+  const matchCount = useMemo(() => bookings.filter((b) => showsBooking(b, show, crewRule)).length, [bookings, show, crewRule]);
 
   const stats = useMemo(() => {
     const all = [...board.values()].flat();
@@ -495,7 +498,7 @@ export function DispatchPage() {
                 {unassigned.map((bl) => (
                   <button
                     key={bookingKey(bl.booking)}
-                    className={`tray-card ${STATUS[bl.status].cls} ${showsBooking(bl.booking, show) ? '' : 'dim'}`}
+                    className={`tray-card ${STATUS[bl.status].cls} ${showsBooking(bl.booking, show, crewRule) ? '' : 'dim'}`}
                     draggable={canWrite}
                     onDragStart={(e) => onDragStart(e, bl)}
                     onClick={() => setSelected({ key: bookingKey(bl.booking), teamId: null })}
@@ -587,18 +590,18 @@ export function DispatchPage() {
                   {blocks.map((bl) => (
                     <button
                       key={`${bookingKey(bl.booking)}-${team.id}`}
-                      className={`tl-block ${STATUS[bl.status].cls} ${bl.conflict ? 'conflict' : ''} ${bl.outside ? 'outside' : ''} ${isProjected(bl.booking) ? 'projected' : ''} ${selected?.key === bookingKey(bl.booking) ? 'selected' : ''} ${(q && !matches(bl.booking)) || !showsBooking(bl.booking, show) ? 'dim' : ''}`}
+                      className={`tl-block ${STATUS[bl.status].cls} ${bl.conflict ? 'conflict' : ''} ${bl.outside ? 'outside' : ''} ${isProjected(bl.booking) ? 'projected' : ''} ${selected?.key === bookingKey(bl.booking) ? 'selected' : ''} ${(q && !matches(bl.booking)) || !showsBooking(bl.booking, show, crewRule) ? 'dim' : ''}`}
                       style={{ left: pctLeft(bl.start), width: pctWidth(bl.start, bl.end) }}
                       draggable={canWrite && !isProjected(bl.booking)}
                       onDragStart={(e) => onDragStart(e, bl)}
                       onClick={() => setSelected({ key: bookingKey(bl.booking), teamId: team.id })}
-                      title={`${fmtClock(bl.start)}–${fmtClock(bl.end)} · ${bl.booking.user?.name} · ${bl.booking.address?.full_address || ''} · ${teamNote(bl.booking, team.id, cleanName)}`}
+                      title={`${fmtClock(bl.start)}–${fmtClock(bl.end)} · ${bl.booking.user?.name} · ${bl.booking.address?.full_address || ''} · ${teamNote(bl.booking, team.id, cleanName, crewRule)}`}
                     >
                       <span className="tl-block-line">
                         <span className="tl-block-time">{fmtClock(bl.start)}</span> <span className="tl-block-name">{bl.booking.user?.name}</span>
                       </span>
                       <span className="tl-block-sub">
-                        <span className={`tl-crew ${(bl.booking.teams?.length || 0) > 1 ? 'team' : ''}`}>{teamLabel(bl.booking)}</span> · {bl.booking.address?.city} · {bl.booking.services?.[0]?.name}
+                        <span className={`tl-crew ${(bl.booking.teams?.length || 0) > 1 ? 'team' : ''} ${shortOn(bl.booking, crewRule) ? 'short' : ''}`}>{teamLabel(bl.booking, crewRule)}</span> · {bl.booking.address?.city} · {bl.booking.services?.[0]?.name}
                       </span>
                       {(() => {
                         const bad = pairsOn(pairs, (bl.booking.teams || []).map((t) => t.id));

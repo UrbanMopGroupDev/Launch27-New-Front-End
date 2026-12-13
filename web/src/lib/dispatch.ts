@@ -19,7 +19,7 @@ export interface DispatchBooking {
   phone?: string;
   address?: { full_address?: string; street?: string; city?: string; latitude?: number | null; longitude?: number | null };
   location?: { id?: number; name?: string };
-  services?: { id: number; name: string; extras?: BookedItem[]; pricing_parameters?: BookedItem[] }[];
+  services?: { id: number; name: string; hourly?: { quantity?: number | null; minutes?: number | null } | null; extras?: BookedItem[]; pricing_parameters?: BookedItem[] }[];
   custom_fields?: { title?: string; values?: { label?: string; name?: string; value?: string; other?: string | null }[] }[];
   frequency?: { name?: string };
   teams?: { id: number; title?: string; hours?: number; share?: number; bg_color?: string }[];

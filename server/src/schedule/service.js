@@ -13,6 +13,7 @@ import {
   weekday, weeklyHours, workingWindow, travelMinutes,
 } from './rules.js';
 import { clashes, pairsOut, resolvePairs } from './pairs.js';
+import { hourlyCleaners, shortBy } from './crew.js';
 
 const PAST_DAYS = 91;
 const AHEAD_DAYS = 56;
@@ -37,7 +38,7 @@ const NEAR_DAYS = 14; // problems are raised for this many days ahead
 const NEAR_EVERY_MS = 3 * 60_000; // next 14 days of bookings
 const FULL_EVERY_MS = 60 * 60_000; // cleaners' hours and status, the whole window
 const CHANGE_DELAY_MS = 20_000; // after a booking change made in this app
-const PROBLEM_KINDS = ['unassigned', 'outside_hours', 'double_booked', 'different_cleaner', 'cleaner_unavailable'];
+const PROBLEM_KINDS = ['unassigned', 'outside_hours', 'double_booked', 'different_cleaner', 'cleaner_unavailable', 'short_team'];
 const DAYNAME = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const pad = (n) => String(n).padStart(2, '0');
 const dateStr = (v) => (v == null ? null : typeof v === 'string' ? v.slice(0, 10) : `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`);
@@ -72,6 +73,7 @@ export function fillForecasts(visits) {
       customer_id: src.customer_id, customer: src.customer, partner: v.partner || src.partner, partner_name: v.partner_name || src.partner_name, partner_kind: v.partner_kind || src.partner_kind, program: v.program || src.program,
       kind, freq: v.freq || src.freq, weeks: cycleWeeks(kind, v.date), prepaid: v.prepaid || src.prepaid,
       services: v.services?.length ? v.services : src.services, tags: v.tags?.length ? v.tags : src.tags,
+      hourly_cleaners: v.hourly_cleaners ?? src.hourly_cleaners ?? null,
       phone: v.phone || src.phone, area: v.area || src.area, lat: v.lat ?? src.lat, lng: v.lng ?? src.lng,
     };
   });
@@ -119,6 +121,8 @@ export function slimVisit(b) {
     prepaid: isPrepaid(b.frequency?.name),
     weeks: cycleWeeks(kind, date),
     services,
+    // "2 Cleaners x 3.00 Hours" on an hourly service: the cleaners the booking calls for (crew.js).
+    hourly_cleaners: hourlyCleaners(b.services),
     team_ids: (b.teams || []).map((t) => Number(t.id)),
     team_hours: Object.fromEntries((b.teams || []).map((t) => [t.id, t.hours || 0])),
     // Customer tags plus cleaner wishes typed in the staff notes ("prefers…", "do not assign…").
@@ -329,6 +333,11 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
           out.push({ ...base, cleaner_id: id, kind: 'double_booked', key: `double_booked:${v.key}:${id}`, title: `${c.name} is double-booked · ${when}`, detail: { with: same.map((o) => o.customer) } });
         }
       }
+      // Booked for more cleaners than are on it (an hourly service's count, or the booking's length).
+      const short = shortBy(v, config.crewHours);
+      if (short) {
+        out.push({ ...base, cleaner_id: v.team_ids[0], kind: 'short_team', key: `short_team:${v.key}:${short.have}of${short.needed}`, title: `Short a cleaner: ${v.customer} · ${when} · ${short.have} of ${short.needed}`, detail: { needed: short.needed, have: short.have, why: short.why, visit_hours: Math.round(v.duration / 6) / 10, long_hours: short.hours, repeats: v.kind !== 'one' ? `${v.customer_id}|${v.kind}|${weekday(v.date)}|${v.start}` : null } });
+      }
       if (cust?.main && v.kind !== 'one' && !v.team_ids.includes(cust.main.id)) {
         // Only when the usual cleaner could take it back: that is the one dispatch can act on.
         const main = s.byId.get(cust.main.id);
@@ -392,8 +401,14 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       if (due && due < today()) await q.query("UPDATE schedule_changes SET resolved_at = now(), resolution = 'past' WHERE id = $1", [r.id]);
       else if (PROBLEM_KINDS.includes(r.kind) && !keys.has(r.key)) await q.query("UPDATE schedule_changes SET resolved_at = now(), resolution = 'gone' WHERE id = $1", [r.id]);
     }
+    // "Short a cleaner" is partly a guess (a long booking may be meant for one cleaner), so an answer sticks:
+    // once someone marks it handled or dismisses it, that visit is not flagged again. Dismissing a repeating
+    // client's visit ("one cleaner is right") covers the later visits of that series too (for six months).
+    const answered = new Set((await q.query("SELECT key FROM schedule_changes WHERE kind = 'short_team' AND resolution IN ('fixed', 'dismissed') AND due >= $1", [today()])).rows.map((r) => r.key));
+    const answeredSeries = new Set((await q.query("SELECT DISTINCT detail->>'repeats' AS k FROM schedule_changes WHERE kind = 'short_team' AND resolution = 'dismissed' AND detail->>'repeats' IS NOT NULL AND resolved_at > now() - interval '180 days'")).rows.map((r) => r.k));
     let added = 0;
     for (const f of found) {
+      if (f.kind === 'short_team' && (answered.has(f.key) || answeredSeries.has(f.detail?.repeats))) continue;
       const res = await q.query(
         `INSERT INTO schedule_changes (key, kind, due, visit_key, customer_id, cleaner_id, title, detail) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
          ON CONFLICT (key) WHERE resolved_at IS NULL DO UPDATE SET title = EXCLUDED.title, detail = EXCLUDED.detail, due = EXCLUDED.due RETURNING id, (xmax = 0) AS inserted`,
@@ -968,13 +983,14 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
         const cu = s.customers.get(v?.customer_id);
         const job = { dates: series.map((x) => x.date), start: series[0].start, duration: series[0].duration, place: { lat: series[0].lat, lng: series[0].lng }, kind: series[0].kind, services: series[0].services, prefs: cu?.prefs, mainCleanerId: cu?.main?.id, history: cu?.history, firstDate: series[0].date };
         suggestions = rankCleaners(job, cleanersFor(s, series[0]), ctx, { limit: 4 });
-      } else if (v && ['unassigned', 'outside_hours', 'double_booked', 'different_cleaner', 'cleaner_unavailable', 'moved', 'cleaner_changed'].includes(r.kind) && v.date >= s.today) {
+      } else if (v && ['unassigned', 'outside_hours', 'double_booked', 'different_cleaner', 'cleaner_unavailable', 'moved', 'cleaner_changed', 'short_team'].includes(r.kind) && v.date >= s.today) {
         const cu = s.customers.get(v.customer_id);
         const job = { dates: [v.date], start: v.start, duration: v.duration, place: { lat: v.lat, lng: v.lng }, kind: v.kind, services: v.services, prefs: cu?.prefs, mainCleanerId: cu?.main?.id, history: cu?.history, firstDate: v.date };
         suggestions = rankCleaners(job, cleanersFor(s, v).filter((c) => !v.team_ids.includes(c.id) || r.kind === 'different_cleaner'), ctx, { limit: 4, ignoreKeys: new Set([v.key]) }).filter((x) => !v.team_ids.includes(x.cleaner_id));
         if (r.kind === 'different_cleaner') suggestions = suggestions.filter((x) => x.cleaner_id === cu?.main?.id);
         // A visit two or more cleaners share: nobody tagged "do not pair with" a cleaner who stays on it.
-        const staying = v.team_ids.length > 1 ? v.team_ids.filter((id) => id !== Number(r.cleaner_id)) : [];
+        // Short a cleaner: everyone on it stays, and the suggestions are who could join them.
+        const staying = r.kind === 'short_team' ? v.team_ids : v.team_ids.length > 1 ? v.team_ids.filter((id) => id !== Number(r.cleaner_id)) : [];
         if (staying.length) suggestions = suggestions.filter((x) => !clashes(s.pairs, x.cleaner_id, staying).length);
       }
       const c = r.cleaner_id != null ? s.byId.get(Number(r.cleaner_id)) : null;
@@ -1202,7 +1218,8 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       v.team_hours = { [c.id]: v.duration / 60 };
       const k = `${c.id}|${v.date}`;
       s.busy.set(k, [...(s.busy.get(k) || []), v]);
-      await db.query('UPDATE schedule_changes SET resolved_at = now(), resolution = $2 WHERE visit_key = $1 AND resolved_at IS NULL', [v.key, recommended ? 'fixed_rec' : 'fixed']);
+      // This assignment puts one cleaner on the visit, so it never settles "short a cleaner": that one stays open.
+      await db.query("UPDATE schedule_changes SET resolved_at = now(), resolution = $2 WHERE visit_key = $1 AND resolved_at IS NULL AND kind <> 'short_team'", [v.key, recommended ? 'fixed_rec' : 'fixed']);
     }
     return { assigned: real.length, projected: projected.length, cleaner: c.name, confirm_first: c.rules.confirmFirst };
   }
