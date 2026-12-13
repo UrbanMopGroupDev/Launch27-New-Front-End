@@ -9,8 +9,8 @@ import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
 import { ComplaintEngine } from '../tracker/ComplaintEngine';
-import { DeleteDialog, DeletedBanner, NewComplaintGuided, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
-import { CLOSED, groupViews, missingToResolve, needTag } from '../tracker/guidedView';
+import { DeleteDialog, DeletedBanner, NewComplaintGuided, PrefilledNote, Req, ReqLegend, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
+import { CLOSED, PROMPTS, SHORT_NUDGE, groupViews, missingNow, missingToResolve, needKind, tooShort } from '../tracker/guidedView';
 import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
@@ -274,7 +274,7 @@ function PositiveFeedbackList({ name }: { name: string }) {
 }
 
 // One field: saves when you leave it (or pick, for a dropdown).
-function FieldInput({ field, value, onSave }: { field: TrackerField; value: string | number | null | undefined; onSave: (v: string | null) => void }) {
+function FieldInput({ field, value, guided, onSave }: { field: TrackerField; value: string | number | null | undefined; guided?: boolean; onSave: (v: string | null) => void }) {
   const initial = value === null || value === undefined ? '' : String(value);
   const [text, setText] = useState(initial);
   useEffect(() => setText(initial), [initial]);
@@ -291,7 +291,15 @@ function FieldInput({ field, value, onSave }: { field: TrackerField; value: stri
       </select>
     );
   }
-  if (field.type === 'long') return <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} />;
+  if (field.type === 'long') {
+    // Guided: the box says what to write, and nudges an answer too short to be useful.
+    return (
+      <>
+        <textarea rows={3} value={text} placeholder={guided ? PROMPTS[field.key] : undefined} onChange={(e) => setText(e.target.value)} onBlur={commit} />
+        {guided && tooShort(field.key, text) && <span className="ct-short">{SHORT_NUDGE}</span>}
+      </>
+    );
+  }
   return <input type={field.type === 'date' ? 'date' : 'text'} inputMode={field.type === 'number' ? 'decimal' : undefined} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
 }
 
@@ -853,6 +861,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
       </header>
       {deleted && <DeletedBanner record={r} days={meta.restore_days ?? 30} canRestore={lead || (!!me.data && Number(r.deleted_by) === me.data.id)} />}
       {guided && !deleted && <StillNeeded record={r} meta={meta} />}
+      {guided && !deleted && <PrefilledNote record={r} meta={meta} />}
       {asking === 'status' && <StatusDialog record={r} meta={meta} saving={setStatus.isPending} error={setStatus.error ? (setStatus.error as Error).message : null} onSave={(patch) => setStatus.mutate(patch)} onClose={() => ask(null)} />}
       {asking === 'delete' && <DeleteDialog record={r} days={meta.restore_days ?? 30} busy={remove.isPending} error={remove.error ? (remove.error as Error).message : null} onDelete={() => remove.mutate()} onClose={() => ask(null)} />}
       {snoozing && (
@@ -880,18 +889,21 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
       {meta.engine && !deleted && <ComplaintEngine id={id} record={r} />}
       {meta.playbook && !deleted && <WorkedBefore id={id} record={r} />}
       {meta.extras && !deleted && <LogDecision id={id} users={meta.users} />}
+      {guided && !deleted && <ReqLegend />}
       <fieldset className="ct-panels" disabled={deleted}>
         {byPanel.map((p) => {
           const left = p.fields.filter((f) => toResolve.includes(f.key)).length;
           return (
             <section key={p.key} className="card ct-panel">
               <h2>{p.label}{left > 0 && <span className="ct-panel-left" title="Asked for by Update status › Fully resolved">{left} to fill before resolving</span>}</h2>
+              {guided && p.key === 'resolution' && <p className="ct-panel-note small muted"><b>Proposed</b> is what we offered the client. <b>Final</b> is what actually happened.</p>}
               {p.fields.map((f) => {
-                const tag = guided ? needTag(f.key, r, meta) : r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? (f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close') : null;
+                const kind = guided ? needKind(f.key, r, meta) : null;
+                const tag = !guided && r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? (f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close') : null;
                 return (
-                  <label key={f.key} data-field={f.key} className={closeNeeds.includes(f.key) ? 'ct-needs' : tag === 'needed' ? 'ct-basic' : undefined}>{f.label}{tag ? <span className="ct-close-tag">{tag}</span> : null}{guided && f.key === 'status' ? (
+                  <label key={f.key} data-field={f.key} className={closeNeeds.includes(f.key) ? 'ct-needs' : guided && missingNow(f.key, r, meta) ? 'ct-basic' : undefined}><span>{f.label}{kind ? <Req kind={kind} /> : null}{tag ? <span className="ct-close-tag">{tag}</span> : null}</span>{guided && f.key === 'status' ? (
                     <span className="ct-linked"><StatusPill record={r} /> {!deleted && <button type="button" className="link small" onClick={() => ask('status')}>{closed ? 'Reopen' : 'Update status'}</button>}</span>
-                  ) : f.id ? <LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /> : <FieldInput field={f} value={r[f.key]} onSave={(v) => save.mutate({ [f.key]: v })} />}</label>
+                  ) : f.id ? <LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /> : <FieldInput field={f} value={r[f.key]} guided={guided} onSave={(v) => save.mutate({ [f.key]: v })} />}</label>
                 );
               })}
             </section>

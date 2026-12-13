@@ -223,6 +223,10 @@ export const DEMO_COMPLAINTS = [
   },
 ];
 
+// A reply sent is what we proposed: the engine's options as the tracker's resolution picklist
+// names them (an apology on its own has no entry there, so it is "Others" with the line saying so).
+const PROPOSED = { apology: 'Others', reclean: 'Reclean', discount_next: 'Discount on next appointment', partial_refund: 'Partial Refund', full_refund: 'Full Refund' };
+
 export function createEngine({ db, config, connectors: given = {}, today, applyPatch }) {
   // Never in production, whatever the variables say: every number here is made up.
   const on = !!config.complaintEngineDemo && !config.production;
@@ -235,7 +239,7 @@ export function createEngine({ db, config, connectors: given = {}, today, applyP
   const load = (q, id) =>
     one(
       q,
-      `SELECT r.id, r.title, r.status, r.state, r.complaint_type, r.complaint_notes, r.original_service_date, r.customer_name, r.proposed_solution,
+      `SELECT r.id, r.title, r.status, r.state, r.complaint_type, r.complaint_notes, r.original_service_date, r.customer_name, r.proposed_solution, r.proposed_solution_category,
               r.contact_id, r.conversation_id, co.name AS contact_name, cv.channel AS conv_channel, cv.their_identity AS conv_their, cv.our_identity AS conv_ours, cv.subject AS conv_subject
          FROM complaint_records r
          LEFT JOIN contacts co ON co.id = r.contact_id
@@ -325,6 +329,7 @@ export function createEngine({ db, config, connectors: given = {}, today, applyP
       if (o.status && r.status !== o.status) set.status = o.status;
       if (!r.conversation_id) set.conversation_id = convId;
       if (!r.proposed_solution) set.proposed_solution = `${o.label}: email sent ${today()} (Complaint engine).`;
+      if (!r.proposed_solution_category && PROPOSED[o.key]) set.proposed_solution_category = PROPOSED[o.key];
       await applyPatch(q, user, id, set);
       await q.query('INSERT INTO complaint_record_comments (record_id, author_id, body) VALUES ($1, $2, $3)', [id, user.id, `Complaint engine: sent the "${o.label}" email to the client (${o.state_label.toLowerCase()}).`]);
       await inbox.audit(q, user.id, 'complaint.engine_sent', 'complaint_record', id, { option: o.key, state: o.state, rank: o.rank, conversation_id: convId, delivery: msg.delivery_state });
