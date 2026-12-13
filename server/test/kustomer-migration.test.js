@@ -687,6 +687,42 @@ describe('admin page API', () => {
     assert.equal((await call(admin, `/admin/kustomer/cutover/${applied.body.id}/undo`, {})).status, 200);
     assert.equal((await call(admin, '/admin/kustomer')).body.cutovers[0].status, 'undone');
   });
+
+  test('a check that takes long answers "running" and is watched as a job; pressing again follows the same one', async () => {
+    const admin = await login('boss@example.com');
+    // Kustomer answering slowly: what a real account gets, where reading it takes minutes.
+    let answer;
+    const gate = new Promise((r) => { answer = r; });
+    const quick = sourceOf(createSyntheticKustomer(scenario().data));
+    const slow = { ...quick, source: { ...quick.source, users: async () => (await gate, quick.source.users()) } };
+    const m = createKustomerMigration({ db, config: { production: false, kustomerExportKey: KEY }, l27Directory, ourDomains: OURS, sourceOverride: slow });
+    const started = await m.cutoverCheck({ cutoff_at: null, exclude: [] }, { waitMs: 20 });
+    assert.equal(started.running, true);
+    assert.deepEqual([started.job.kind, started.job.status], ['check', 'running']);
+    assert.equal(m.cutoverJob().result, null);
+    const again = await m.cutoverCheck({ cutoff_at: null, exclude: [] }, { waitMs: 20 });
+    assert.equal(again.job.id, started.job.id);
+    // Applying while it reads is refused, not queued.
+    await assert.rejects(m.cutoverApply({ id: null }, { force: true }, { waitMs: 20 }), /still reading Kustomer/);
+    answer();
+    let seen;
+    for (let i = 0; i < 400; i++) {
+      seen = m.cutoverJob();
+      if (seen.job.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.deepEqual([seen.job.id, seen.job.status, seen.job.error], [started.job.id, 'done', null]);
+    assert.equal(seen.job.done, seen.job.total);
+    assert.equal(typeof seen.result.close.total, 'number');
+    // One that answers quickly comes back whole, as before; so does a wrong cutoff.
+    const whole = await m.cutoverCheck({ cutoff_at: null, exclude: [] });
+    assert.equal(typeof whole.result.keep.total, 'number');
+    await assert.rejects(m.cutoverCheck({ cutoff_at: 'not a date', exclude: [] }), /date and time/);
+    // The page reads the job from the server it talks to.
+    const page = await call(admin, '/admin/kustomer/cutover/job');
+    assert.equal(page.status, 200);
+    assert.equal(page.body.job.status, 'done');
+  });
 });
 
 // ---------------------------------------------------------------------------------------
@@ -884,6 +920,28 @@ describe('the cutover', () => {
     assert.ok(c.keep.rows.every((r) => r.verified));
     assert.equal(JSON.stringify((await db.query('SELECT * FROM conversations ORDER BY id')).rows), snapshot);
     await assert.rejects(cut.check({ cutoff_at: '2999-01-01T00:00:00Z' }), /future/);
+  });
+
+  test('a check says how far it is, and answers Kustomer already gave are not asked for again', async () => {
+    // Kustomer is asked once per conversation still open there. A second read with the same
+    // answers at hand (a re-check, or Apply after a Check) asks nothing.
+    let asked = 0;
+    const counting = { ...client, get: (path, query) => (/^\/v1\/conversations\/[^/]+$/.test(String(path)) && asked++, client.get(path, query)) };
+    const counted = createKustomerCutover({ db, getSource: async () => sourceOf(counting) });
+    const known = new Map();
+    const steps = [];
+    const first = await counted.check({ cutoff_at: CUTOFF, known, onProgress: (p) => steps.push(`${p.done}/${p.total}`) });
+    assert.ok(asked > 0);
+    assert.equal(known.size, asked);
+    assert.equal(steps[0], `0/${asked}`);
+    assert.equal(steps.at(-1), `${asked}/${asked}`);
+    const before = asked;
+    const second = await counted.check({ cutoff_at: CUTOFF, known });
+    assert.equal(asked, before);
+    assert.deepEqual(second.keep.rows.map((r) => [r.id, r.verified]), first.keep.rows.map((r) => [r.id, r.verified]));
+    // Without answers at hand it asks again: a plain check is always as of now.
+    await counted.check({ cutoff_at: CUTOFF });
+    assert.equal(asked, before * 2);
   });
 
   test('a lead picks who a Kustomer user is when the email and name do not match', async () => {

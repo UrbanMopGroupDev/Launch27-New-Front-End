@@ -56,6 +56,48 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
   const cutover = createKustomerCutover({ db, getSource, log });
   // Where the full text of an email is (message-shape.js): field names and lengths only.
   const shape = vault ? createKustomerMessageShape({ db, vault, getSource }) : null;
+  // The cutover's Check and Apply ask Kustomer about every conversation still open there, one
+  // request each, paced. On a real account that is minutes: longer than a web request may last
+  // (the proxy drops it at 5 minutes). So each runs as a job the page watches, one at a time,
+  // and Kustomer's answers are kept for half an hour: checking again after picking an owner, and
+  // Apply after a Check, read what was just read instead of asking again.
+  const READ_FOR = 30 * 60_000;
+  let cutoverRead = { at: 0, known: new Map() };
+  const knownNow = () => {
+    if (Date.now() - cutoverRead.at > READ_FOR) cutoverRead = { at: Date.now(), known: new Map() };
+    return cutoverRead.known;
+  };
+  let cutoverJob = null;
+  let cutoverJobs = 0;
+  const jobView = (j) => (j ? { id: j.id, kind: j.kind, status: j.status, done: j.done, total: j.total, started_at: j.started_at, finished_at: j.finished_at, error: j.error?.message || null } : null);
+  function startCutoverJob(kind, run) {
+    if (cutoverJob?.status === 'running') {
+      // Check pressed again while one runs: follow the one running.
+      if (kind === 'check' && cutoverJob.kind === 'check') return cutoverJob;
+      throw new MigrationError(409, cutoverJob.kind === 'apply' ? 'The cutover is being applied: wait for it to finish' : 'A check is still reading Kustomer: wait for it to finish');
+    }
+    const j = { id: ++cutoverJobs, kind, status: 'running', done: 0, total: 0, started_at: new Date().toISOString(), finished_at: null, result: null, error: null };
+    cutoverJob = j;
+    const known = knownNow();
+    j.promise = Promise.resolve()
+      .then(() => run({ known, onProgress: (p) => Object.assign(j, { done: p.done, total: p.total }) }))
+      .then(
+        (result) => Object.assign(j, { status: 'done', result, finished_at: new Date().toISOString() }),
+        (error) => {
+          Object.assign(j, { status: 'failed', error, finished_at: new Date().toISOString() });
+          if (!(error instanceof MigrationError)) log('error', `kustomer cutover ${kind} failed`, { error: error.message });
+        },
+      );
+    return j;
+  }
+  /** The job's result if it finishes within waitMs (a small account, a re-check), else that it is running. */
+  async function settleCutoverJob(j, waitMs) {
+    let timer;
+    await Promise.race([j.promise, new Promise((r) => { timer = setTimeout(r, waitMs); })]);
+    clearTimeout(timer);
+    if (j.status === 'failed') throw j.error;
+    return j.status === 'done' ? { result: j.result } : { running: true, job: jobView(j) };
+  }
   const quiet = async () => {
     if (exporter && (await exporter.isActive())) throw new MigrationError(409, 'Wait for the export to finish (or pause it) first');
     if (imports?.isActive() || dryRun?.isActive()) throw new MigrationError(409, 'Wait for the import or dry run to finish first');
@@ -171,14 +213,19 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
     },
     pinnedNotesRollback: async (user, id) => (need(), pinned.rollback(user, id)),
     /** The cutover: what it would mark done and keep open (changes nothing in the inbox). */
-    cutoverCheck: async (opts) => (need(), cutover.check(opts)),
+    async cutoverCheck(opts, { waitMs = 15_000 } = {}) {
+      need();
+      return settleCutoverJob(startCutoverJob('check', (more) => cutover.check({ ...opts, ...more })), waitMs);
+    },
     cutoverMap: async (user, body) => (need(), cutover.map(user, body)),
     /** Mark done everything open from before the cutoff, except what is still open in Kustomer. */
-    async cutoverApply(user, opts) {
+    async cutoverApply(user, opts, { waitMs = 15_000 } = {}) {
       need();
       await quiet();
-      return cutover.apply(user, opts);
+      return settleCutoverJob(startCutoverJob('apply', (more) => cutover.apply(user, { ...opts, ...more })), waitMs);
     },
+    /** The Check or Apply that is running or last ran, with its result once it has one. */
+    cutoverJob: () => ({ job: jobView(cutoverJob), result: cutoverJob?.status === 'done' ? cutoverJob.result : null }),
     async cutoverUndo(user, id) {
       need();
       await quiet();

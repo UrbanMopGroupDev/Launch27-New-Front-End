@@ -43,9 +43,13 @@ export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   r.post('/admin/kustomer/pinned-notes/:id/rollback', team, h(async (req, res) => res.json(await migration.pinnedNotesRollback(req.user, id(req)))));
   // The cutover: anyone can check what it would do; a supervisor or admin applies or undoes it.
   const ids = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []);
-  r.post('/admin/kustomer/cutover/check', team, h(async (req, res) => res.json(await migration.cutoverCheck({ cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude) }))));
+  // Check and Apply read Kustomer for minutes on a real account, so each answers with its result
+  // when that comes quickly and otherwise with 202 { running, job }; the page then watches the job.
+  const settled = (res, ok, out) => (out.running ? res.status(202).json(out) : res.status(ok).json(out.result));
+  r.post('/admin/kustomer/cutover/check', team, h(async (req, res) => settled(res, 200, await migration.cutoverCheck({ cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude) }))));
+  r.get('/admin/kustomer/cutover/job', team, h(async (req, res) => res.json(migration.cutoverJob())));
   r.post('/admin/kustomer/cutover/map', lead, h(async (req, res) => res.json(await migration.cutoverMap(req.user, req.body || {}))));
-  r.post('/admin/kustomer/cutover/apply', lead, h(async (req, res) => res.status(201).json(await migration.cutoverApply(req.user, { cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude), force: req.body?.force === true }))));
+  r.post('/admin/kustomer/cutover/apply', lead, h(async (req, res) => settled(res, 201, await migration.cutoverApply(req.user, { cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude), force: req.body?.force === true }))));
   r.post('/admin/kustomer/cutover/:id/undo', lead, h(async (req, res) => res.json(await migration.cutoverUndo(req.user, id(req)))));
   r.post('/admin/kustomer/purge', team, h(async (req, res) => res.json(await migration.purge())));
 }
