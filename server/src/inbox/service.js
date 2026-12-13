@@ -541,15 +541,25 @@ async function findThread(q, { channel, from, to, contactId, threadKey, referenc
       [from, to, contactId ?? null],
     );
   }
-  // voice: join whatever is open with this person
+  // voice: a call is its own conversation on the person's timeline, never part of their text
+  // or email. It joins the call conversation still open with them (a missed call and its
+  // callback read as one), else starts a new one.
   if (contactId) {
-    const open = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contactId]);
+    const open = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND channel = 'voice' AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contactId]);
     if (open) return open;
   }
   return one(q, "SELECT * FROM conversations WHERE their_identity = $1 AND channel = 'voice' ORDER BY last_message_at DESC LIMIT 1", [from]);
 }
 
 // ---------- calls (RingCentral widget events) ----------
+
+// "Outbound call, no answer" / "Inbound call, answered, 4 min": the line in the thread and on the card.
+const CALL_RESULT = { answered: 'answered', missed: 'missed', voicemail: 'voicemail', no_answer: 'no answer' };
+export function callSummary(direction, call) {
+  const mins = call.duration_seconds ? Math.round(call.duration_seconds / 60) : 0;
+  const length = !call.duration_seconds ? '' : mins ? `, ${mins} min` : ', under a minute';
+  return `${direction === 'in' ? 'Inbound' : 'Outbound'} call, ${CALL_RESULT[call.result] || call.result || 'answered'}${length}`;
+}
 
 // call: { call_id, direction, from, to, started_at, duration_seconds, result, recording_url, our_number }
 export async function logCall(q, user, call, { lookup = null, now = new Date() } = {}) {
@@ -562,7 +572,7 @@ export async function logCall(q, user, call, { lookup = null, now = new Date() }
     const dup = await one(q, 'SELECT conversation_id FROM messages WHERE external_id = $1', [extId]);
     if (dup) return { conversationId: dup.conversation_id, duplicate: true };
   }
-  const summary = `${direction === 'in' ? 'Inbound' : 'Outbound'} call, ${call.result || 'answered'}${call.duration_seconds ? `, ${Math.round(call.duration_seconds / 60)} min` : ''}`;
+  const summary = callSummary(direction, call);
   if (direction === 'in') {
     const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now });
     await q.query("UPDATE messages SET kind = 'call', meta = meta || $2::jsonb WHERE id = $1", [res.messageId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, agent_id: user?.id })]);
@@ -578,11 +588,12 @@ export async function logCall(q, user, call, { lookup = null, now = new Date() }
     }
     return res;
   }
-  // Outbound: attach to the person's open conversation, or start a voice conversation owned by the caller.
+  // Outbound: the call conversation still open with this person (calling back a missed call
+  // stops its clock), else a new one owned by the caller. Never their text or email conversation.
   const phone = normalizePhone(theirs);
   if (!phone) throw new InboxError(400, `Can't read the number called: ${theirs}`);
   const contact = await contactForIdentity(q, 'phone', phone, { lookup });
-  let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
+  let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND channel = 'voice' AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
   if (!conv) {
     const ops = await one(q, "SELECT id FROM queues WHERE slug = 'operations'");
     conv = await one(q, "INSERT INTO conversations (contact_id, channel, our_identity, their_identity, queue_id, owner_id, routed_by) VALUES ($1,'voice',$2,$3,$4,$5,'Outbound call') RETURNING *", [contact.id, normalizePhone(ours), phone, ops?.id, user?.id ?? null]);
@@ -593,8 +604,10 @@ export async function logCall(q, user, call, { lookup = null, now = new Date() }
      VALUES ($1,'call','out','voice',$2,$3,$4,$5,$6,$7::jsonb,$8) RETURNING *`,
     [conv.id, normalizePhone(ours), phone, summary, user?.id ?? null, extId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null }), call.started_at ? new Date(call.started_at) : now],
   );
+  // The card on the timeline says what the last call was; only a call that reached them stops the clock.
+  await q.query('UPDATE conversations SET last_message_at = now(), last_preview = $2 WHERE id = $1', [conv.id, summary]);
   if (call.result !== 'no_answer') {
-    await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()), last_message_at = now(), last_preview = $2 WHERE id = $1', [conv.id, summary]);
+    await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1', [conv.id]);
   }
   return { conversationId: conv.id, messageId: msg.id, contactId: contact.id };
 }

@@ -8,6 +8,7 @@ import { Avatar, Customer360 } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
 import { searchGroups, searchName } from '../inbox/searches';
+import { PANES, fitPane, type PaneSide, type PaneWidths } from '../inbox/panes';
 import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
 import { Icon } from '../components/Icon';
 import { l27 } from '../api';
@@ -31,10 +32,26 @@ export function InboxPage() {
   // Desktop: the details panel can be folded away to give the conversation more room. Remembered.
   const [sideHidden, setSideHiddenState] = useState(() => prefs.get<boolean>('sideHidden', false));
   const setSideHidden = (v: boolean) => { setSideHiddenState(v); prefs.set('sideHidden', v); };
+  // Desktop: drag the edge of the list or of the details panel to make it slimmer or wider. Remembered.
+  const box = useRef<HTMLDivElement>(null);
+  const [widths, setWidthsState] = useState<PaneWidths>(() => prefs.get<PaneWidths>('paneWidths', {}));
+  const setWidth = (side: PaneSide, px: number | null, save: boolean) => {
+    const other: PaneSide = side === 'left' ? 'right' : 'left';
+    setWidthsState((w) => {
+      // Under 1200px wide the details panel is not shown, so it takes no room from the list.
+      const taken = other === 'right' && (sideHidden || window.innerWidth <= 1200) ? (sideHidden ? 40 : 0) : w[other] ?? PANES[other].base;
+      const next = { ...w, [side]: px == null ? undefined : fitPane(side, px, box.current?.clientWidth || 0, taken) };
+      if (save) prefs.set('paneWidths', next);
+      return next;
+    });
+  };
+  const paneStyle = { ...(widths.left ? { '--ws-left': `${widths.left}px` } : {}), ...(widths.right ? { '--ws-right': `${widths.right}px` } : {}) } as React.CSSProperties;
 
   return (
-    <div className={`workspace${convId ? ' has-conv' : ''}${convId && person ? ' show-person' : ''}${sideHidden ? ' side-hidden' : ''}`}>
+    <div ref={box} style={paneStyle} className={`workspace${convId ? ' has-conv' : ''}${convId && person ? ' show-person' : ''}${sideHidden ? ' side-hidden' : ''}`}>
       <WorkList view={view} setView={(v) => setParams(v === 'all' ? {} : { view: v })} activeId={convId} />
+      <PaneResizer side="left" label="conversation list" width={widths.left ?? PANES.left.base} onChange={setWidth} />
+      {!sideHidden && <PaneResizer side="right" label="details panel" width={widths.right ?? PANES.right.base} onChange={setWidth} />}
       <section className="ws-center">{convId ? <ViewSafe key={convId}><ConversationView key={convId} id={convId} composerRef={composer} onShowPerson={() => setPerson(true)} assist={detail.data ? <AssistBar detail={detail.data} onUse={(t) => composer.current?.insert(t)} /> : null} /></ViewSafe> : <EmptyState />}</section>
       <aside className="ws-right">
         {sideHidden ? (
@@ -52,6 +69,57 @@ export function InboxPage() {
         {sideHidden && !person ? null : detail.data ? <Panel360 key={`${convId}-${detail.data.contact?.id}`} detail={detail.data} onInsert={(t) => { composer.current?.insert(t); setPerson(false); }} /> : <div className="muted small pad">Pick a conversation to see the customer or cleaner here.</div>}
       </aside>
     </div>
+  );
+}
+
+// The bar between two panes. Drag it, or focus it and use the arrow keys; double-click puts the
+// pane back to its usual width.
+function PaneResizer({ side, label, width, onChange }: { side: PaneSide; label: string; width: number; onChange: (side: PaneSide, px: number | null, save: boolean) => void }) {
+  const [dragging, setDragging] = useState(false);
+  const start = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const x0 = e.clientX;
+    let latest = width;
+    setDragging(true);
+    document.body.classList.add('ws-resizing');
+    const move = (ev: PointerEvent) => {
+      latest = width + (side === 'left' ? ev.clientX - x0 : x0 - ev.clientX);
+      onChange(side, latest, false);
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      document.body.classList.remove('ws-resizing');
+      setDragging(false);
+      onChange(side, latest, true);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  };
+  const wider = side === 'left' ? 'ArrowRight' : 'ArrowLeft';
+  const slimmer = side === 'left' ? 'ArrowLeft' : 'ArrowRight';
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Width of the ${label}`}
+      aria-valuenow={Math.round(width)}
+      aria-valuemin={PANES[side].min}
+      aria-valuemax={PANES[side].max}
+      tabIndex={0}
+      title={`Drag to make the ${label} slimmer or wider. Double-click for the usual width.`}
+      className={`ws-resizer ${side}${dragging ? ' dragging' : ''}`}
+      onPointerDown={start}
+      onDoubleClick={() => onChange(side, null, true)}
+      onKeyDown={(e) => {
+        if (e.key !== wider && e.key !== slimmer) return;
+        e.preventDefault();
+        onChange(side, width + (e.key === wider ? 24 : -24), true);
+      }}
+    />
   );
 }
 

@@ -300,8 +300,10 @@ function renderMessage(m: Message, showSubject = true) {
         }
         if (m.kind === 'call') {
           return (
-            <div key={m.id} className={`tl-msg call ${m.direction}`}>
-              <div className="tl-meta"><Icon name="voice" size={13} /> {m.body} · {fmtTime(m.created_at)}</div>
+            <div key={m.id} className="tl-call">
+              <Icon name="voice" size={14} />
+              <b>{m.body}</b>
+              <span className="tl-call-by">{m.direction === 'out' && m.author_name ? `${m.author_name} · ` : ''}{fmtTime(m.created_at)}</span>
               {m.meta?.recording_url && <a href={String(m.meta.recording_url)} target="_blank" rel="noreferrer" className="small">Recording</a>}
             </div>
           );
