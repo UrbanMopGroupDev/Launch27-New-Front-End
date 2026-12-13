@@ -142,6 +142,7 @@ describe('Complaint engine demo', () => {
     const { record, comments } = await tracker.get(id);
     assert.equal(record.status, 'Awaiting client response');
     assert.match(record.proposed_solution, /^Apology: email sent/);
+    assert.equal(record.proposed_solution_category, 'Others', 'an apology has no entry in the resolution list');
     assert.deepEqual(comments.map((c) => c.body), ['Complaint engine: sent the "Apology" email to the client (recommended).']);
     const kept = (await db.query('SELECT shown, scenario FROM complaint_engine_sends')).rows[0];
     assert.deepEqual([kept.scenario, kept.shown.map((o) => o.state)], ['late', ['recommended', 'alternative', 'not_recommended', 'not_allowed']]);
@@ -151,6 +152,7 @@ describe('Complaint engine demo', () => {
     assert.deepEqual([again.sent.option_key, again.sent.edited, again.sends.length], ['reclean', true, 2]);
     assert.equal((await tracker.get(id)).record.status, 'To schedule a reclean');
     assert.match((await tracker.get(id)).record.proposed_solution, /^Apology/, 'what was offered first stays');
+    assert.equal((await tracker.get(id)).record.proposed_solution_category, 'Others');
   });
 
   test('a reply that is not allowed here is refused, and so is anything not on the card', async () => {

@@ -33,6 +33,10 @@ const COMPLAINT_TYPES = [
   'Personal Hygiene',
 ];
 
+// How a complaint can end (Kustomer's Final Resolution Category). The guided tracker offers the
+// same list for what was proposed.
+const RESOLUTIONS = ['Reclean', 'No Action Required', 'Complimentary Clean', 'Partial Refund', 'Full Refund', 'Partial Refund & Complimentary Clean', 'Discount on next appointment', 'Complimentary Add-ons', 'Complimentary Add-ons plus Discount', 'Reimbursement/Repair Reimbursement', 'Gift Card', 'Others'];
+
 export const PANELS = [
   { key: 'info', label: 'Complaint Information' },
   { key: 'resolution', label: 'Resolution Information' },
@@ -60,9 +64,12 @@ export const FIELDS = [
   { key: 'case_opened_by', label: 'Case Opened By', type: 'user', id: 'case_opened_by_user_id', panel: 'info', k: 'osNameStr' },
   { key: 'cs_agent', label: 'CS Agent', type: 'user', id: 'cs_agent_user_id', panel: 'info', k: 'csAgentStr' },
 
+  // Guided tracker only (no Kustomer field): what we offered, picked from the same list as the
+  // final resolution so the two can be compared. `proposed_solution` holds the line that goes with it.
+  { key: 'proposed_solution_category', label: 'Proposed Solution', type: 'select', options: RESOLUTIONS, panel: 'resolution', guided: true },
   { key: 'proposed_solution', label: 'Proposed Solution', type: 'long', panel: 'resolution', k: 'proposedSolutionTxt' },
   { key: 'reclean_scheduling_required', label: 'Reclean Scheduling Required', type: 'select', options: ['Yes', 'Done'], panel: 'resolution', k: 'recleanSchedulingRequiredStr' },
-  { key: 'final_resolution_category', label: 'Final Resolution Category', type: 'select', options: ['Reclean', 'No Action Required', 'Complimentary Clean', 'Partial Refund', 'Full Refund', 'Partial Refund & Complimentary Clean', 'Discount on next appointment', 'Complimentary Add-ons', 'Complimentary Add-ons plus Discount', 'Reimbursement/Repair Reimbursement', 'Gift Card', 'Others'], panel: 'resolution', k: 'finalResolutionCategoryStr' },
+  { key: 'final_resolution_category', label: 'Final Resolution Category', type: 'select', options: RESOLUTIONS, panel: 'resolution', k: 'finalResolutionCategoryStr' },
   { key: 'final_resolution_details', label: 'Final Resolution Details', type: 'long', panel: 'resolution', k: 'finalResolutionDetailsTxt' },
   { key: 'is_client_fully_satisfied', label: 'Is the client fully satisfied?', type: 'select', options: ['Yes', 'No', 'Maybe, client is unresponsive'], panel: 'resolution', k: 'isTheClientFullySatisfiedStr' },
   { key: 'input_into_um_portal', label: 'Input into UM Portal?', type: 'select', options: YES_NO, panel: 'resolution', k: 'inputIntoUmPortalStr' },
@@ -223,10 +230,25 @@ export const RESTORE_DAYS = 30;
 // the page then lists what is still missing).
 export const CREATE_FIELDS = ['customer_name', 'complaint_notes', 'complaint_type'];
 // A complaint can be Closed ("fully resolved") once these are filled. MIA Categories only when
-// it cost something.
-export const RESOLVE_FIELDS = ['final_resolution_category', 'final_resolution_details', 'is_client_fully_satisfied', 'manager_impact_assessment', 'mia_categories', 'complaint_type', 'complaint_category', 'tier_level'];
+// it cost something; a final resolution of Reclean needs the re-clean Done.
+export const RESOLVE_FIELDS = ['proposed_solution_category', 'proposed_solution', 'reclean_scheduling_required', 'final_resolution_category', 'final_resolution_details', 'is_client_fully_satisfied', 'manager_impact_assessment', 'mia_categories', 'complaint_type', 'complaint_category', 'tier_level'];
+// What the guided tracker calls a field, and the answers it offers, where that differs from Kustomer's.
+export const GUIDED_FIELDS = {
+  proposed_solution: { label: 'Proposed Solution Details' },
+  reclean_scheduling_required: { label: 'Re-clean needed?', options: ['No', 'Yes', 'Done'] },
+};
+/** The fields of a complaint: Kustomer's as they are, or the guided tracker's. */
+export const fieldsFor = (guided) => (guided ? FIELDS.map((f) => (GUIDED_FIELDS[f.key] ? { ...f, ...GUIDED_FIELDS[f.key] } : f)) : FIELDS.filter((f) => !f.guided));
+// Once the status moves past "For Review" we have offered the client something: say what.
+export const PROPOSE_FIELDS = ['proposed_solution_category', 'proposed_solution'];
+// Statuses that mean a re-clean is on its way.
+export const RECLEAN_STATUSES = ['To schedule a reclean', 'Reclean scheduled'];
 const filled = (v) => v !== null && v !== undefined && String(v).trim() !== '';
-const labelOf = (key) => FIELDS.find((f) => f.key === key)?.label || key;
+const labelOf = (key) => fieldsFor(true).find((f) => f.key === key)?.label || key;
+/** What a complaint still needs before its status can move past For Review: [{ key, label }]. */
+export function missingToMoveOn(r) {
+  return PROPOSE_FIELDS.filter((key) => !filled(r[key])).map((key) => ({ key, label: labelOf(key) }));
+}
 /** The keys a complaint still needs before it can be created (guided tracker). */
 export function missingToCreate(r) {
   return CREATE_FIELDS.filter((k) => !filled(r[k]) && !(k === 'customer_name' && r.contact_id));
@@ -243,6 +265,7 @@ export function missingToResolve(r) {
       const mia = amountOf(r.manager_impact_assessment);
       if (mia > 0 && !filled(r.mia_categories)) out.push({ key, label: 'MIA Categories (it cost something)' });
     } else if (!filled(r[key])) out.push({ key, label: labelOf(key) });
+    else if (key === 'reclean_scheduling_required' && r.final_resolution_category === 'Reclean' && r[key] !== 'Done') out.push({ key, label: `${labelOf(key)} set to Done (the final resolution is a re-clean)` });
   }
   return out;
 }

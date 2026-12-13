@@ -171,7 +171,7 @@ the tracker is exactly as described above; nothing below applies.
 | Status rules, delete, restore | `server/src/tracker/service.js` |
 | Routes | `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore` |
 | Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
-| Table change | `server/migrations/0063_complaint_delete.sql` (`deleted_at`, `deleted_by`) |
+| Table changes | `server/migrations/0063_complaint_delete.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
 | Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |
 
 **One status.** "Mark done" is gone. **Update status** asks one question:
@@ -195,13 +195,40 @@ finish them.
 made with what the conversation knows, and the page lists what is left under "To finish setting
 this up".
 
-**To resolve: eight fields, asked in one dialog.** Final Resolution Category, Final Resolution
-Details, Is the client fully satisfied?, Manager Impact Assessment (the dollars; 0 when it cost
-nothing), MIA Categories (only when it cost something), Complaint Type, Complaint Category and
-Tier Level. Whatever the complaint already has is filled in; the button reads "N left to answer"
-until all are, then "Close complaint". The same fields are tagged "to resolve" on the page, and
-each panel says how many it still needs. The server applies the same rule, whatever the screen
-sends.
+**Mandatory fields carry an asterisk.** Red: needed now (the three above; what we proposed once
+the status is past For Review; everything on a closed complaint). Amber: needed before the
+complaint is resolved. The asterisk stays once the field is filled; a field needed now and still
+empty is highlighted. One line above the panels says what the two colours mean.
+
+**Proposed and final.** Proposed is what we offered the client; Final is what actually happened.
+Both are a pick from the same list (Reclean, Partial Refund, Discount on next appointment, ...)
+plus one line, so the two can be compared. Proposed Solution (the pick) is the guided tracker's
+own field; Kustomer's free-text Proposed Solution is its line, shown as "Proposed Solution
+Details". They are needed **before the status moves past For Review**: Update status asks "What
+did we propose?" and saves the answer with the status. The server refuses the status change
+without them (a bulk status change too). A reply sent from the Complaint engine demo fills both.
+
+**Re-clean needed?** Kustomer's "Reclean Scheduling Required" (Yes / Done), renamed, with a No:
+No / Yes / Done. Needed before resolving. A status of To schedule a reclean or Reclean scheduled
+sets Yes on its own (never over Done); a final resolution of Reclean needs Done.
+
+**To resolve: asked in one dialog.** What we proposed (pick and line), Re-clean needed?, Final
+Resolution Category, Final Resolution Details, Is the client fully satisfied?, Manager Impact
+Assessment (the dollars; 0 when it cost nothing), MIA Categories (only when it cost something),
+Complaint Type, Complaint Category and Tier Level. Whatever the complaint already has is filled
+in, and the final resolution starts from what was proposed; the button reads "N left to answer"
+until all are, then "Close complaint". Each panel says how many it still needs. The server
+applies the same rule, whatever the screen sends.
+
+**Getting good answers.** The text boxes say what to write (Complaint Notes: what the client says
+went wrong, where, and what they asked for; Cleaner Feedback; the two solution lines). An answer
+under 25 characters gets a nudge ("A bit short..."); nothing is refused and there is no maximum.
+A new complaint is **filled in from the visit it is about**, where the reports' visit history has
+it: the booking its conversation is linked to, else the visit on the service date given, else
+the client's latest visit in the last 30 days (a guess, and the page says so). It fills Original
+Service Date, Cleaner Name (only when one cleaner did the visit), Frequency (when it is one of
+the picklist's) and Location, never over something typed. The complaint shows what was filled
+and from which visit (`source_meta.prefilled`) until it is closed.
 
 **Delete.** Anyone can delete a complaint, after a warning that names it ("Delete this
 complaint?" / Keep it / Delete complaint). A deleted complaint leaves every list, count, the
@@ -213,8 +240,9 @@ audit log (`complaint.deleted`, `complaint.restored`).
 
 **Left menu.** The same saved views, grouped: In progress, Resolved, Follow-ups, Everything.
 
-**Not built yet.** Checking the Customer card's figures (first on record, cleaner pattern, tone,
-value, how often and for how much they book) against Launch27 is a later piece of work.
+**Not built yet.** Drafting Complaint Notes from the conversation or a call for the agent to
+confirm; LTV of Client from the visit history; checking the Customer card's figures (first on
+record, cleaner pattern, tone, value, how often and for how much they book) against Launch27.
 
 ## Cleaner Adjustment (pay adjustments)
 

@@ -7,7 +7,7 @@ import { createApp } from '../src/app.js';
 import { createMockLaunch27 } from '../src/mock/launch27.js';
 import { loadConfig } from '../src/config.js';
 import { createTracker } from '../src/tracker/service.js';
-import { CREATE_FIELDS, RESOLVE_FIELDS, missingToCreate, missingToResolve } from '../src/tracker/fields.js';
+import { CREATE_FIELDS, PROPOSE_FIELDS, RESOLVE_FIELDS, fieldsFor, missingToCreate, missingToMoveOn, missingToResolve } from '../src/tracker/fields.js';
 
 const quiet = Object.assign(() => {}, { info() {}, warn() {}, error() {}, debug() {} });
 const NOW = Date.parse('2026-12-12T15:00:00Z');
@@ -23,7 +23,8 @@ async function freshDb() {
 }
 const guided = (db, extra = {}) => createTracker({ db, config: { trackerGuided: true, l27Mode: 'mock', ...extra }, log: quiet, now: () => NOW });
 const BASICS = { customer_name: 'Ada Example', complaint_notes: 'Kitchen floor was missed.', complaint_type: 'Quality of Cleaning' };
-const RESOLVED = { final_resolution_category: 'Reclean', final_resolution_details: 'Went back on Friday, client happy.', is_client_fully_satisfied: 'Yes', manager_impact_assessment: '0', complaint_category: 'Cleaner', tier_level: 'Tier 1' };
+const PROPOSAL = { proposed_solution_category: 'Reclean', proposed_solution: 'Offered to come back on Friday.' };
+const RESOLVED = { ...PROPOSAL, reclean_scheduling_required: 'Done', final_resolution_category: 'Reclean', final_resolution_details: 'Went back on Friday, client happy.', is_client_fully_satisfied: 'Yes', manager_impact_assessment: '0', complaint_category: 'Cleaner', tier_level: 'Tier 1' };
 
 describe('Complaint tracking, guided', () => {
   test('what a complaint needs: three things to create, the outcome, cost and classification to resolve', () => {
@@ -34,6 +35,17 @@ describe('Complaint tracking, guided', () => {
     assert.deepEqual(missingToResolve({ ...BASICS, ...RESOLVED }), []);
     assert.deepEqual(missingToResolve({ ...BASICS, ...RESOLVED, manager_impact_assessment: '45' }).map((m) => m.key), ['mia_categories']);
     assert.deepEqual(missingToResolve({ ...BASICS, ...RESOLVED, manager_impact_assessment: 'some' }).map((m) => m.key), ['manager_impact_assessment']);
+    // What we proposed is needed once the status moves on, and a re-clean that ended it is Done.
+    assert.deepEqual(missingToMoveOn({}).map((m) => m.label), ['Proposed Solution', 'Proposed Solution Details']);
+    assert.deepEqual(missingToMoveOn(PROPOSAL), []);
+    assert.deepEqual(missingToResolve({ ...BASICS, ...RESOLVED, reclean_scheduling_required: 'Yes' }).map((m) => m.label), ['Re-clean needed? set to Done (the final resolution is a re-clean)']);
+    assert.deepEqual(missingToResolve({ ...BASICS, ...RESOLVED, reclean_scheduling_required: 'No', final_resolution_category: 'Partial Refund' }), []);
+    // The guided tracker's names and answers; Kustomer's stay as they are.
+    const byKey = (guided) => Object.fromEntries(fieldsFor(guided).map((f) => [f.key, f]));
+    assert.deepEqual([byKey(true).reclean_scheduling_required.label, byKey(true).reclean_scheduling_required.options], ['Re-clean needed?', ['No', 'Yes', 'Done']]);
+    assert.deepEqual([byKey(false).reclean_scheduling_required.label, byKey(false).reclean_scheduling_required.options], ['Reclean Scheduling Required', ['Yes', 'Done']]);
+    assert.deepEqual([byKey(true).proposed_solution_category.options, byKey(true).proposed_solution.label], [byKey(true).final_resolution_category.options, 'Proposed Solution Details']);
+    assert.equal(byKey(false).proposed_solution_category, undefined);
   });
 
   test('a new complaint needs the customer, what happened and the type; from a conversation it stays one click', async () => {
@@ -41,7 +53,8 @@ describe('Complaint tracking, guided', () => {
     try {
       const t = guided(db);
       const meta = await t.meta();
-      assert.deepEqual([meta.guided, meta.create_fields, meta.resolve_fields], [true, CREATE_FIELDS, RESOLVE_FIELDS]);
+      assert.deepEqual([meta.guided, meta.create_fields, meta.propose_fields, meta.resolve_fields], [true, CREATE_FIELDS, PROPOSE_FIELDS, RESOLVE_FIELDS]);
+      assert.deepEqual(meta.fields.filter((f) => f.panel === 'resolution').slice(0, 3).map((f) => f.label), ['Proposed Solution', 'Proposed Solution Details', 'Re-clean needed?']);
       await assert.rejects(t.create(agent, { title: 'Oops' }), /To create a complaint, fill in: Customer Name; Complaint Notes; Complaint Type/);
       await assert.rejects(t.create(agent, { customer_name: 'Ada Example', complaint_type: 'Punctuality' }), /fill in: Complaint Notes$/);
       const made = await t.create(agent, BASICS);
@@ -66,15 +79,29 @@ describe('Complaint tracking, guided', () => {
       await assert.rejects(t.patch(agent, id, { state: 'done' }), /Update status/);
       await assert.rejects(t.bulk(agent, [id], { state: 'done' }), /Update status/);
 
-      let got = (await t.patch(agent, id, { status: 'Awaiting client response' })).record;
-      assert.deepEqual([got.status, got.state], ['Awaiting client response', 'open']);
+      // Past For Review we have offered something: the complaint says what, in the same save.
+      await assert.rejects(t.patch(agent, id, { status: 'Awaiting client response' }), /Before the status moves on, say what we proposed: Proposed Solution; Proposed Solution Details$/);
+      await assert.rejects(t.bulk(agent, [id], { status: 'For refund' }), /Complaint #\d+: Before the status moves on/);
+      assert.equal((await t.get(id)).record.status, 'For Review');
+      let got = (await t.patch(agent, id, { status: 'Awaiting client response', ...PROPOSAL })).record;
+      assert.deepEqual([got.status, got.state, got.proposed_solution_category, got.reclean_scheduling_required], ['Awaiting client response', 'open', 'Reclean', null]);
 
       await assert.rejects(
         t.patch(agent, id, { status: 'Closed' }),
-        /To close this complaint, fill in: Final Resolution Category; Final Resolution Details; Is the client fully satisfied\?; Manager Impact Assessment \(the cost in dollars; 0 if none\); Complaint Category; Tier Level$/,
+        /To close this complaint, fill in: Re-clean needed\?; Final Resolution Category; Final Resolution Details; Is the client fully satisfied\?; Manager Impact Assessment \(the cost in dollars; 0 if none\); Complaint Category; Tier Level$/,
       );
       assert.equal((await t.get(id)).record.status, 'Awaiting client response', 'a refused close changes nothing');
       await assert.rejects(t.patch(agent, id, { status: 'Closed', ...RESOLVED, manager_impact_assessment: '45' }), /fill in: MIA Categories \(it cost something\)$/);
+
+      await assert.rejects(t.patch(agent, id, { status: 'Closed', ...RESOLVED, reclean_scheduling_required: 'Yes' }), /fill in: Re-clean needed\? set to Done \(the final resolution is a re-clean\)$/);
+
+      // A re-clean status answers "Re-clean needed?" on its own; Done is never taken back.
+      got = (await t.patch(agent, id, { status: 'To schedule a reclean' })).record;
+      assert.deepEqual([got.status, got.reclean_scheduling_required], ['To schedule a reclean', 'Yes']);
+      got = (await t.patch(agent, id, { reclean_scheduling_required: 'Done' })).record;
+      got = (await t.patch(agent, id, { status: 'Reclean scheduled' })).record;
+      assert.equal(got.reclean_scheduling_required, 'Done');
+      await assert.rejects(t.patch(agent, id, { reclean_scheduling_required: 'Maybe' }), /Re-clean needed\?: pick one of the listed options/);
 
       // The guided form sends the answers and the status together.
       got = (await t.patch(agent, id, { status: 'Closed', ...RESOLVED })).record;
@@ -167,15 +194,64 @@ describe('Complaint tracking, guided', () => {
     }
   });
 
+  test('a new complaint is filled in from the visit it is about, and says so', async () => {
+    const db = await freshDb();
+    try {
+      // The visit history the reports keep: one client, three visits, the last with two cleaners.
+      const visit = (id, date, teams, freq = 'Bi-weekly') => ({ id, date, at: Date.parse(`${date}T15:00:00Z`), teams, revenue: 180, freq, location_name: 'Ottawa', customer: 'Ada Example', customer_id: 80 });
+      const one = [{ id: 7, name: 'Sample Cleaner One' }];
+      const visits = [visit(501, '2026-10-01', one), visit(502, '2026-12-01', one), visit(503, '2026-12-09', [...one, { id: 8, name: 'Sample Cleaner Two' }], 'Tri-weekly')];
+      const reports = { visitsSnapshot: async () => ({ taken_at: 1, byCustomer: new Map([[80, visits]]) }) };
+      const t = createTracker({ db, config: { trackerGuided: true, l27Mode: 'mock' }, log: quiet, now: () => NOW, reports });
+      const contact = (await db.query("INSERT INTO contacts (name, roles, l27_customer_id) VALUES ('Ada Example', '[\"customer\"]', 80) RETURNING id")).rows[0];
+      const basics = { contact_id: Number(contact.id), complaint_notes: 'Kitchen floor was missed.', complaint_type: 'Quality of Cleaning' };
+
+      // The service date given: that visit's cleaner, frequency and location.
+      let r = (await t.create(agent, { ...basics, original_service_date: '2026-12-01' })).record;
+      assert.deepEqual([r.original_service_date, r.cleaner_name, r.cleaner_id, r.frequency, r.location], ['2026-12-01', 'Sample Cleaner One', 7, 'Bi-weekly', 'Ottawa']);
+      assert.deepEqual(r.prefilled, { visit_date: '2026-12-01', keys: ['cleaner_name', 'frequency', 'location'], guess: false });
+
+      // No date given: the latest visit in the last 30 days, marked as a guess. Two cleaners: no
+      // cleaner is picked for them; a frequency the picklist doesn't have is left empty.
+      r = (await t.create(agent, basics)).record;
+      assert.deepEqual([r.original_service_date, r.cleaner_name, r.frequency, r.location], ['2026-12-09', null, null, 'Ottawa']);
+      assert.deepEqual(r.prefilled, { visit_date: '2026-12-09', keys: ['original_service_date', 'location'], guess: true });
+
+      // What the person typed is never replaced; a date with no visit fills nothing.
+      r = (await t.create(agent, { ...basics, original_service_date: '2026-12-01', frequency: 'Weekly', location: 'Kanata' })).record;
+      assert.deepEqual([r.frequency, r.location, r.prefilled.keys], ['Weekly', 'Kanata', ['cleaner_name']]);
+      r = (await t.create(agent, { ...basics, original_service_date: '2026-11-20' })).record;
+      assert.deepEqual([r.cleaner_name, r.prefilled], [null, null]);
+
+      // From the Inbox: the conversation's booking is the visit.
+      const conv = (await db.query("INSERT INTO conversations (contact_id, channel, subject, l27_booking_id) VALUES ($1, 'email', 'Not happy', 501) RETURNING id", [contact.id])).rows[0];
+      r = (await t.create(agent, { conversation_id: Number(conv.id) })).record;
+      assert.deepEqual([r.original_service_date, r.cleaner_name, r.prefilled.guess], ['2026-10-01', 'Sample Cleaner One', false]);
+
+      // No visit history (reports not built): the complaint is made as typed.
+      const bare = createTracker({ db, config: { trackerGuided: true, l27Mode: 'mock' }, log: quiet, now: () => NOW, reports: { visitsSnapshot: async () => { throw new Error('not built'); } } });
+      r = (await bare.create(agent, basics)).record;
+      assert.deepEqual([r.original_service_date, r.prefilled], [null, null]);
+    } finally {
+      await db.close();
+    }
+  });
+
   test("switched off, the tracker is Kustomer's: Mark done works, no delete, no extra lists, nothing required", async () => {
     const db = await freshDb();
     try {
       const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW });
       const meta = await t.meta();
-      assert.deepEqual([t.guided, meta.guided, meta.create_fields, meta.resolve_fields], [false, false, [], []]);
+      assert.deepEqual([t.guided, meta.guided, meta.create_fields, meta.propose_fields, meta.resolve_fields], [false, false, [], [], []]);
+      // Kustomer's fields as they are: no proposed-solution pick, the re-clean field's own answers.
+      assert.ok(!meta.fields.some((f) => f.key === 'proposed_solution_category'));
+      assert.deepEqual(meta.fields.find((f) => f.key === 'reclean_scheduling_required').options, ['Yes', 'Done']);
       assert.ok(!meta.views.some((v) => v.slug === 'deleted' || v.slug === 'marked-done'));
       const id = Number((await t.create(agent, { title: 'Anything' })).record.id);
       assert.equal((await t.patch(agent, id, { state: 'done' })).record.state, 'done');
+      await assert.rejects(t.patch(agent, id, { reclean_scheduling_required: 'No' }), /pick one of the listed options/);
+      assert.equal((await t.patch(agent, id, { status: 'To schedule a reclean' })).record.reclean_scheduling_required, null, 'no status rule fills a field');
+      assert.equal((await t.patch(agent, id, { proposed_solution_category: 'Reclean' })).record.proposed_solution_category, null, 'not a field here');
       assert.equal((await t.patch(agent, id, { status: 'Closed' })).record.status, 'Closed');
       await assert.rejects(t.remove(agent, id), /Not found/);
       await assert.rejects(t.restore(admin, id), /Not found/);

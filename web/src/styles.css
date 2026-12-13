@@ -2684,10 +2684,11 @@ textarea.ce-text { border: 0; border-radius: 0; resize: none; width: 100%; backg
 .ct-choice:hover:not(:disabled), .ct-choice.picked { border-color: var(--accent); background: #f6f9ff; }
 .ct-ours { display: grid; gap: 6px; padding: 2px 4px 4px 14px; border-left: 3px solid var(--accent); margin-left: 6px; }
 .ct-ours label { font-weight: normal; }
-.ct-resolve { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin-bottom: 12px; }
+.ct-resolve { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 14px; margin-bottom: 12px; align-items: end; }
 .ct-resolve > p, .ct-resolve > .ct-ask.wide { grid-column: 1 / -1; }
 @media (max-width: 560px) { .ct-resolve { grid-template-columns: 1fr; } }
-.ct-ask { display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
+.ct-ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-weight: 600; font-size: 13px; }
+.ct-ask select, .ct-ask input, .ct-ask textarea { width: 100%; min-width: 0; }
 .ct-ask .muted { font-weight: normal; }
 .ct-ask.missing select, .ct-ask.missing input, .ct-ask.missing textarea { border-color: var(--warn); background: #fffdf5; }
 .ct-delete-what { border-left: 3px solid var(--danger); background: #fdf5f5; border-radius: 0 6px 6px 0; padding: 8px 12px; margin: 8px 0 12px; }
@@ -2706,6 +2707,15 @@ fieldset.ct-panels { border: 0; margin: 0; padding: 0; min-width: 0; }
 .ct-new-grid .assign-item { justify-content: flex-start; text-align: left; width: 100%; }
 .ct-new-grid input, .ct-new-grid select, .ct-new-grid textarea { width: 100%; }
 @media (max-width: 900px) { .ct-new-grid { grid-template-columns: 1fr; } }
+.ct-req { margin-left: 3px; font-weight: 700; font-size: 14px; line-height: 1; cursor: help; }
+.ct-req.now { color: var(--danger); }
+.ct-req.later { color: #d97706; }
+.ct-legend { margin: 0 0 8px; }
+.ct-legend .ct-req { margin-left: 0; }
+.ct-panel-note { margin: -4px 0 10px; }
+.ct-short { font-size: 11px; color: #92400e; }
+.ct-prefilled { margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; background: #eff6ff; color: #1e3a8a; }
+.ct-resolve .wide { grid-column: 1 / -1; }
 .ct-close-tag { margin-left: 6px; font-size: 11px; color: var(--muted); font-weight: normal; }
 .ct-needs input, .ct-needs select { outline: 2px solid var(--danger); outline-offset: 1px; }
 .cmp-offers { margin: 0; padding-left: 18px; }
