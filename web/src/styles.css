@@ -2748,4 +2748,18 @@ a.rep-factor:hover b { text-decoration: underline; }
   .ptl-sub { flex-wrap: wrap; }
 }
 .tl-from .tl-time { margin-left: auto; color: var(--muted); font-size: 12px; }
+.tl-from .tl-full { flex: none; }
+.modal.full-email { width: min(820px, 100%); max-height: min(88vh, 900px); display: flex; flex-direction: column; padding: 0; text-align: left; cursor: auto; }
+.full-email-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px 6px; }
+.full-email-close { background: none; border: 0; color: var(--text-2); padding: 4px; min-height: 0; border-radius: 6px; display: inline-flex; }
+.full-email-close:hover { background: #f1f3f5; color: var(--text); }
+.full-email-fields { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; padding: 4px 18px 14px; font-size: 13.5px; border-bottom: 1px solid var(--border); }
+.full-email-fields dt { font-weight: 600; color: var(--text); }
+.full-email-fields dd { margin: 0; overflow-wrap: anywhere; }
+.full-email-body { padding: 16px 18px 18px; overflow-y: auto; font-size: 14px; }
+.full-email-body .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.full-email-body .notice { margin-bottom: 12px; }
+.full-email-body .email-files { margin-top: 14px; }
+.person-name { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--text); display: inline-flex; align-items: baseline; gap: 8px; }
+.person-name-input { font-weight: 600; padding: 3px 6px; min-height: 0; width: min(240px, 100%); }
 .tl-msg.email .tl-meta:empty { display: none; }

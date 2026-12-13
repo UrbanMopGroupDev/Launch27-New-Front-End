@@ -147,7 +147,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
         if (!['agent', 'supervisor', 'admin'].includes(role)) throw new svc.InboxError(400, 'Unknown role');
         await q.query('UPDATE users SET role = $2 WHERE id = $1', [req.params.id, role]);
       }
-      if (name) await q.query('UPDATE users SET name = $2 WHERE id = $1', [req.params.id, name]);
+      if (typeof name === 'string' && name.trim()) await q.query('UPDATE users SET name = $2 WHERE id = $1', [req.params.id, name.trim().replace(/\s+/g, ' ').slice(0, 80)]);
       if (capacity !== undefined) {
         let cap;
         try {
