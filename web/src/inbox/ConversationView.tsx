@@ -478,7 +478,7 @@ function FullEmail({ m }: { m: Message }) {
               <dt>Sent at</dt><dd>{d.sentAt}</dd>
             </dl>
             <div className="full-email-body">
-              {d.previewOnly && <div className="notice small">Kustomer handed over only the first part of this email. The whole email is still in Kustomer.</div>}
+              {d.previewOnly && <div className="notice small">This email is longer than Kustomer hands over, so it stops partway. The whole email is still in Kustomer.</div>}
               <div className="pre">{d.text}</div>
               <EmailFiles m={m} />
             </div>
