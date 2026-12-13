@@ -365,6 +365,10 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
   const [cutoff, setCutoff] = useState('');
   const [exclude, setExclude] = useState<number[]>([]);
   const [force, setForce] = useState(false);
+  // Keep open only what had a message in the last N days. A real account has thousands of
+  // conversations nobody closed in Kustomer; the team's open list there is a search over recent ones.
+  const [days, setDays] = useState('30');
+  const keepDays = days.trim() === '' ? null : Number(days);
   const latestApplied = runs.find((x) => x.status === 'applied')?.id;
   const qc = useQueryClient();
 
@@ -411,7 +415,7 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
     }
   };
 
-  const runCheck = (at: string | null, skip: number[]) => act(() => inbox.kustomerCutoverCheck({ cutoff_at: at, exclude: skip }), (v) => settle(v, (c) => showCheck(c, at)));
+  const runCheck = (at: string | null, skip: number[]) => act(() => inbox.kustomerCutoverCheck({ cutoff_at: at, exclude: skip, keep_days: keepDays }), (v) => settle(v, (c) => showCheck(c, at)));
   const again = (skip = exclude) => runCheck(fromLocalInput(cutoff), skip);
   const toggle = (id: number) => {
     const next = exclude.includes(id) ? exclude.filter((x) => x !== id) : [...exclude, id];
@@ -420,7 +424,8 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
   };
   const pick = (kind: 'user' | 'queue', t: KustomerCutoverTarget, value: string) => t.kustomer_id && act(() => inbox.kustomerCutoverMap({ kind, kustomer_id: t.kustomer_id!, portal_id: value ? Number(value) : null }), () => void again());
   const unmatched = check ? check.keep.users.filter((u) => !u.id).length : 0;
-  const stale = !!check && toLocalInput(check.cutoff_at) !== cutoff;
+  // The numbers shown are for another cutoff or another number of days: check again before applying.
+  const stale = !!check && (toLocalInput(check.cutoff_at) !== cutoff || (check.keep_days ?? null) !== keepDays);
 
   return (
     <section className="channel-block">
@@ -430,9 +435,11 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
       </p>
       <div className="backfill-actions">
         <label className="small">Cutoff <input type="datetime-local" value={cutoff} onChange={(e) => setCutoff(e.target.value)} aria-label="Cutoff date and time" /></label>
+        <label className="small">Keep open only if it had a message in the last <input type="number" min={1} max={3650} step={1} value={days} onChange={(e) => setDays(e.target.value)} aria-label="Days to keep open" className="km-days" /> days</label>
         <button type="button" className="secondary" disabled={busy || running} onClick={() => again()}>{check ? 'Check again' : 'Check'}</button>
         {!cutoff && <span className="muted small">Leave the cutoff empty to start from when the last export began.</span>}
       </div>
+      <p className="muted small">Kustomer keeps a conversation open until someone closes it, so years of old ones are still open there. Older than this, they stay done here, in the history and in search. Leave the days empty to keep everything that is open in Kustomer.</p>
       {running && job && (
         <div className="backfill-job" role="status">
           <b>{progressText(job)}</b>
@@ -450,9 +457,9 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
             </div>
           )}
           {check.warnings.map((w) => <p key={w} className="warn small">{w}</p>)}
-          {stale && <p className="warn small">The cutoff changed since this check: check again.</p>}
+          {stale && <p className="warn small">The cutoff or the days changed since this check (it was for {check.keep_days ? `the last ${n(check.keep_days)} days` : 'everything open in Kustomer'}): check again before applying.</p>}
           <div className="backfill-stats">
-            <Stat label="Kept open" value={check.keep.total} tone="ok" sub={`open in Kustomer now${check.keep.closed_since_export ? ` · ${n(check.keep.closed_since_export)} more were closed there since the export` : ''}`} />
+            <Stat label="Kept open" value={check.keep.total} tone="ok" sub={`open in Kustomer now${check.keep_days ? `, with a message in the last ${n(check.keep_days)} days` : ''}${check.keep.not_recent ? ` · ${n(check.keep.not_recent)} older ones still open there stay done here` : ''}${check.keep.closed_since_export ? ` · ${n(check.keep.closed_since_export)} more were closed there since the export` : ''}`} />
             <Stat label="Marked done" value={check.close.total} sub={`open here, last message before ${when(check.cutoff_at)}`} />
             <Stat label="Late cleared" value={check.close.late} sub="of those, past their reply target" />
             <Stat label="Left alone" value={check.newer} sub="a message since the cutoff: new work" />
@@ -536,8 +543,8 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
               type="button"
               disabled={busy || running || !lead || !quiet || stale || (!check.sync.ready && !force)}
               onClick={() =>
-                window.confirm(`Apply the cutover? ${n(check.close.total)} open conversations from before ${when(check.cutoff_at)} are marked done (${n(check.close.late)} late ones cleared) and ${n(check.keep.total)} are kept open as in Kustomer${unmatched ? `, ${unmatched} Kustomer ${unmatched === 1 ? 'owner is' : 'owners are'} not matched so their conversations come over unassigned` : ''}. Nothing is sent to anyone, and it can be undone.`) &&
-                act(() => inbox.kustomerCutoverApply({ cutoff_at: check.cutoff_at, exclude, force }), (v) => settle(v, applied))
+                window.confirm(`Apply the cutover? ${n(check.close.total)} open conversations from before ${when(check.cutoff_at)} are marked done (${n(check.close.late)} late ones cleared) and ${n(check.keep.total)} are kept open as in Kustomer${check.keep_days ? ` (a message in the last ${n(check.keep_days)} days; ${n(check.keep.not_recent)} older ones stay done)` : ''}${unmatched ? `, ${unmatched} Kustomer ${unmatched === 1 ? 'owner is' : 'owners are'} not matched so their conversations come over unassigned` : ''}. Nothing is sent to anyone, and it can be undone.`) &&
+                act(() => inbox.kustomerCutoverApply({ cutoff_at: check.cutoff_at, exclude, keep_days: check.keep_days, force }), (v) => settle(v, applied))
               }
             >
               Apply the cutover
@@ -564,6 +571,7 @@ function CutoverStep({ runs, quiet, busy, act }: { runs: KustomerCutoverRun[]; q
             <p className="small">
               {n(x.counts.closed)} marked done ({n(x.counts.late_cleared)} late cleared, {n(x.counts.notifications_read)} notifications cleared) · {n(x.counts.opened)} kept open as in Kustomer ({n(x.counts.snoozed)} snoozed there, {n(x.counts.unassigned)} unassigned)
               {x.counts.threads ? ` · ${n(x.counts.threads)} email threads moved onto them, so replies land there` : ''}
+              {x.counts.keep_days ? ` · only with a message in the last ${n(x.counts.keep_days)} days (${n(x.counts.not_recent)} older ones stayed done)` : ''}
               {x.counts.excluded ? ` · ${n(x.counts.excluded)} left out by hand` : ''}
               {x.counts.forced ? ' · applied although the import was behind' : ''}
             </p>

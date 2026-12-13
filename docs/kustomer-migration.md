@@ -205,6 +205,11 @@ one transaction:
   since the export is not kept. It is opened here in Kustomer's queue with Kustomer's owner and
   no reply target, with a line in its timeline. A snoozed one comes over open and shows
   **Snoozed in Kustomer** in the list until its snooze there has passed.
+  **Only recent ones, by default on the page:** "Keep open only if it had a message in the last
+  N days" (30 to start with; `keep_days`). Kustomer keeps a conversation open until someone
+  closes it, so a real account has thousands still open from years back, while the team's open
+  list there is a search over recent ones. An older one is not asked about and stays done here,
+  in the history and in search; the Check says how many. Empty keeps everything open in Kustomer.
 - **Marked done:** every other open or snoozed conversation whose last message is before the
   **cutoff**: no owner, nothing late, the reason "Handled in Kustomer before the move", its unread
   notifications cleared.
@@ -216,8 +221,8 @@ The cutoff defaults to when the last finished export began: nothing after that i
 there is one request each, paced: minutes on a real account, longer than a web request may last.
 So the server runs each as a job (one at a time) and the page shows how far it is; the page can
 be left and reopened. A check that answers within a few seconds comes straight back, as before.
-Kustomer's answers are kept for half an hour, so checking again after picking an owner or
-unticking a conversation, and Apply after a Check, read what was just read instead of asking
+Each of Kustomer's answers is kept for an hour, so checking again after picking an owner,
+unticking a conversation or changing the days, and Apply after a Check, read what was just read instead of asking
 again. If the server restarts while one runs, press Check again (`POST
 /admin/kustomer/cutover/check` and `/apply` answer 202 `{ running, job }` while it runs; `GET
 /admin/kustomer/cutover/job` is the job and its result).
