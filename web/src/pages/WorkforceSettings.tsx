@@ -84,7 +84,7 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
               return (
                 <tr key={a.id} className={a.active ? 'static' : 'static inactive'}>
                   <td>
-                    <strong>{a.name || a.email}</strong>
+                    {canEdit ? <PersonName name={a.name || ''} fallback={a.email} onSave={(name) => run(() => inbox.updateUser(a.id, { name }))} /> : <strong>{a.name || a.email}</strong>}
                     <div className="muted small">
                       <span className="status-dot" style={{ background: st?.color || '#9aa3ad' }} /> {st?.name || 'No status'} · {a.email}
                     </div>
@@ -661,5 +661,38 @@ export function QaCopySettings({ canEdit }: { canEdit: boolean }) {
       {!d.can_send && !d.receiving && <p className="muted small">Not set up here. Production sends the copy and QA receives it; both need the same QA_SNAPSHOT_TOKEN (see docs/environments.md).</p>}
       {error && <div className="error small">{error}</div>}
     </section>
+  );
+}
+
+// The name the team sees everywhere (assigned to, notes, events, the Searches menu). It starts
+// as whatever the sign-in address gave; click it to put the person's real name.
+function PersonName({ name, fallback, onSave }: { name: string; fallback: string; onSave: (name: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(name);
+  const save = () => {
+    const v = value.trim().replace(/\s+/g, ' ');
+    setEditing(false);
+    if (v && v !== name) onSave(v);
+    else setValue(name);
+  };
+  if (!editing) {
+    return (
+      <button type="button" className="person-name" title="Change the name the team sees" onClick={() => { setValue(name); setEditing(true); }}>
+        <strong>{name || fallback}</strong> <span className="link small">Rename</span>
+      </button>
+    );
+  }
+  return (
+    <input
+      className="person-name-input"
+      aria-label="Name"
+      autoFocus
+      maxLength={80}
+      value={value}
+      placeholder="First and last name"
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { setValue(name); setEditing(false); } }}
+    />
   );
 }

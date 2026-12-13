@@ -9,6 +9,7 @@ import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
 import { useContactConversations } from './Customer360';
 import { ConvCard, OpenCard, TimelineFilters, VisitRows } from './PersonTimeline';
+import { emailDetails } from './fullEmail';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 
 export interface ComposerHandle {
@@ -315,6 +316,7 @@ function renderMessage(m: Message, showSubject = true) {
                 <b>{m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)}</b>
                 {m.to_addr && <span className="tl-to">to {displayIdentity(m.to_addr)}</span>}
                 <span className="tl-time">{fmtTime(m.created_at)}</span>
+                <FullEmail m={m} />
               </div>
             )}
             {showSubject && m.subject && m.channel === 'email' && <div className="tl-subject">{m.subject}</div>}
@@ -425,29 +427,77 @@ function PickedFile({ file, onRemove }: { file: File; onRemove: () => void }) {
   return <FileCard name={file.name} size={file.size} thumb={thumb} action={<button type="button" className="file-remove" aria-label={`Remove ${file.name}`} title="Remove" onClick={onRemove}><Icon name="close" size={14} /></button>} />;
 }
 
+// The files an email carried: each one a card, downloaded from Gmail on a click.
+function EmailFiles({ m }: { m: Message }) {
+  const files = listedFiles(m.meta);
+  const fromKustomer = m.meta?.source === 'kustomer';
+  if (!files.length) return null;
+  return (
+    <div className="email-files">
+      {files.map((f, i) =>
+        fromKustomer || !f.kept ? (
+          <span key={`${i}-${f.filename}`} className="file-card-wrap off" title="This email came from Kustomer's history. The file itself was not copied: open the conversation in Kustomer to get it.">
+            <FileCard name={f.filename} size={f.size} note={`${f.size ? `${fileSize(f.size)} · ` : ''}in Kustomer, not copied`} />
+          </span>
+        ) : (
+          <FileChip key={`${i}-${f.filename}`} messageId={m.id} index={i} file={f} canGet={!!m.meta?.gmail_id} />
+        ),
+      )}
+    </div>
+  );
+}
+
+// "Full email": the one email as a mail app shows it, in a window over the page. To, Cc, From,
+// Subject, Sent at, then the whole text with the earlier messages it quotes, and its files.
+function FullEmail({ m }: { m: Message }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [open]);
+  const d = open ? emailDetails(m) : null;
+  return (
+    <>
+      <button type="button" className="link small tl-full" title="Open this email on its own: who it went to, who was copied, and the whole text" onClick={() => setOpen(true)}>Full email</button>
+      {d && (
+        <div className="modal-backdrop" onClick={() => setOpen(false)}>
+          <div className="card modal full-email" role="dialog" aria-modal="true" aria-label="Full email" onClick={(e) => e.stopPropagation()}>
+            <div className="full-email-head">
+              <span className="eyebrow">Full email</span>
+              <button type="button" className="full-email-close" aria-label="Close" title="Close" onClick={() => setOpen(false)}><Icon name="close" size={16} /></button>
+            </div>
+            <dl className="full-email-fields">
+              <dt>To</dt><dd>{d.to || <span className="muted">Not recorded</span>}</dd>
+              {d.cc.length > 0 && <><dt>Cc</dt><dd>{d.cc.join(', ')}</dd></>}
+              {d.bcc.length > 0 && <><dt>Bcc</dt><dd>{d.bcc.join(', ')}</dd></>}
+              <dt>From</dt><dd>{d.from || <span className="muted">Not recorded</span>}</dd>
+              <dt>Subject</dt><dd>{d.subject || <span className="muted">No subject</span>}</dd>
+              <dt>Sent at</dt><dd>{d.sentAt}</dd>
+            </dl>
+            <div className="full-email-body">
+              {d.previewOnly && <div className="notice small">Kustomer handed over only the first part of this email. The whole email is still in Kustomer.</div>}
+              <div className="pre">{d.text}</div>
+              <EmailFiles m={m} />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function EmailExtras({ m }: { m: Message }) {
   const [open, setOpen] = useState(false);
   const cc = Array.isArray(m.meta?.cc) ? (m.meta.cc as string[]) : [];
   const files = listedFiles(m.meta);
-  const fromKustomer = m.meta?.source === 'kustomer';
   const full = typeof m.meta?.full_body === 'string' ? m.meta.full_body : null;
   if (!cc.length && !files.length && !full && !(m.delivery_state === 'failed' && m.meta?.note)) return null;
   return (
     <div className="small muted email-extras">
       {cc.length > 0 && <div>Cc: {cc.join(', ')}</div>}
-      {files.length > 0 && (
-        <div className="email-files">
-          {files.map((f, i) =>
-            fromKustomer || !f.kept ? (
-              <span key={`${i}-${f.filename}`} className="file-card-wrap off" title="This email came from Kustomer's history. The file itself was not copied: open the conversation in Kustomer to get it.">
-                <FileCard name={f.filename} size={f.size} note={`${f.size ? `${fileSize(f.size)} · ` : ''}in Kustomer, not copied`} />
-              </span>
-            ) : (
-              <FileChip key={`${i}-${f.filename}`} messageId={m.id} index={i} file={f} canGet={!!m.meta?.gmail_id} />
-            ),
-          )}
-        </div>
-      )}
+      <EmailFiles m={m} />
       {m.delivery_state === 'failed' && m.meta?.note && <div className="error small">Not sent: {String(m.meta.note)}</div>}
       {full && (
         <>

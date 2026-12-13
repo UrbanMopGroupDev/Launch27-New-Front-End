@@ -474,6 +474,12 @@ describe('/api end to end', () => {
     assert.equal((await as('/api/admin/settings', { assign_on_reply: false }, 'PUT')).status, 200);
     assert.equal((await as('/api/admin/canned', { shortcut: 'hi', title: 'Hello', body: 'Hi {{first_name}}' }, 'PUT')).status, 200);
     assert.equal((await as(`/api/users/${me.body.id}`, { capacity: { sms: 4 } }, 'PATCH')).status, 200);
+    // A person's name (what the team sees on assignments and in Searches) can be put right; it is tidied, never emptied.
+    assert.equal((await as(`/api/users/${me.body.id}`, { name: '  Alex   Example ' }, 'PATCH')).status, 200);
+    assert.equal((await as('/api/me')).body.name, 'Alex Example');
+    assert.equal((await as(`/api/users/${me.body.id}`, { name: '   ' }, 'PATCH')).status, 200);
+    assert.equal((await as('/api/me')).body.name, 'Alex Example');
+    assert.equal((await as(`/api/users/${me.body.id}`, { name: me.body.name }, 'PATCH')).status, 200); // as it was
 
     // Who can see private queues stays with admins.
     assert.equal((await as(`/api/users/${me.body.id}`, { role: 'admin' }, 'PATCH')).status, 403);
