@@ -25,6 +25,7 @@ export interface TrackerMeta {
   // and the fields a complaint needs to be created and to be resolved.
   guided?: boolean;
   create_fields?: string[];
+  propose_fields?: string[];
   resolve_fields?: string[];
   restore_days?: number;
 }

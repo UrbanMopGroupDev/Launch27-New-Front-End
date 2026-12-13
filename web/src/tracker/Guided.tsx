@@ -8,7 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fmtDateTime } from '../format';
 import { inbox } from '../inbox/api';
 import { tracker, type ComplaintDetail, type ComplaintPatch, type ComplaintRecord, type TrackerField, type TrackerMeta } from './api';
-import { CLOSED, OUR_MOVE, WAITING_ON_CLIENT, costsSomething, missingBasics, missingToResolve, titleFor } from './guidedView';
+import { CLOSED, NEED_TITLE, OUR_MOVE, PROMPTS, SHORT_NUDGE, WAITING_ON_CLIENT, costsSomething, missingBasics, missingToMoveOn, missingToResolve, needsProposal, prefilledOf, recleanMustBeDone, titleFor, tooShort, type NeedKind } from './guidedView';
 
 const text = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
@@ -24,19 +24,32 @@ export function StatusPill({ record }: { record: ComplaintRecord }) {
   );
 }
 
+/** The asterisk on a mandatory field: red when it is needed now, amber when before resolving. */
+export function Req({ kind }: { kind: NeedKind }) {
+  return <span className={`ct-req ${kind}`} title={NEED_TITLE[kind]} aria-label={NEED_TITLE[kind]}>*</span>;
+}
+
+/** What the two asterisks mean, once, above the fields. */
+export function ReqLegend() {
+  return <p className="ct-legend small muted"><Req kind="now" /> needed now <span aria-hidden="true">·</span> <Req kind="later" /> needed before the complaint is resolved</p>;
+}
+
 // One field of the "fully resolved" form: the tracker's own field, edited here and saved with the rest.
 function Ask({ field, value, missing, hint, onChange }: { field: TrackerField; value: string; missing: boolean; hint?: string; onChange: (v: string) => void }) {
   const options = field.type === 'select' ? (value && !field.options!.includes(value) ? [value, ...field.options!] : field.options!) : [];
   return (
     <label className={`ct-ask${missing ? ' missing' : ''}${field.type === 'long' ? ' wide' : ''}`}>
-      <span>{field.label}{hint ? <span className="muted"> · {hint}</span> : null}</span>
+      <span>{field.label}<Req kind="now" />{hint ? <span className="muted"> · {hint}</span> : null}</span>
       {field.type === 'select' ? (
         <select value={value} onChange={(e) => onChange(e.target.value)}>
           <option value="">Choose…</option>
           {options.map((o) => <option key={o}>{o}</option>)}
         </select>
       ) : field.type === 'long' ? (
-        <textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)} />
+        <>
+          <textarea rows={2} value={value} placeholder={PROMPTS[field.key]} onChange={(e) => onChange(e.target.value)} />
+          {tooShort(field.key, value) && <span className="ct-short">{SHORT_NUDGE}</span>}
+        </>
       ) : (
         <input value={value} inputMode={field.key === 'manager_impact_assessment' ? 'decimal' : undefined} onChange={(e) => onChange(e.target.value)} />
       )}
@@ -45,7 +58,8 @@ function Ask({ field, value, missing, hint, onChange }: { field: TrackerField; v
 }
 
 const HINTS: Record<string, string> = {
-  final_resolution_details: 'one line on what was done',
+  proposed_solution_category: 'what we offered the client',
+  final_resolution_category: 'what actually happened',
   manager_impact_assessment: 'what it cost us in dollars, 0 if nothing',
   mia_categories: 'because it cost something',
 };
@@ -57,9 +71,37 @@ const HINTS: Record<string, string> = {
 export function StatusDialog({ record, meta, saving, error, onSave, onClose }: { record: ComplaintRecord; meta: TrackerMeta; saving: boolean; error: string | null; onSave: (patch: ComplaintPatch) => void; onClose: () => void }) {
   const closed = record.status === CLOSED;
   const keys = meta.resolve_fields || [];
-  const [step, setStep] = useState<'choose' | 'ours' | 'resolve'>('choose');
+  const proposeKeys = meta.propose_fields || [];
+  const [step, setStep] = useState<'choose' | 'ours' | 'propose' | 'resolve'>('choose');
   const [ours, setOurs] = useState(OUR_MOVE.some((o) => o.status === record.status) ? text(record.status) : '');
-  const [answers, setAnswers] = useState<Record<string, string>>(() => Object.fromEntries(keys.map((k) => [k, text(record[k])])));
+  // The status waiting for "what did we propose?" before it is saved.
+  const [pending, setPending] = useState('');
+  const [answers, setAnswers] = useState<Record<string, string>>(() => {
+    const a = Object.fromEntries([...proposeKeys, ...keys].map((k) => [k, text(record[k])]));
+    // What was proposed is usually how it ended: start the final resolution from it.
+    if (keys.includes('final_resolution_category') && !a.final_resolution_category && a.proposed_solution_category) a.final_resolution_category = a.proposed_solution_category;
+    return a;
+  });
+  const answer = (key: string, v: string) => {
+    const next = { ...answers, [key]: v };
+    // A re-clean that ended it was done.
+    if (key === 'final_resolution_category' && v === 'Reclean' && 'reclean_scheduling_required' in next) next.reclean_scheduling_required = 'Done';
+    setAnswers(next);
+  };
+  const changed = (ks: string[]) => {
+    const patch: ComplaintPatch = {};
+    for (const k of ks) if (answers[k] !== undefined && answers[k] !== text(record[k])) patch[k] = answers[k].trim() === '' ? null : answers[k].trim();
+    return patch;
+  };
+  const proposeMissing = missingToMoveOn(answers, proposeKeys);
+  // Past For Review we have offered something: ask what, once, then save the status with it.
+  const moveTo = (status: string) => {
+    if (needsProposal(status) && missingToMoveOn(record, proposeKeys).length) {
+      setPending(status);
+      setStep('propose');
+    } else onSave({ status });
+  };
+  const proposeFields = proposeKeys.map((k) => meta.fields.find((f) => f.key === k)).filter((f): f is TrackerField => !!f);
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && !saving && onClose();
     window.addEventListener('keydown', esc);
@@ -67,19 +109,16 @@ export function StatusDialog({ record, meta, saving, error, onSave, onClose }: {
   }, [onClose, saving]);
   const missing = missingToResolve(answers, keys);
   const fields = keys.map((k) => meta.fields.find((f) => f.key === k)).filter((f): f is TrackerField => !!f && (f.key !== 'mia_categories' || costsSomething(answers)));
-  const resolve = () => {
-    const patch: ComplaintPatch = { status: CLOSED };
-    for (const f of fields) if (answers[f.key] !== text(record[f.key])) patch[f.key] = answers[f.key].trim() === '' ? null : answers[f.key].trim();
-    onSave(patch);
-  };
+  const resolve = () => onSave({ status: CLOSED, ...changed(fields.map((f) => f.key)) });
+  const hintFor = (key: string) => (key === 'reclean_scheduling_required' && recleanMustBeDone(answers) ? 'Done, since a re-clean ended it' : HINTS[key]);
   return (
     <div className="modal-backdrop" onClick={() => !saving && onClose()}>
       <div className="card modal ct-dialog" role="dialog" aria-modal="true" aria-label="Update status" onClick={(e) => e.stopPropagation()}>
-        <h2>{step === 'resolve' ? 'Fully resolved: how did it end?' : closed ? 'Reopen: where does it stand now?' : 'Where does this complaint stand?'}</h2>
+        <h2>{step === 'resolve' ? 'Fully resolved: how did it end?' : step === 'propose' ? 'What did we propose?' : closed ? 'Reopen: where does it stand now?' : 'Where does this complaint stand?'}</h2>
         <p className="muted small">Now: <b>{closed ? 'Resolved (Closed)' : text(record.status) || 'no status yet'}</b></p>
-        {step !== 'resolve' && (
+        {(step === 'choose' || step === 'ours') && (
           <div className="ct-choices">
-            <button type="button" className="ct-choice" disabled={saving} onClick={() => onSave({ status: WAITING_ON_CLIENT })}>
+            <button type="button" className="ct-choice" disabled={saving} onClick={() => moveTo(WAITING_ON_CLIENT)}>
               <b>Waiting on the client</b>
               <span className="muted small">We have replied or made an offer. The next move is theirs.</span>
             </button>
@@ -107,15 +146,22 @@ export function StatusDialog({ record, meta, saving, error, onSave, onClose }: {
         )}
         {step === 'resolve' && (
           <div className="ct-resolve">
-            <p className="small">A resolved complaint says how it ended, what it cost and what kind it was. Filled in already where the complaint has it.</p>
-            {fields.map((f) => <Ask key={f.key} field={f} value={answers[f.key] || ''} missing={missing.includes(f.key)} hint={HINTS[f.key]} onChange={(v) => setAnswers({ ...answers, [f.key]: v })} />)}
+            <p className="small wide">A resolved complaint says what we offered, how it ended, what it cost and what kind it was. Filled in already where the complaint has it.</p>
+            {fields.map((f) => <Ask key={f.key} field={f} value={answers[f.key] || ''} missing={missing.includes(f.key)} hint={hintFor(f.key)} onChange={(v) => answer(f.key, v)} />)}
+          </div>
+        )}
+        {step === 'propose' && (
+          <div className="ct-resolve">
+            <p className="small wide">Moving to <b>{pending}</b>. Before it moves on, say what we offered the client, so anyone opening this complaint knows.</p>
+            {proposeFields.map((f) => <Ask key={f.key} field={f} value={answers[f.key] || ''} missing={proposeMissing.includes(f.key)} hint={f.key === 'proposed_solution' ? 'one line' : undefined} onChange={(v) => answer(f.key, v)} />)}
           </div>
         )}
         {error && <div className="error small">{error}</div>}
         <div className="actions end">
-          {step === 'resolve' && <button type="button" className="link" disabled={saving} onClick={() => setStep('choose')}>Back</button>}
+          {(step === 'resolve' || step === 'propose') && <button type="button" className="link" disabled={saving} onClick={() => setStep('choose')}>Back</button>}
           <button type="button" className="secondary" disabled={saving} onClick={onClose}>Cancel</button>
-          {step === 'ours' && <button type="button" disabled={saving || !ours} onClick={() => onSave({ status: ours })}>{saving ? 'Saving…' : 'Save status'}</button>}
+          {step === 'ours' && <button type="button" disabled={saving || !ours} onClick={() => moveTo(ours)}>{saving ? 'Saving…' : 'Save status'}</button>}
+          {step === 'propose' && <button type="button" disabled={saving || proposeMissing.length > 0} onClick={() => onSave({ status: pending, ...changed(proposeKeys) })}>{saving ? 'Saving…' : 'Save status'}</button>}
           {step === 'resolve' && <button type="button" disabled={saving || missing.length > 0} title={missing.length ? 'Answer the ones marked first' : undefined} onClick={resolve}>{saving ? 'Closing…' : missing.length ? `${missing.length} left to answer` : 'Close complaint'}</button>}
         </div>
       </div>
@@ -178,6 +224,20 @@ export function DeletedBanner({ record, canRestore, days }: { record: ComplaintR
   );
 }
 
+/** What was filled in from the visit when the complaint was made, so someone checks it. */
+export function PrefilledNote({ record, meta }: { record: ComplaintRecord; meta: TrackerMeta }) {
+  const p = prefilledOf(record);
+  if (!p || record.status === CLOSED) return null;
+  const labels = p.keys.map((k) => meta.fields.find((f) => f.key === k)?.label || k).join(', ');
+  const day = new Date(`${p.visit_date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return (
+    <p className="ct-prefilled small" role="note">
+      <b>Filled in from {p.guess ? `the client's latest visit (${day})` : `the visit on ${day}`}:</b> {labels}.{' '}
+      {p.guess ? 'Change them if this complaint is about a different visit.' : 'Check they are right.'}
+    </p>
+  );
+}
+
 /** Under the title while the basics are missing: what to fill, each one a jump to its field. */
 export function StillNeeded({ record, meta }: { record: ComplaintRecord; meta: TrackerMeta }) {
   const missing = missingBasics(record, meta.create_fields);
@@ -220,7 +280,7 @@ export function NewComplaintGuided({ meta, onCancel, onMade }: { meta: TrackerMe
   return (
     <form className="card ct-new" onSubmit={(e) => { e.preventDefault(); if (ready && !make.isPending) make.mutate(); }}>
       <div className="ct-new-grid">
-        <label className="ct-new-customer"><span>Customer <span className="ct-close-tag">needed</span></span>
+        <label className="ct-new-customer"><span>Customer<Req kind="now" /></span>
           {contact ? (
             <span className="ct-linked">{contact.name} <span className="muted small">· linked</span> <button type="button" className="link small" onClick={() => { setContact(null); setCustomer(contact.name); }}>Change</button></span>
           ) : (
@@ -239,7 +299,7 @@ export function NewComplaintGuided({ meta, onCancel, onMade }: { meta: TrackerMe
             </>
           )}
         </label>
-        <label><span>Complaint Type <span className="ct-close-tag">needed</span></span>
+        <label><span>Complaint Type<Req kind="now" /></span>
           <select value={type} onChange={(e) => setType(e.target.value)}>
             <option value="">Choose…</option>
             {types.map((o) => <option key={o}>{o}</option>)}
@@ -248,8 +308,9 @@ export function NewComplaintGuided({ meta, onCancel, onMade }: { meta: TrackerMe
         <label><span>Original Service Date <span className="ct-close-tag">optional</span></span>
           <input type="date" value={service} onChange={(e) => setService(e.target.value)} />
         </label>
-        <label className="ct-new-wide"><span>What happened <span className="ct-close-tag">needed</span></span>
-          <textarea rows={2} value={notes} placeholder="In a line or two, what the client is unhappy about" onChange={(e) => setNotes(e.target.value)} />
+        <label className="ct-new-wide"><span>What happened<Req kind="now" /></span>
+          <textarea rows={3} value={notes} placeholder={PROMPTS.complaint_notes} onChange={(e) => setNotes(e.target.value)} />
+          {tooShort('complaint_notes', notes) && <span className="ct-short">{SHORT_NUDGE}</span>}
         </label>
         <label className="ct-new-wide"><span>Title <span className="ct-close-tag">optional</span></span>
           <input value={title} placeholder={titleFor('', name) || 'Complaint for the customer'} onChange={(e) => setTitle(e.target.value)} />
@@ -257,7 +318,7 @@ export function NewComplaintGuided({ meta, onCancel, onMade }: { meta: TrackerMe
       </div>
       {make.error && <div className="error small">{(make.error as Error).message}</div>}
       <div className="actions end">
-        <span className="muted small">Cleaner, booking and the rest are filled in on the complaint.</span>
+        <span className="muted small"><Req kind="now" /> needed. The cleaner, frequency and location are filled in from the visit where Launch27 has it.</span>
         <button type="button" className="secondary" onClick={onCancel}>Cancel</button>
         <button type="submit" disabled={!ready || make.isPending}>{make.isPending ? 'Creating…' : 'Create complaint'}</button>
       </div>
