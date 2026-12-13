@@ -224,6 +224,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       portal: { name: config.portalName || 'UrbanMop', links: config.portalLinks || [] },
       ringcentral: config.ringcentralClientId ? { clientId: config.ringcentralClientId, appServer: config.ringcentralServer || null, record: config.ringcentralRecord !== false } : null,
       holidays: await many(db, "SELECT to_char(day,'YYYY-MM-DD') AS day, name FROM holidays ORDER BY day"),
+      // How the first text in a conversation starts (Support settings > Channels); '' is off.
+      sms_opener: (await getSettings(db)).sms_opener || '',
     });
   }));
 

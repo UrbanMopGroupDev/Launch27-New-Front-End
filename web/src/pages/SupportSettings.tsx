@@ -8,7 +8,7 @@ import { ago, useInboxMe, useMeta } from '../inbox/util';
 import { DurationInput, Switch } from '../inbox/settingsUi';
 import { formatMinutes } from '../lib/routingRules';
 import { RulesEditor } from './RoutingRules';
-import { SmsPanel } from '../inbox/SmsPanel';
+import { SmsPanel, TextOpener } from '../inbox/SmsPanel';
 import { MySignature, SenderName } from '../inbox/EmailSettings';
 import { KustomerMigrationPanel } from '../inbox/KustomerMigrationPanel';
 import { BrandsSettings } from '../brands/BrandsSettings';
@@ -483,6 +483,7 @@ function ChannelsPanel({ isAdmin, canEdit }: { isAdmin: boolean; canEdit: boolea
       )}
       {email.state === 'live' && !email.accounts.length && <p className="muted small">Waiting for the first mailbox check (runs every minute).</p>}
       <SmsPanel sms={sms} isAdmin={isAdmin} />
+      <section className="card"><TextOpener canEdit={canEdit} /></section>
     </>
   );
 }

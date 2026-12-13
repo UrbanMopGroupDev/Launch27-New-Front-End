@@ -37,6 +37,10 @@ export const DEFAULT_SETTINGS = {
   // The name customers see on our emails ("UrbanMop Residential <info@…>"). Empty: the
   // EMAIL_FROM_NAME setting on the server (else "UrbanMop").
   email_from_name: '',
+  // How the first text we send in a conversation starts: filled into the reply box for the
+  // agent to carry on from (they can change or delete it). {{first_name}} is the person's
+  // first name, {{my_first_name}} the agent's. Empty: no opener.
+  sms_opener: "Hi {{first_name}}, it's {{my_first_name}} from UrbanMop. ",
 };
 
 export const SETTINGS_EDITORS = ['everyone', 'supervisors', 'admins'];
@@ -136,6 +140,12 @@ export function validateSettings(patch) {
       const name = String(v ?? '').replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim();
       if (name.length > 60) throw new Error('The sender name can be up to 60 characters');
       out[k] = name;
+    } else if (k === 'sms_opener') {
+      // One line, kept short: it is the start of a text message. A trailing space stays so
+      // the agent types straight on.
+      const opener = String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/^\s+/, '').replace(/\s+$/, ' ');
+      if (opener.trim().length > 120) throw new Error('The text opener can be up to 120 characters');
+      out[k] = opener.trim() ? opener : '';
     } else if (k === 'settings_editors') {
       if (!SETTINGS_EDITORS.includes(v)) throw new Error('settings_editors must be everyone, supervisors or admins');
       out[k] = v;

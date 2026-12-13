@@ -2763,3 +2763,5 @@ a.rep-factor:hover b { text-decoration: underline; }
 .person-name { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--text); display: inline-flex; align-items: baseline; gap: 8px; }
 .person-name-input { font-weight: 600; padding: 3px 6px; min-height: 0; width: min(240px, 100%); }
 .tl-msg.email .tl-meta:empty { display: none; }
+.text-opener-input { width: min(360px, 100%); }
+.text-opener code { font-size: 12px; background: #f1f3f5; border-radius: 4px; padding: 0 4px; }
