@@ -2626,6 +2626,45 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-grade.high { color: var(--ok); }
 .ct-grade.medium { color: var(--warn-ink); }
 .ct-grade.low { color: var(--muted); }
+/* Guided tracker: the status as the one thing to read, the Update status and Delete dialogs,
+   what is still needed, and the left menu in sections. */
+.ct-status { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 12px; background: #e8f0fe; color: var(--accent); white-space: nowrap; }
+.ct-status.waiting { background: #fff4e5; color: var(--warn); }
+.ct-status.closed { background: var(--ok-soft, #dcfce7); color: var(--ok, #15803d); }
+.ct-status.deleted { background: #fde8e8; color: var(--danger); }
+.ct-view-group + .ct-view-group { margin-top: 10px; }
+.ct-view-group-title { font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 8px 2px; text-transform: uppercase; letter-spacing: 0.04em; }
+.ct-dialog { width: min(600px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
+.ct-dialog h2 { margin: 0 0 4px; }
+.ct-dialog p { margin: 0 0 10px; }
+.ct-choices { display: grid; gap: 8px; margin-bottom: 12px; }
+.ct-choice { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; justify-items: start; text-align: left; width: 100%; padding: 10px 12px; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong, #cbd5e1); border-radius: 8px; font: inherit; }
+.ct-choice b { font-size: 15px; }
+.ct-choice:hover:not(:disabled), .ct-choice.picked { border-color: var(--accent); background: #f6f9ff; }
+.ct-ours { display: grid; gap: 6px; padding: 2px 4px 4px 14px; border-left: 3px solid var(--accent); margin-left: 6px; }
+.ct-ours label { font-weight: normal; }
+.ct-resolve { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin-bottom: 12px; }
+.ct-resolve > p, .ct-resolve > .ct-ask.wide { grid-column: 1 / -1; }
+@media (max-width: 560px) { .ct-resolve { grid-template-columns: 1fr; } }
+.ct-ask { display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
+.ct-ask .muted { font-weight: normal; }
+.ct-ask.missing select, .ct-ask.missing input, .ct-ask.missing textarea { border-color: var(--warn); background: #fffdf5; }
+.ct-delete-what { border-left: 3px solid var(--danger); background: #fdf5f5; border-radius: 0 6px 6px 0; padding: 8px 12px; margin: 8px 0 12px; }
+button.link.ct-delete { color: var(--danger); margin-left: 6px; }
+.ct-deleted { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #fdecea; color: var(--danger-ink, #991b1b); border-radius: 8px; padding: 10px 14px; margin: 8px 0 12px; }
+.ct-deleted-error { font-weight: 600; }
+.ct-still { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: #fff8e6; border: 1px solid #f3dfa5; border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13px; }
+.ct-still-item { background: #fff; color: var(--text); border: 1px solid #e5c76b; border-radius: 12px; padding: 2px 10px; font-size: 12.5px; }
+.ct-still-item:hover { border-color: var(--warn); }
+.ct-basic input, .ct-basic select, .ct-basic textarea { border-color: #e5c76b; background: #fffdf5; }
+.ct-panel-left { margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--warn-ink, #92400e); background: var(--warn-soft, #fef3c7); padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+fieldset.ct-panels { border: 0; margin: 0; padding: 0; min-width: 0; }
+.ct-new-grid { display: grid; grid-template-columns: 2fr 1.4fr 1fr; gap: 10px 14px; }
+.ct-new-grid .ct-new-wide { grid-column: 1 / -1; }
+.ct-new-grid .assign-list { margin: 2px 0 0; border: 1px solid var(--border); border-radius: 8px; padding: 4px; background: var(--panel); }
+.ct-new-grid .assign-item { justify-content: flex-start; text-align: left; width: 100%; }
+.ct-new-grid input, .ct-new-grid select, .ct-new-grid textarea { width: 100%; }
+@media (max-width: 900px) { .ct-new-grid { grid-template-columns: 1fr; } }
 .ct-close-tag { margin-left: 6px; font-size: 11px; color: var(--muted); font-weight: normal; }
 .ct-needs input, .ct-needs select { outline: 2px solid var(--danger); outline-offset: 1px; }
 .cmp-offers { margin: 0; padding-left: 18px; }

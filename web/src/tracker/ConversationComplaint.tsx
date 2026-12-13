@@ -14,7 +14,7 @@ export function ComplaintButtons({ detail }: { detail: ConversationDetail }) {
   const c = detail.conversation;
   const key = ['tracker', 'conversation', c.id];
   const linked = useQuery({ queryKey: key, queryFn: () => tracker.forConversation(c.id), staleTime: 15_000 });
-  const open = linked.data?.complaints.find((r) => r.state !== 'done');
+  const open = linked.data?.complaints.find((r) => r.open ?? r.state !== 'done');
   const open_ = useMutation({
     mutationFn: async () => {
       if (open) return open.id;

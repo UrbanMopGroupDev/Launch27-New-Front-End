@@ -287,6 +287,10 @@ export function loadConfig(env = process.env) {
     kustomerComplaintKlass: env.KUSTOMER_COMPLAINT_KLASS || null,
     // Complaints tracker: days after a visit that its Launch27 rating link still works.
     trackerExtras: truthy(env.TRACKER_EXTRAS), // complaint tracker beyond Kustomer: playbook card, What we did, credits, closing rules
+    // Complaint tracking, guided (docs/complaint-tracker.md): one status with an "Update status" question in place of
+    // Mark done, Delete with restore, and what a complaint needs to be created and to be resolved. On in dev and QA;
+    // production stays Kustomer's tracker until TRACKER_GUIDED=1.
+    trackerGuided: env.TRACKER_GUIDED === undefined || env.TRACKER_GUIDED === '' ? !isProd : truthy(env.TRACKER_GUIDED),
     // Complaint engine demo (made-up numbers, prewritten replies): dev and QA only, never production. COMPLAINT_ENGINE_DEMO=0 hides it.
     complaintEngineDemo: !isProd && (env.COMPLAINT_ENGINE_DEMO === undefined || env.COMPLAINT_ENGINE_DEMO === '' ? true : truthy(env.COMPLAINT_ENGINE_DEMO)),
     // Scheduling planner and Dispatch board (docs/short-a-cleaner.md): a booking of `two` hours or longer calls for

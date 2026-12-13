@@ -8,7 +8,8 @@ export interface TrackerMeta {
   fields: TrackerField[];
   panels: { key: string; label: string }[];
   statuses: string[];
-  views: { slug: string; name: string; kind: 'complaints' | 'conversations'; columns: { key: string; label: string }[] }[];
+  views: { slug: string; name: string; kind: 'complaints' | 'conversations'; group?: string; columns: { key: string; label: string }[] }[];
+  view_groups?: { key: string; label: string }[];
   sync_minutes: number;
   columns: { key: string; label: string }[];
   rating_days: number;
@@ -20,6 +21,12 @@ export interface TrackerMeta {
   extras: boolean;
   // The Complaint engine demo (dev and QA only): prewritten replies on each complaint.
   engine?: boolean;
+  // Guided tracker (TRACKER_GUIDED): Update status in place of Mark done, Delete with restore,
+  // and the fields a complaint needs to be created and to be resolved.
+  guided?: boolean;
+  create_fields?: string[];
+  resolve_fields?: string[];
+  restore_days?: number;
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
 // One complaint. The picklist and text fields are keyed by TrackerField.key.
@@ -43,6 +50,9 @@ export interface ComplaintRecord {
   created_by_name?: string | null;
   conversation_subject?: string | null;
   conversation_channel?: string | null;
+  deleted_at?: string | null;
+  deleted_by?: number | null;
+  deleted_by_name?: string | null;
   [field: string]: string | number | null | undefined;
 }
 export interface ComplaintComment { id: number; body: string; created_at: string; author_id: number | null; author: string | null }
@@ -63,7 +73,7 @@ export interface PositiveFeedback {
   owner: string | null;
 }
 export interface LoadStatus { connected: boolean; sync_minutes: number; auto?: boolean; running: boolean; started_at: string | null; finished_at: string | null; error: string | null; result: null | { seen: number; loaded: number; unchanged?: number; kept_as_edited: number; comments: number; linked_conversation: number; linked_contact: number; linked?: { users: number; cleaners: number } } }
-export interface ConversationComplaints { complaints: Pick<ComplaintRecord, 'id' | 'title' | 'state'>[]; positive: { conversation_id: number; flagged_at: string; done_at: string | null } | null }
+export interface ConversationComplaints { complaints: (Pick<ComplaintRecord, 'id' | 'title' | 'state'> & { open?: boolean })[]; positive: { conversation_id: number; flagged_at: string; done_at: string | null } | null }
 
 // What has kept clients before for this kind of complaint (the Complaint playbook).
 export interface GuidanceOption { rung: string; name: string; saved: number | null; decided: number; avg_cost: number | null; n: number }
@@ -211,6 +221,8 @@ export const tracker = {
   credits: () => call<{ credits: CustomerCredit[]; open: number; open_total: number }>('GET', '/tracker/credits'),
   setCredit: (id: number, body: { action: 'redeem' | 'void' | 'reopen'; booking_id?: string }) => call<CustomerCredit>('POST', `/tracker/credits/${id}`, body),
   create: (body: ComplaintPatch) => call<ComplaintDetail>('POST', '/tracker/complaints', body),
+  remove: (id: number) => call<{ id: number; deleted: boolean }>('DELETE', `/tracker/complaints/${id}`),
+  restore: (id: number) => call<ComplaintDetail>('POST', `/tracker/complaints/${id}/restore`),
   patch: (id: number, body: ComplaintPatch) => call<ComplaintDetail>('PATCH', `/tracker/complaints/${id}`, body),
   bulk: (ids: number[], patch: ComplaintPatch) => call<{ updated: number }>('POST', '/tracker/complaints/bulk', { ids, patch }),
   comment: (id: number, body: string) => call<ComplaintComment>('POST', `/tracker/complaints/${id}/comments`, { body }),
