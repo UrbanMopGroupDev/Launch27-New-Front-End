@@ -680,7 +680,6 @@ label.check, label.inline { flex-direction: row; align-items: center; gap: 6px; 
 .tl-msg.in { align-self: flex-start; }
 .tl-msg.out { align-self: flex-end; background: #eaf1fe; border-color: #c9dafc; }
 .tl-msg.note { align-self: center; max-width: 90%; background: #fffbe6; border-color: #f0e2a0; }
-.tl-msg.call { align-self: center; background: #f4f6f8; }
 .tl-msg .pre { margin: 0; }
 .tl-meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .tl-event { align-self: center; font-size: 12px; color: var(--muted); text-align: center; }
@@ -975,7 +974,7 @@ button.wide { width: 100%; margin-top: 8px; }
 }
 
 /* ---------- Omnichannel inbox ---------- */
-.workspace { grid-template-columns: 340px minmax(0, 1fr) 340px; }
+.workspace { position: relative; grid-template-columns: var(--ws-left, 340px) minmax(0, 1fr) var(--ws-right, 340px); }
 .ws-views { padding: 12px 10px 6px; gap: 6px; }
 .ws-views .view { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 10px; border-radius: 8px; color: var(--text-2); border: 1px solid var(--border); background: var(--panel); font-weight: 500; }
 .ws-views .view:hover { background: #f3f4f6; }
@@ -1010,7 +1009,6 @@ button.wide { width: 100%; margin-top: 8px; }
 .tl-msg.out .delivery.bad { color: #fde68a; }
 .tl-msg.out a { color: #fff; }
 .tl-msg.note { margin: 0 auto; max-width: 760px; width: 100%; border: 1px dashed #f59e0b; background: #fffbeb; color: #78350f; border-radius: 12px; }
-.tl-msg.call { margin: 0 auto; border-radius: 12px; background: var(--panel); }
 .tl-meta { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 6px; }
 .tl-msg.note .tl-meta { margin: 0 0 4px; color: #92400e; font-weight: 600; }
 .tl-subject { font-weight: 600; margin-bottom: 4px; }
@@ -2329,13 +2327,13 @@ a.rep-factor:hover b { text-decoration: underline; }
 /* ---- Conversation view and work list (from the BookingKoala front end): whole-person
    timeline, long-message previews, email file cards, New conversation, list tabs, day
    groups, Select and mark done, foldable details panel, phone person view. ---- */
-.workspace.side-hidden { grid-template-columns: 340px minmax(0, 1fr) 40px; }
+.workspace.side-hidden { grid-template-columns: var(--ws-left, 340px) minmax(0, 1fr) 40px; }
 .ws-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 2; background: var(--panel); }
 .ws-side-toggle { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--text-2); cursor: pointer; }
 .ws-side-toggle:hover { background: #f3f4f6; border-color: var(--border); }
 .workspace.side-hidden .ws-right { display: flex; justify-content: center; padding-top: 6px; overflow: hidden; }
 @media (max-width: 1200px) {
-  .workspace, .workspace.side-hidden { grid-template-columns: 320px minmax(0, 1fr); }
+  .workspace, .workspace.side-hidden { grid-template-columns: var(--ws-left, 320px) minmax(0, 1fr); }
   .workspace.side-hidden .ws-right { display: none; }
 }
 .tl-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--border); }
@@ -2683,7 +2681,8 @@ a.rep-factor:hover b { text-decoration: underline; }
 /* The person's timeline in a conversation: a rail of channel icons, a card per conversation,
    the open one expanded in its place (inbox/PersonTimeline.tsx). */
 .timeline.ptl { gap: 10px; padding-top: 14px; }
-.timeline.ptl > * { max-width: 820px; }
+/* The timeline fills the column, edge to edge with the reply box under it. */
+.timeline.ptl > * { max-width: none; }
 .ptl-head { display: grid; gap: 10px; }
 .ptl-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ptl-filters .filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
@@ -2726,7 +2725,7 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ptl-min svg { transform: rotate(90deg); }
 .ptl-min:hover { background: var(--bg); }
 .ptl-thread { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.ptl-thread .tl-msg { max-width: min(78%, 560px); }
+.ptl-thread .tl-msg { max-width: min(78%, 720px); }
 .ptl-thread .tl-msg.in { background: var(--bg); }
 .ptl-thread .tl-msg.note, .ptl-thread .tl-msg.email { max-width: 100%; width: 100%; }
 .tl-msg.email { border-radius: 10px; }
@@ -2763,3 +2762,27 @@ a.rep-factor:hover b { text-decoration: underline; }
 .person-name { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--text); display: inline-flex; align-items: baseline; gap: 8px; }
 .person-name-input { font-weight: 600; padding: 3px 6px; min-height: 0; width: min(240px, 100%); }
 .tl-msg.email .tl-meta:empty { display: none; }
+.text-opener-input { width: min(360px, 100%); }
+.text-opener code { font-size: 12px; background: #f1f3f5; border-radius: 4px; padding: 0 4px; }
+
+/* A call in the thread: one plain line, dark on white, the same whichever way the call went. */
+.tl-call { align-self: center; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; width: auto; max-width: 100%; padding: 8px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--text); font-size: 13px; }
+.timeline > .tl-call, .ptl-thread > .tl-call { width: auto; margin-left: auto; margin-right: auto; }
+.tl-call .icon { color: #b91c1c; }
+.tl-call b { font-weight: 600; }
+.tl-call-by { color: var(--text-2); }
+
+/* Drag the edge of the conversation list or of the details panel to resize it. */
+.ws-resizer { position: absolute; top: 0; bottom: 0; z-index: 6; width: 9px; cursor: col-resize; touch-action: none; }
+.ws-resizer.left { left: calc(var(--ws-left, 340px) - 5px); }
+.ws-resizer.right { right: calc(var(--ws-right, 340px) - 5px); }
+.ws-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; border-radius: 2px; background: transparent; transition: background .12s; }
+.ws-resizer:hover::after, .ws-resizer.dragging::after, .ws-resizer:focus-visible::after { background: var(--accent); }
+.ws-resizer:focus-visible { outline: none; }
+body.ws-resizing { cursor: col-resize; user-select: none; }
+body.ws-resizing iframe { pointer-events: none; }
+@media (max-width: 1200px) {
+  .ws-resizer.right { display: none; }
+  .ws-resizer.left { left: calc(var(--ws-left, 320px) - 5px); }
+}
+@media (max-width: 760px) { .ws-resizer { display: none; } }

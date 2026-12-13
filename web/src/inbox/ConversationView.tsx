@@ -10,6 +10,7 @@ import { useActiveTeams } from '../hooks';
 import { useContactConversations } from './Customer360';
 import { ConvCard, OpenCard, TimelineFilters, VisitRows } from './PersonTimeline';
 import { emailDetails } from './fullEmail';
+import { isFirstText, textOpener } from './opener';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 
 export interface ComposerHandle {
@@ -299,8 +300,10 @@ function renderMessage(m: Message, showSubject = true) {
         }
         if (m.kind === 'call') {
           return (
-            <div key={m.id} className={`tl-msg call ${m.direction}`}>
-              <div className="tl-meta"><Icon name="voice" size={13} /> {m.body} · {fmtTime(m.created_at)}</div>
+            <div key={m.id} className="tl-call">
+              <Icon name="voice" size={14} />
+              <b>{m.body}</b>
+              <span className="tl-call-by">{m.direction === 'out' && m.author_name ? `${m.author_name} · ` : ''}{fmtTime(m.created_at)}</span>
               {m.meta?.recording_url && <a href={String(m.meta.recording_url)} target="_blank" rel="noreferrer" className="small">Recording</a>}
             </div>
           );
@@ -477,7 +480,7 @@ function FullEmail({ m }: { m: Message }) {
               <dt>Sent at</dt><dd>{d.sentAt}</dd>
             </dl>
             <div className="full-email-body">
-              {d.previewOnly && <div className="notice small">Kustomer handed over only the first part of this email. The whole email is still in Kustomer.</div>}
+              {d.previewOnly && <div className="notice small">This email is longer than Kustomer hands over, so it stops partway. The whole email is still in Kustomer.</div>}
               <div className="pre">{d.text}</div>
               <EmailFiles m={m} />
             </div>
@@ -571,6 +574,22 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   const hasFiles = (e: React.DragEvent) => [...(e.dataTransfer?.types || [])].includes('Files');
   const area = useRef<HTMLTextAreaElement>(null);
 
+  // Text opener: the first text we send in a conversation starts with who is writing ("Hi Ada,
+  // it's Grace from UrbanMop."), put in the box for the agent to carry on from. Later texts have
+  // none. It is offered once: after the agent types (or clears it) the box is theirs.
+  const me = useInboxMe();
+  const opener = textOpener(meta.data?.sms_opener, { contactFirstName: firstName(detail.contact), agentName: me.data?.name });
+  const openerDue = !!opener && mode === 'reply' && channel === 'sms' && isFirstText(detail.messages, c.id);
+  const [typed, setTyped] = useState(() => !!text);
+  // Only the opener, nothing written yet: counts as an empty box (no draft kept, nothing to send).
+  const onlyOpener = !!opener && text.trim() === opener.trim();
+  useEffect(() => {
+    if (openerDue && !typed && !text) {
+      setText(opener);
+      requestAnimationFrame(() => area.current?.setSelectionRange(opener.length, opener.length));
+    } else if (!openerDue && !typed && onlyOpener) setText(''); // moved to email or a note: it was for a text
+  }, [openerDue, typed, text, opener, onlyOpener]);
+
   // A conversation just started from "New conversation": the cursor is already in the reply box.
   useEffect(() => {
     if (startedEmpty) area.current?.focus();
@@ -579,23 +598,24 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
 
   useImperativeHandle(ref, () => ({
     insert: (t: string) => {
-      setText((cur) => (cur ? `${cur}${cur.endsWith(' ') ? '' : ' '}${t}` : t));
+      setText((cur) => (cur && !(opener && cur.trim() === opener.trim()) ? `${cur}${cur.endsWith(' ') ? '' : ' '}${t}` : t));
+      setTyped(true);
       setMode('reply');
       area.current?.focus();
     },
   }));
   useEffect(() => {
-    drafts.set(key, text);
-  }, [key, text]);
+    drafts.set(key, onlyOpener && !typed ? '' : text);
+  }, [key, text, onlyOpener, typed]);
   const savedDraft = useRef(c.draft || '');
   useEffect(() => {
-    if (!startedEmpty || mode !== 'reply' || text === savedDraft.current) return;
+    if (!startedEmpty || mode !== 'reply' || text === savedDraft.current || (onlyOpener && !typed)) return;
     const t = setTimeout(() => {
       savedDraft.current = text;
       inbox.saveDraft(c.id, text).catch(() => {});
     }, 800);
     return () => clearTimeout(t);
-  }, [startedEmpty, mode, text, c.id]);
+  }, [startedEmpty, mode, text, c.id, onlyOpener, typed]);
 
   const kind = channel === 'email' ? 'email' : 'phone';
   const targets = (detail.contact?.identities || []).filter((i) => i.kind === kind);
@@ -622,7 +642,12 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   }, [slash, meta.data, channel]);
   const pick = (body: string) => {
     const filled = fillTemplate(body, { first_name: firstName(detail.contact) });
-    setText((cur) => cur.replace(/(^|\s)\/\w*$/, `$1${filled}`));
+    // A saved reply brings its own greeting: it replaces an opener nothing was added to.
+    setText((cur) => {
+      const before = cur.replace(/(^|\s)\/\w*$/, '');
+      return opener && before.trim() === opener.trim() ? filled : cur.replace(/(^|\s)\/\w*$/, `$1${filled}`);
+    });
+    setTyped(true);
     area.current?.focus();
   };
 
@@ -641,6 +666,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
         sendKey.current = null;
       }
       setText('');
+      setTyped(true);
       setCc('');
       setShowCc(false);
       setFiles([]);
@@ -708,6 +734,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           placeholder={mode === 'note' ? 'Only your team sees this. @name to notify someone.' : 'Write a reply…'}
           onChange={(e) => {
             sendKey.current = null; // edited: a new message
+            setTyped(true);
             setText(e.target.value);
           }}
           onPaste={(e) => {
@@ -716,7 +743,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
             if (pasted.length && !attachLocked && mode === 'reply') { e.preventDefault(); addFiles(pasted.map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ')}.png`, { type: f.type }) : f))); }
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && !busy && !optedOut && !emailLocked) send();
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && !(mode === 'reply' && onlyOpener) && !busy && !optedOut && !emailLocked) send();
           }}
         />
         {!!canned.length && (
@@ -768,7 +795,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           )}
           {!text && <span className="composer-keys"> Type <span className="kbd">/</span> for saved replies · <span className="kbd">Ctrl</span>+<span className="kbd">Enter</span> to send</span>}
         </span>
-        <button disabled={busy || !text.trim() || !!optedOut || emailLocked || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
+        <button disabled={busy || !text.trim() || (mode === 'reply' && onlyOpener) || !!optedOut || emailLocked || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && onlyOpener ? 'Write your message after the opener' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
           {mode !== 'note' && <Icon name="send" />}
           {busy ? (mode === 'reply' && channel === 'email' && files.length ? `Sending ${files.length} file${files.length === 1 ? '' : 's'}…` : 'Saving…') : mode === 'note' ? 'Add note' : 'Send'}
         </button>

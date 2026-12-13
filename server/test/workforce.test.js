@@ -130,6 +130,11 @@ describe('workforce: statuses, teams, capacity, routing modes', () => {
   test('settings and capacity validation', () => {
     assert.deepEqual(validateSettings({ auto_offline_idle_minutes: '20', assign_on_reply: 0 }), { auto_offline_idle_minutes: 20, assign_on_reply: false });
     assert.throws(() => validateSettings({ nope: 1 }), /Unknown setting/);
+    // Text opener: one line, a trailing space kept so the agent types straight on; empty is off.
+    assert.deepEqual(validateSettings({ sms_opener: "  Hi {{first_name}},\nit's {{my_first_name}}.   " }), { sms_opener: "Hi {{first_name}}, it's {{my_first_name}}. " });
+    assert.deepEqual(validateSettings({ sms_opener: '   ' }), { sms_opener: '' });
+    assert.throws(() => validateSettings({ sms_opener: 'x'.repeat(121) }), /up to 120/);
+    assert.match(DEFAULT_SETTINGS.sms_opener, /\{\{first_name\}\}.*\{\{my_first_name\}\}/);
     assert.throws(() => validateSettings({ reopen_window_hours: -1 }), /0 or more/);
     assert.deepEqual(normalizeCapacity({ sms: '4', chat: '' }), { sms: 4 });
     assert.throws(() => normalizeCapacity({ email: 500 }), /0–99/);

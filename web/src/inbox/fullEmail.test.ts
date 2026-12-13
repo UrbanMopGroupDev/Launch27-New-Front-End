@@ -26,8 +26,11 @@ describe('full email', () => {
     expect(d.from).toBe('Grace Sample <info@example.com>');
   });
 
-  it('says when Kustomer gave only the first part', () => {
-    expect(emailDetails({ ...base, meta: { source: 'kustomer', preview_only: true } }).previewOnly).toBe(true);
+  it('says Kustomer gave only the first part when the email is at Kustomer\'s limit, not for a short one', () => {
+    const kustomer = { source: 'kustomer', preview_only: true };
+    expect(emailDetails({ ...base, body: 'x'.repeat(10240), meta: kustomer }).previewOnly).toBe(true);
+    // Every email from Kustomer carries the mark; a short one came over whole.
+    expect(emailDetails({ ...base, meta: kustomer }).previewOnly).toBe(false);
     expect(emailDetails(base).previewOnly).toBe(false);
   });
 });

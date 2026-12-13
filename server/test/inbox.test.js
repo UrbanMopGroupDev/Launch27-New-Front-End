@@ -271,6 +271,38 @@ describe('inbox service', () => {
     const dup = await db.tx((q) => svc.logCall(q, agent, { call_id: 'c2', direction: 'inbound', from: '613-555-0144', to: '613-691-9880', result: 'answered' }));
     assert.ok(dup.duplicate);
   });
+
+  test('a call is its own conversation: never filed in the person\'s text or email, and a callback joins the missed call', async () => {
+    const text = await ingest({ channel: 'sms', from: '613-555-0166', to: UM.smsOttawa, body: 'Can someone call me about Friday?', at: t0 });
+    const before = await conv(text.conversationId);
+    assert.ok(before.awaiting_reply_since);
+    // Calling them while their text is open starts a call conversation; the text is left as it was.
+    const out = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-1', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'no_answer', started_at: at(1).toISOString() }));
+    assert.notEqual(out.conversationId, text.conversationId);
+    const callConv = await conv(out.conversationId);
+    assert.equal(callConv.channel, 'voice');
+    assert.equal(Number(callConv.contact_id), Number(before.contact_id));
+    assert.equal(Number(callConv.owner_id), Number(agent.id));
+    assert.equal(callConv.last_preview, 'Outbound call, no answer');
+    const after = await conv(text.conversationId);
+    assert.equal(String(after.awaiting_reply_since), String(before.awaiting_reply_since));
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND kind = 'call'", [text.conversationId])).rows[0].n, 0);
+    // They call back and nobody picks up: the same call conversation, now waiting on us.
+    const missed = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-2', direction: 'inbound', from: '613-555-0166', to: '613-691-9880', result: 'missed', started_at: at(2).toISOString() }));
+    assert.equal(missed.conversationId, out.conversationId);
+    assert.ok((await conv(out.conversationId)).sla_due_at);
+    // Our callback reaches them: same conversation, clock stopped.
+    const back = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-3', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'answered', duration_seconds: 200, started_at: at(3).toISOString() }));
+    assert.equal(back.conversationId, out.conversationId);
+    assert.equal((await conv(out.conversationId)).sla_due_at, null);
+    assert.equal((await conv(out.conversationId)).last_preview, 'Outbound call, answered, 3 min');
+    // Once that one is done, the next call starts a new conversation.
+    await db.query("UPDATE conversations SET status = 'done', done_at = now() WHERE id = $1", [out.conversationId]);
+    const next = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-4', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'answered', duration_seconds: 20, started_at: at(4).toISOString() }));
+    assert.notEqual(next.conversationId, out.conversationId);
+    assert.notEqual(next.conversationId, text.conversationId);
+    assert.equal((await conv(next.conversationId)).last_preview, 'Outbound call, answered, under a minute');
+  });
 });
 
 describe('/api end to end', () => {

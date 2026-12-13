@@ -69,6 +69,7 @@ export interface WorkspaceSettings {
   alert_on_long_away: boolean;
   settings_editors: SettingsEditors;
   email_from_name: string;
+  sms_opener: string;
 }
 export type SettingsEditors = 'everyone' | 'supervisors' | 'admins';
 
@@ -577,6 +578,8 @@ export interface Meta {
   portal?: { name: string; links: { name: string; url: string }[] };
   ringcentral: { clientId: string; appServer: string | null; record?: boolean } | null;
   holidays: { day: string; name: string }[];
+  /** How the first text in a conversation starts; '' is off. */
+  sms_opener?: string;
 }
 
 export interface Counts {

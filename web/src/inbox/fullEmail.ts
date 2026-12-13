@@ -12,9 +12,13 @@ export interface EmailDetails {
   sentAt: string;
   /** The whole email: with the quoted history when the email carried one. */
   text: string;
-  /** Kustomer handed over only the first part of this email. */
+  /** Kustomer handed over only the first part of this email: it was longer than Kustomer gives. */
   previewOnly: boolean;
 }
+
+// Kustomer's API gives an email's text up to this many characters (checked on the real account
+// with "Check email text"). A shorter email came over whole; one at the limit was cut there.
+export const KUSTOMER_TEXT_LIMIT = 10240;
 
 const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean) : []);
 
@@ -37,6 +41,6 @@ export function emailDetails(m: Message): EmailDetails {
     subject: m.subject || '',
     sentAt: sentAtLabel(m.created_at),
     text: full || m.body || '',
-    previewOnly: meta.preview_only === true,
+    previewOnly: meta.preview_only === true && (m.body || '').length >= KUSTOMER_TEXT_LIMIT - 200,
   };
 }
