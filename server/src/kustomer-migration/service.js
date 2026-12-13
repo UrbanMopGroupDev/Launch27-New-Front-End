@@ -59,14 +59,17 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
   // The cutover's Check and Apply ask Kustomer about every conversation still open there, one
   // request each, paced. On a real account that is minutes: longer than a web request may last
   // (the proxy drops it at 5 minutes). So each runs as a job the page watches, one at a time,
-  // and Kustomer's answers are kept for half an hour: checking again after picking an owner, and
-  // Apply after a Check, read what was just read instead of asking again.
-  const READ_FOR = 30 * 60_000;
-  let cutoverRead = { at: 0, known: new Map() };
-  const knownNow = () => {
-    if (Date.now() - cutoverRead.at > READ_FOR) cutoverRead = { at: Date.now(), known: new Map() };
-    return cutoverRead.known;
-  };
+  // and each of Kustomer's answers is kept for an hour: checking again after picking an owner or
+  // changing the days, and Apply after a Check, read what was just read instead of asking again.
+  const READ_FOR = 60 * 60_000;
+  const cutoverRead = new Map();
+  const knownNow = () => ({
+    get(id) {
+      const e = cutoverRead.get(id);
+      return e && Date.now() - e.at < READ_FOR ? e.rec : null;
+    },
+    set: (id, rec) => cutoverRead.set(id, { rec, at: Date.now() }),
+  });
   let cutoverJob = null;
   let cutoverJobs = 0;
   const jobView = (j) => (j ? { id: j.id, kind: j.kind, status: j.status, done: j.done, total: j.total, started_at: j.started_at, finished_at: j.finished_at, error: j.error?.message || null } : null);

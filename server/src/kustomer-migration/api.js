@@ -46,10 +46,10 @@ export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   // Check and Apply read Kustomer for minutes on a real account, so each answers with its result
   // when that comes quickly and otherwise with 202 { running, job }; the page then watches the job.
   const settled = (res, ok, out) => (out.running ? res.status(202).json(out) : res.status(ok).json(out.result));
-  r.post('/admin/kustomer/cutover/check', team, h(async (req, res) => settled(res, 200, await migration.cutoverCheck({ cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude) }))));
+  r.post('/admin/kustomer/cutover/check', team, h(async (req, res) => settled(res, 200, await migration.cutoverCheck({ cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude), keep_days: req.body?.keep_days ?? null }))));
   r.get('/admin/kustomer/cutover/job', team, h(async (req, res) => res.json(migration.cutoverJob())));
   r.post('/admin/kustomer/cutover/map', lead, h(async (req, res) => res.json(await migration.cutoverMap(req.user, req.body || {}))));
-  r.post('/admin/kustomer/cutover/apply', lead, h(async (req, res) => settled(res, 201, await migration.cutoverApply(req.user, { cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude), force: req.body?.force === true }))));
+  r.post('/admin/kustomer/cutover/apply', lead, h(async (req, res) => settled(res, 201, await migration.cutoverApply(req.user, { cutoff_at: req.body?.cutoff_at || null, exclude: ids(req.body?.exclude), keep_days: req.body?.keep_days ?? null, force: req.body?.force === true }))));
   r.post('/admin/kustomer/cutover/:id/undo', lead, h(async (req, res) => res.json(await migration.cutoverUndo(req.user, id(req)))));
   r.post('/admin/kustomer/purge', team, h(async (req, res) => res.json(await migration.purge())));
 }

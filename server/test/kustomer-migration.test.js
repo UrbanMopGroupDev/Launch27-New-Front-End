@@ -944,6 +944,28 @@ describe('the cutover', () => {
     assert.equal(asked, before * 2);
   });
 
+  test('keep open only what had a message in the last N days: older ones still open in Kustomer stay done, and are not asked about', async () => {
+    // A real account has thousands of conversations nobody closed in Kustomer; the team's open
+    // list there is a search over recent ones.
+    let asked = 0;
+    const counting = { ...client, get: (path, query) => (/^\/v1\/conversations\/[^/]+$/.test(String(path)) && asked++, client.get(path, query)) };
+    const onJuly1 = createKustomerCutover({ db, getSource: async () => sourceOf(counting), now: () => Date.parse('2026-07-01T00:00:00Z') });
+    const all = await onJuly1.check({ cutoff_at: CUTOFF });
+    assert.deepEqual([all.keep_days, all.keep.not_recent], [null, 0]);
+    asked = 0;
+    // Eight days back from 1 July is 23 June: Alice (20 June) and Carol (22 June) are older.
+    const recent = await onJuly1.check({ cutoff_at: CUTOFF, keep_days: 8 });
+    assert.equal(recent.keep_days, 8);
+    assert.deepEqual(recent.keep.rows.map((r) => r.contact_name), ['Frank']);
+    assert.equal(recent.keep.not_recent, 2);
+    assert.equal(recent.keep.total, all.keep.total - 2);
+    assert.equal(asked, 2); // Erin (closed there since) and Frank; not the two older ones
+    // What is marked done is the same either way: the older ones are already done here.
+    assert.equal(recent.close.total, all.close.total);
+    await assert.rejects(onJuly1.check({ cutoff_at: CUTOFF, keep_days: 0 }), /whole number from 1/);
+    await assert.rejects(onJuly1.check({ cutoff_at: CUTOFF, keep_days: 'soon' }), /whole number from 1/);
+  });
+
   test('a lead picks who a Kustomer user is when the email and name do not match', async () => {
     const sam = (await db.query("SELECT id FROM users WHERE email = 'sam.portal@example.com'")).rows[0];
     await assert.rejects(cut.map(boss, { kind: 'user', kustomer_id: 'u-sam', portal_id: 999_999 }), /No such person/);
@@ -958,7 +980,7 @@ describe('the cutover', () => {
     const before = (await db.query('SELECT * FROM conversations ORDER BY id')).rows;
     const eventsBefore = (await db.query("SELECT count(*)::int AS n FROM messages WHERE kind = 'event'")).rows[0].n;
     const run = await cut.apply(boss, { cutoff_at: CUTOFF });
-    assert.deepEqual(run.counts, { closed: 2, late_cleared: 1, notifications_read: 1, opened: 3, snoozed: 1, unassigned: 1, threads: 1, closed_in_kustomer_since_export: 1, excluded: 0, forced: false });
+    assert.deepEqual(run.counts, { closed: 2, late_cleared: 1, notifications_read: 1, opened: 3, snoozed: 1, unassigned: 1, threads: 1, closed_in_kustomer_since_export: 1, excluded: 0, keep_days: null, not_recent: 0, forced: false });
 
     // The live copies: done, nobody's, not late, with a line saying why. Nothing was sent.
     for (const id of [live.alice, live.bob]) {

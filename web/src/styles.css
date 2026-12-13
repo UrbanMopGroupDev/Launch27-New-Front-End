@@ -2786,3 +2786,4 @@ body.ws-resizing iframe { pointer-events: none; }
   .ws-resizer.left { left: calc(var(--ws-left, 320px) - 5px); }
 }
 @media (max-width: 760px) { .ws-resizer { display: none; } }
+.km-days { width: 76px; margin: 0 4px; }

@@ -10,7 +10,10 @@
 //   keep   the conversations still open or snoozed in Kustomer. Each is asked from Kustomer
 //          again, so one closed there since the export is not kept (asking takes minutes on a
 //          real account, so service.js runs Check and Apply in the background and reuses an
-//          answer for half an hour: a re-check, and Apply after a Check, don't ask twice). They are
+//          answer for an hour: a re-check, and Apply after a Check, don't ask twice). With
+//          "keep_days", only the ones with a message in the last N days are kept: a real
+//          account has thousands that were never closed in Kustomer, and the team's open list
+//          there is a search over recent ones. They are
 //          opened here in Kustomer's queue, with Kustomer's owner (matched by email, then name,
 //          or picked by hand), with no reply target. Snoozed ones come over open and marked.
 //   close  every other open or snoozed conversation whose last message is before the cutoff:
@@ -39,7 +42,7 @@ const ours = (channel, value) => {
   return v && (OUR_IDENTITIES[channel] || []).includes(v) ? v : null;
 };
 
-export function createKustomerCutover({ db, getSource, log = () => {} }) {
+export function createKustomerCutover({ db, getSource, log = () => {}, now = () => Date.now() }) {
   const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
   const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
@@ -123,8 +126,10 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
    */
   // known: Kustomer's answers already read a moment ago (Kustomer id -> its conversation), filled
   // in as this reads more. onProgress({ done, total }) after each conversation.
-  async function keepList(exclude = [], { known = null, onProgress = null } = {}) {
-    const stored = await many(
+  // since: only conversations with a message at or after it are kept (and asked about); an
+  // older one still open in Kustomer was never closed there, and stays done here, in the history.
+  async function keepList(exclude = [], { known = null, onProgress = null, since = null } = {}) {
+    const every = await many(
       db,
       `SELECT c.id, c.source_id, c.subject, c.channel, c.status, c.their_identity, c.our_identity, c.thread_key, c.last_message_at, co.name AS contact_name,
               c.source_meta->>'status' AS k_status, c.source_meta->'assigned_users' AS k_users, c.source_meta->>'queue' AS k_queue, c.source_meta->>'snooze_until' AS k_snooze
@@ -132,6 +137,7 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
        WHERE c.source = 'kustomer' AND lower(c.source_meta->>'status') IN ('open', 'snoozed')
        ORDER BY c.last_message_at DESC NULLS LAST, c.id DESC`,
     );
+    const stored = since ? every.filter((c) => c.last_message_at && new Date(c.last_message_at) >= since) : every;
     const src = stored.length ? await Promise.resolve(getSource()).catch(() => null) : null;
     const dir = await directory();
     const skip = new Set(exclude.map(Number));
@@ -173,7 +179,7 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
         excluded: skip.has(Number(c.id)),
       });
     }
-    return { rows, closed_since: closedSince, unverified, dir };
+    return { rows, closed_since: closedSince, unverified, dir, not_recent: every.length - stored.length };
   }
 
   const tally = (rows, key) => {
@@ -207,6 +213,15 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
     return { ready: !problems.length, problems, last_export_started_at: done?.started_at || null };
   }
 
+  // "Keep open only what had a message in the last N days", counted back from now. Empty: all.
+  const daysOf = (v) => {
+    if (v == null || v === '') return null;
+    const d = Number(v);
+    if (!Number.isInteger(d) || d < 1 || d > 3650) throw new MigrationError(400, 'Days to keep open: a whole number from 1 to 3650, or empty for everything open in Kustomer');
+    return d;
+  };
+  const sinceOf = (days) => (days ? new Date(now() - days * 86_400_000) : null);
+
   const cutoffOf = (v) => {
     const t = v ? new Date(v) : new Date();
     if (Number.isNaN(t.getTime())) throw new MigrationError(400, 'Pick a date and time for the cutoff');
@@ -215,13 +230,14 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
   };
 
   /** What a cutover would do (reads only, apart from refreshing Kustomer's user and queue names). */
-  async function check({ cutoff_at = null, exclude = [], known = null, onProgress = null } = {}) {
+  async function check({ cutoff_at = null, exclude = [], keep_days = null, known = null, onProgress = null } = {}) {
+    const days = daysOf(keep_days);
     const sync = await syncState();
     // No time given: when the last finished export began. Nothing after that is in the import,
     // so anything newer is new work.
     const cutoff = cutoffOf(cutoff_at || sync.last_export_started_at);
     const directoryProblems = await refreshDirectory();
-    const keep = await keepList(exclude, { known, onProgress });
+    const keep = await keepList(exclude, { known, onProgress, since: sinceOf(days) });
     const kept = keep.rows.filter((r) => !r.excluded);
     const keepIds = kept.map((r) => r.id);
     const closing = await many(
@@ -247,6 +263,7 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
     };
     return {
       cutoff_at: cutoff.toISOString(),
+      keep_days: days,
       sync,
       warnings: [
         ...directoryProblems,
@@ -262,6 +279,8 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
       keep: {
         total: kept.length,
         closed_since_export: keep.closed_since,
+        // Open in Kustomer with no message in the days asked for: not kept, they stay done here.
+        not_recent: keep.not_recent,
         rows: keep.rows.slice(0, LIST_LIMIT).map((r) => ({ id: r.id, contact_name: r.contact_name, subject: r.subject, channel: r.channel, status: r.status, last_message_at: r.last_message_at, verified: r.verified, snoozed: r.snoozed, snooze_until: r.snooze_until, owner: r.owner, queue: r.queue, excluded: r.excluded })),
         by_queue: tally(kept, (r) => r.queue.name || 'No queue'),
         by_owner: tally(kept, (r) => r.owner?.name || (r.owner ? 'Not matched yet' : 'Unassigned')),
@@ -317,12 +336,13 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
     'sla_due_at', c.sla_due_at, 'sla_breached_at', c.sla_breached_at, 'sla_warned_at', c.sla_warned_at, 'awaiting_reply_since', c.awaiting_reply_since,
     'disposition', c.disposition, 'routed_by', c.routed_by, 'thread_key', c.thread_key, 'our_identity', c.our_identity, 'their_identity', c.their_identity, 'source_meta', c.source_meta)`;
 
-  async function apply(user, { cutoff_at = null, exclude = [], force = false, known = null, onProgress = null } = {}) {
+  async function apply(user, { cutoff_at = null, exclude = [], force = false, keep_days = null, known = null, onProgress = null } = {}) {
+    const days = daysOf(keep_days);
     const cutoff = cutoffOf(cutoff_at);
     const sync = await syncState();
     if (!sync.ready && !force) throw new MigrationError(409, `${sync.problems[0]}. Tick "apply anyway" to go ahead with what is imported now.`);
     await refreshDirectory();
-    const keep = await keepList(exclude, { known, onProgress });
+    const keep = await keepList(exclude, { known, onProgress, since: sinceOf(days) });
     const kept = keep.rows.filter((r) => !r.excluded);
     const keepIds = kept.map((r) => r.id);
     const copies = await liveCopies(keepIds, cutoff);
@@ -378,7 +398,7 @@ export function createKustomerCutover({ db, getSource, log = () => {} }) {
         const snooze = r.snoozed ? `. Snoozed in Kustomer${r.snooze_until ? ` until ${new Date(r.snooze_until).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' })}` : ''}` : '';
         await q.query("INSERT INTO messages (conversation_id, kind, body, meta, created_at) VALUES ($1,'event',$2,$3::jsonb,$4)", [r.id, `Open in Kustomer at the move: ${r.queue.name || 'no queue'}, ${who}${snooze}`, JSON.stringify({ type: 'cutover', cutover_run: Number(made.id), snoozed: r.snoozed || undefined }), at]);
       }
-      const counts = { closed: closed.length, late_cleared: closed.filter((c) => c.late).length, notifications_read: read.length, opened: kept.length, snoozed: kept.filter((r) => r.snoozed).length, unassigned: kept.filter((r) => !r.owner?.id).length, threads, closed_in_kustomer_since_export: keep.closed_since, excluded: keep.rows.length - kept.length, forced: !sync.ready };
+      const counts = { closed: closed.length, late_cleared: closed.filter((c) => c.late).length, notifications_read: read.length, opened: kept.length, snoozed: kept.filter((r) => r.snoozed).length, unassigned: kept.filter((r) => !r.owner?.id).length, threads, closed_in_kustomer_since_export: keep.closed_since, excluded: keep.rows.length - kept.length, keep_days: days, not_recent: keep.not_recent, forced: !sync.ready };
       await q.query('INSERT INTO audit_log (actor_id, action, object_type, object_id, detail) VALUES ($1,$2,$3,$4,$5::jsonb)', [user?.id ?? null, 'kustomer.cutover_applied', 'kustomer_cutover', String(made.id), JSON.stringify({ cutoff_at: cutoff.toISOString(), ...counts })]);
       return one(q, 'UPDATE kustomer_cutover_runs SET counts = $2::jsonb WHERE id = $1 RETURNING *', [made.id, JSON.stringify(counts)]);
     });

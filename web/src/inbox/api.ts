@@ -461,12 +461,16 @@ export interface KustomerCutoverPending { running: true; job: KustomerCutoverJob
 /** What the cutover would do: nothing is changed by reading it. */
 export interface KustomerCutoverCheck {
   cutoff_at: string;
+  /** Kept open only when it had a message in the last this-many days; null: everything open in Kustomer. */
+  keep_days: number | null;
   sync: { ready: boolean; problems: string[]; last_export_started_at: string | null };
   warnings: string[];
   close: { total: number; late: number; by_queue: KustomerCutoverTally[]; by_owner: KustomerCutoverTally[]; from_kustomer: number };
   keep: {
     total: number;
     closed_since_export: number;
+    /** Open in Kustomer with no message in keep_days: not kept, they stay done here. */
+    not_recent: number;
     rows: KustomerCutoverKeep[];
     by_queue: KustomerCutoverTally[];
     by_owner: KustomerCutoverTally[];
@@ -483,7 +487,7 @@ export interface KustomerCutoverRun {
   status: 'applied' | 'undone';
   cutoff_at: string;
   applied_at: string;
-  counts: Partial<{ closed: number; late_cleared: number; notifications_read: number; opened: number; snoozed: number; unassigned: number; threads: number; closed_in_kustomer_since_export: number; excluded: number; forced: boolean }> | null;
+  counts: Partial<{ closed: number; late_cleared: number; notifications_read: number; opened: number; snoozed: number; unassigned: number; threads: number; closed_in_kustomer_since_export: number; excluded: number; keep_days: number | null; not_recent: number; forced: boolean }> | null;
   created_by_name: string | null;
   undone_at: string | null;
   undone_by_name: string | null;
@@ -680,10 +684,10 @@ export const inbox = {
   kustomerPinnedCheck: () => call<KustomerPinnedCheck>('POST', '/admin/kustomer/pinned-notes/check'),
   kustomerPinnedImport: () => call<KustomerNoteRun>('POST', '/admin/kustomer/pinned-notes/import'),
   kustomerPinnedRollback: (id: number) => call<KustomerNoteRun>('POST', `/admin/kustomer/pinned-notes/${id}/rollback`),
-  kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[] }) => call<KustomerCutoverCheck | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/check', body),
+  kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[]; keep_days: number | null }) => call<KustomerCutoverCheck | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/check', body),
   kustomerCutoverJob: () => call<{ job: KustomerCutoverJob | null; result: KustomerCutoverCheck | KustomerCutoverRun | null }>('GET', '/admin/kustomer/cutover/job'),
   kustomerCutoverMap: (body: { kind: 'user' | 'queue'; kustomer_id: string; portal_id: number | null }) => call<{ kind: string; kustomer_id: string; portal_id: number | null }>('POST', '/admin/kustomer/cutover/map', body),
-  kustomerCutoverApply: (body: { cutoff_at: string | null; exclude: number[]; force: boolean }) => call<KustomerCutoverRun | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/apply', body),
+  kustomerCutoverApply: (body: { cutoff_at: string | null; exclude: number[]; keep_days: number | null; force: boolean }) => call<KustomerCutoverRun | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/apply', body),
   kustomerCutoverUndo: (id: number) => call<KustomerCutoverRun>('POST', `/admin/kustomer/cutover/${id}/undo`),
   notes: (who: NoteOwner) => call<{ notes: ContactNote[] }>('GET', `/notes${qs(who)}`),
   addNote: (who: NoteOwner, body: string, pinned = true) => call<ContactNote>('POST', '/notes', { ...who, body, pinned }),
