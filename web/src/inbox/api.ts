@@ -580,6 +580,10 @@ export interface Meta {
 }
 
 export interface Counts {
+  /** Every open conversation this person may see (the Master inbox). */
+  open?: number;
+  /** Each teammate's open conversations, as far as this person may see them. */
+  team?: { id: number; name: string; open: number }[];
   mine: number;
   unassigned: number;
   breached: number;

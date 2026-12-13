@@ -551,6 +551,41 @@ describe('/api end to end', () => {
     assert.ok(!('needs_match' in (await api('/api/counts')).body));
   });
 
+  test("searches: a teammate's inbox and the team counts show only what the person asking may see", async () => {
+    const boss = (await api('/api/me')).body;
+    const login = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'alex.agent@urbanmop.ca', password: 'x' }) });
+    const agentCookie = login.headers.get('set-cookie').split(';')[0];
+    const as = async (path) => (await (await fetch(`${base}${path}`, { headers: { cookie: agentCookie } })).json());
+    const agent = await as('/api/me');
+    // Two conversations owned by the admin: one in Operations, one in the restricted Payroll queue.
+    const ops = await api('/api/simulate/inbound', { channel: 'sms', from: '613-555-0721', to: UM.smsOttawa, body: 'Can I move my visit?' });
+    const pay = await api('/api/simulate/inbound', { channel: 'email', from: 'ada.example@example.com', to: UM.payroll, subject: 'My hours', body: 'A question about my hours' });
+    const ids = [ops.body.conversationId, pay.body.conversationId];
+    const before = (await db.query('SELECT id, status, owner_id FROM conversations WHERE id = ANY($1::bigint[])', [ids])).rows;
+    await db.query("UPDATE conversations SET status = 'open', owner_id = $2 WHERE id = ANY($1::bigint[])", [ids, boss.id]);
+    const payrollQueue = (await db.query("SELECT queue_id FROM conversations WHERE id = $1", [pay.body.conversationId])).rows[0].queue_id;
+    assert.equal((await db.query('SELECT restricted FROM queues WHERE id = $1', [payrollQueue])).rows[0].restricted, true);
+
+    const mine = (await api(`/api/conversations?view=owner:${boss.id}`)).body.map((c) => Number(c.id));
+    assert.ok(ids.every((id) => mine.includes(Number(id))), 'the admin sees both');
+    assert.deepEqual(mine.sort(), (await api('/api/conversations?view=mine')).body.map((c) => Number(c.id)).sort(), "my own inbox as a teammate's search is the Mine list");
+    const seen = (await as(`/api/conversations?view=owner:${boss.id}`)).map((c) => Number(c.id));
+    assert.ok(seen.includes(Number(ops.body.conversationId)));
+    assert.ok(!seen.includes(Number(pay.body.conversationId)), 'an agent outside Payroll never sees the restricted one');
+    assert.deepEqual((await api('/api/conversations?view=owner:nobody')).body, []);
+
+    const counts = (await api('/api/counts')).body;
+    assert.equal(counts.open, (await api('/api/conversations?view=all')).body.length);
+    assert.equal(counts.team.find((t) => Number(t.id) === Number(boss.id)).open, mine.length);
+    assert.equal(counts.team.find((t) => Number(t.id) === Number(boss.id)).open, counts.mine);
+    const agentCounts = await as('/api/counts');
+    assert.equal(agentCounts.team.find((t) => Number(t.id) === Number(boss.id)).open, seen.length);
+    assert.ok(agentCounts.team.some((t) => Number(t.id) === Number(agent.id)), 'everyone active is listed, with or without open work');
+    assert.ok(counts.team.every((t) => t.name), 'each has a name to show');
+
+    for (const b of before) await db.query('UPDATE conversations SET status = $2, owner_id = $3 WHERE id = $1', [b.id, b.status, b.owner_id]); // as it was
+  });
+
   test('contacts: every detail can be edited; an email on another contact is refused, then merged', async () => {
     const c = (await api('/api/contacts', { name: 'Edit Me', roles: [], phone: '613-555-0711', email: 'edit.me@example.com' })).body;
     const named = await api(`/api/contacts/${c.id}`, { name: '  Edited Name ', notes: 'Back door', lead_stage: 'New', communication_preference: 'Text' }, 'PATCH');

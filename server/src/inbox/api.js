@@ -256,6 +256,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     else if (view === 'breached') where.push('c.sla_breached_at IS NOT NULL');
     else if (view === 'mentions') add('EXISTS (SELECT 1 FROM notifications n WHERE n.conversation_id = c.id AND n.user_id = ? AND n.kind = \'mention\' AND n.read_at IS NULL)', req.user.id);
     else if (String(view).startsWith('queue:')) add('c.queue_id = ?', Number(String(view).slice(6)));
+    // A teammate's inbox (the "Team" searches): what they own, as far as this user may see it.
+    else if (String(view).startsWith('owner:')) add('c.owner_id = ?', Number(String(view).slice(6)) || 0);
     if (channel) add('c.channel = ?', channel);
     if (role) add('co.roles @> ?::jsonb', JSON.stringify([role]));
     if (contact_id) add('c.contact_id = ?', Number(contact_id));
@@ -294,6 +296,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const row = await one(
       db,
       `SELECT
+        count(*)::int AS open,
         count(*) FILTER (WHERE c.owner_id = $2)::int AS mine,
         count(*) FILTER (WHERE c.owner_id IS NULL)::int AS unassigned,
         count(*) FILTER (WHERE c.sla_breached_at IS NOT NULL)::int AS breached
@@ -302,7 +305,15 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     );
     const byQueue = await many(db, `SELECT c.queue_id, count(*)::int AS n FROM conversations c WHERE c.status = 'open' AND c.queue_id = ANY($1::bigint[]) AND ${HAS_CONTENT} GROUP BY c.queue_id`, [visible]);
     const mentions = await one(db, "SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND kind = 'mention' AND read_at IS NULL", [req.user.id]);
-    res.json({ ...row, mentions: mentions.n, queues: Object.fromEntries(byQueue.map((b) => [b.queue_id, b.n])) });
+    // Each teammate's open conversations (the ones this user may see), for the Team searches.
+    const team = await many(
+      db,
+      `SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, count(c.id)::int AS open
+       FROM users u LEFT JOIN conversations c ON c.owner_id = u.id AND c.status = 'open' AND (c.queue_id = ANY($1::bigint[]) OR c.owner_id = $2 OR c.queue_id IS NULL) AND ${HAS_CONTENT}
+       WHERE u.active GROUP BY u.id ORDER BY 2`,
+      [visible, req.user.id],
+    );
+    res.json({ ...row, mentions: mentions.n, queues: Object.fromEntries(byQueue.map((b) => [b.queue_id, b.n])), team });
   }));
 
   // ---------- one conversation ----------
