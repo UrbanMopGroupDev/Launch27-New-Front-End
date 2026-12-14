@@ -5,13 +5,15 @@ import { inbox, REVIEW_STATUS_LABEL, type GoogleReviewPerson, type ReviewStatus 
 import { ago, displayIdentity } from '../inbox/util';
 
 // Google reviews: who to call. Everyone who rated a clean "IT WAS GREAT" (from Launch27's
-// ratings, plus rating emails in the Google Reviews queue) and hasn't left a Google review or
-// asked not to be contacted, newest first, with their phone, the clean and the cleaner. The
+// ratings, plus rating emails in the Google Reviews queue) and hasn't been asked yet, newest
+// first, with their phone, the clean and the cleaner. Anyone with a status is off To ask:
+// emailed and promised sit on Already asked (asked once, not again). The
 // Operations team works down this list asking for a review, and sets each person's status here or
 // on their Customer 360 (what Kustomer's "Google Review" customer field and saved search did).
 //   GET /api/google-review-status/to-ask?days&show · PUT /api/google-review-status
 const SHOWS: { id: string; label: string; count: (c: Record<string, number>) => number }[] = [
-  { id: 'open', label: 'To ask', count: (c) => c.none + c.emailed + c.promised },
+  { id: 'open', label: 'To ask', count: (c) => c.none },
+  { id: 'asked', label: 'Already asked', count: (c) => c.emailed + c.promised },
   { id: 'received', label: 'Reviewed', count: (c) => c.received },
   { id: 'do_not_contact', label: 'Do not contact', count: (c) => c.do_not_contact },
   { id: 'all', label: 'Everyone', count: (c) => c.none + c.emailed + c.promised + c.received + c.do_not_contact },
@@ -59,7 +61,7 @@ export function GoogleReviewsPage() {
       <header className="page-header">
         <div>
           <h1>Google reviews</h1>
-          <span className="muted small">Customers who rated a clean “It was great” in Launch27, newest first. Call them to ask for a Google review, then set how it went: they leave this list once they have reviewed or asked not to be contacted.</span>
+          <span className="muted small">Customers who rated a clean “It was great” in Launch27, newest first. Call them to ask for a Google review, then set how it went: once a status is set they leave To ask, so nobody is asked twice.</span>
         </div>
         <div className="actions">
           <label className="small muted" htmlFor="gr-days">Rated in the last</label>
@@ -78,9 +80,9 @@ export function GoogleReviewsPage() {
           </button>
         ))}
       </div>
-      {show === 'open' && c && (
+      {show === 'asked' && c && (
         <p className="muted small">
-          {c.none} not asked yet · {c.emailed} emailed (couldn't reach) · {c.promised} promised a review
+          Asked once, so not asked again: {c.emailed} emailed (couldn't reach) · {c.promised} promised a review. Set “Review received” when their review comes in.
         </p>
       )}
       {data.data && !data.data.ratings_as_of && <div className="notice">Launch27's ratings aren't available right now, so this only shows rating emails that reached the Google Reviews queue. Open Reports to rebuild them.</div>}

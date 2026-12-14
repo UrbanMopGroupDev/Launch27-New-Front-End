@@ -232,8 +232,10 @@ describe('Google review status on a customer, and the Google reviews list', () =
     await s.set(user, { customer_id: 777, status: 'received' });
     await s.set(user, { contact_id: walkIn.id, status: 'emailed' });
     const open = await s.toAsk({});
-    assert.deepEqual(open.people.map((p) => [p.name, p.status]), [['Walk In', 'emailed'], ['Ada Example', null]]);
-    assert.equal(open.people[1].label, 'Not asked yet');
+    // Already asked (emailed or promised) is off the list of who to call, on its own tab.
+    assert.deepEqual(open.people.map((p) => [p.name, p.status]), [['Ada Example', null]]);
+    assert.equal(open.people[0].label, 'Not asked yet');
+    assert.deepEqual((await s.toAsk({ show: 'asked' })).people.map((p) => [p.name, p.status]), [['Walk In', 'emailed']]);
     assert.deepEqual(open.counts, { none: 1, emailed: 1, promised: 0, received: 1, do_not_contact: 0 });
     assert.deepEqual((await s.toAsk({ show: 'received' })).people.map((p) => p.name), ['Already Reviewed']);
     assert.equal((await s.toAsk({ show: 'all', days: 730 })).people.length, 4);
@@ -269,8 +271,10 @@ describe('Google review status on a customer, and the Google reviews list', () =
 
     const open = await list.toAsk({});
     const mine = open.people.filter((p) => p.via === 'rating');
-    assert.deepEqual(mine.map((p) => [p.name, p.status]), [['Ada Example', null], ['Happy New', null], ['Happy Promised', 'promised']]);
-    const [ada, fresh, promised] = mine;
+    assert.deepEqual(mine.map((p) => [p.name, p.status]), [['Ada Example', null], ['Happy New', null]]);
+    const [ada, fresh] = mine;
+    const promised = (await list.toAsk({ show: 'asked' })).people.find((p) => p.name === 'Happy Promised');
+    assert.equal(promised.status, 'promised');
     assert.deepEqual([fresh.customer_id, fresh.phone, fresh.email, fresh.booking_id, fresh.cleaners, fresh.location, fresh.comment], [901, '613-555-0199', 'happy@example.com', 9001, ['Casey Cleaner'], 'Ottawa', 'Spotless!']);
     assert.equal(fresh.rated_at, new Date(at - 2 * DAY).toISOString());
     assert.equal(promised.note, 'Will do it this weekend');
@@ -285,6 +289,10 @@ describe('Google review status on a customer, and the Google reviews list', () =
     assert.ok(!(await list.toAsk({ show: 'all', days: 365 })).people.some((p) => ['Not Happy', 'Only Ok', 'Not Rated', 'Homemaking Client'].includes(p.name)));
     assert.equal((await list.toAsk({ limit: 1 })).people.length, 1);
     assert.equal((await list.toAsk({ limit: 1 })).total, open.total);
+    // A status set on someone takes them off To ask.
+    await list.set(user, { customer_id: 901, status: 'emailed' });
+    assert.ok(!(await list.toAsk({})).people.some((p) => p.name === 'Happy New'));
+    assert.ok((await list.toAsk({ show: 'asked' })).people.some((p) => p.name === 'Happy New'));
     // The log line has counts only, never a name.
     const line = logged.find(([msg]) => msg === 'google reviews list')[1];
     assert.equal(line.from_ratings, 5);

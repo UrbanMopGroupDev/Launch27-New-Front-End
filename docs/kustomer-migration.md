@@ -290,8 +290,9 @@ Kustomer's customer field **Google Review** (`googleReviewStr`) recorded where a
 customer for a Google review stood. Step 7 brings it over as each customer's **Google review
 status** here (`google_review_status`, source `kustomer`), shown on the Customer 360 and on the
 **Google reviews** page (Support → Google reviews): the list of who to call. It shows everyone
-who rated a clean "It was great" and hasn't reviewed or opted out yet, newest first, with their
-phone, the clean and the cleaner. The ratings are read from Launch27 itself (the reports' nightly
+who rated a clean "It was great" and hasn't been asked yet, newest first, with their phone, the
+clean and the cleaner. Anyone with a status is off **To ask**: emailed and promised are on
+**Already asked** (asked once, not asked again), the rest on Reviewed and Do not contact. The ratings are read from Launch27 itself (the reports' nightly
 copy, 12 months), so the list does not depend on the rating email reaching the inbox; rating
 emails in the Google Reviews queue are added for anyone Launch27's copy doesn't have yet. Partner
 clients booked under one account (homemaking, hospital programs) are left out.

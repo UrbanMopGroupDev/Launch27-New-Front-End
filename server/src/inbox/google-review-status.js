@@ -8,14 +8,15 @@
 //   GET  /api/google-review-status?customer=|contact=      one person's status (or null)
 //   PUT  /api/google-review-status                          set or clear it { customer|contact, status|null, note }
 //   POST /api/google-review-status/bulk                     supervisors and admins: many at once
-//   GET  /api/google-review-status/to-ask?days=&show=       the Google reviews list
+//   GET  /api/google-review-status/to-ask?days=&show=       the Google reviews list (show: open | asked | received | do_not_contact | all)
 import { audit } from './service.js';
 
 export const STATUSES = ['emailed', 'promised', 'received', 'do_not_contact'];
 export const STATUS_LABEL = { emailed: "Couldn't reach, emailed", promised: 'Promised a review', received: 'Review received', do_not_contact: 'Do not contact' };
 export const NOTE_MAX = 1000;
-// The list: who still needs a call. "promised" stays on it until the review comes in.
-const OPEN = [null, 'emailed', 'promised'];
+// Already asked once (couldn't reach and emailed, or promised a review): not asked again, so
+// they are off the list of who to call and on their own tab.
+const ASKED = ['emailed', 'promised'];
 const QUEUE = 'google-reviews';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -175,7 +176,8 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
    *   - Launch27's ratings (happyRatings above): every happy rating, whoever handled the email;
    *   - conversations in the Google Reviews queue (the rating email), for a rating newer than
    *     last night's copy of Launch27 or from someone Launch27 doesn't know.
-   * show: 'open' (no status, emailed or promised: the default), 'all', or one status.
+   * show: 'open' (not asked yet: the default, who to call), 'asked' (emailed or promised: asked
+   * once, not asked again), 'all', or one status.
    */
   async function toAsk({ days = 120, show = 'open', limit = 500 } = {}) {
     const d = Math.min(730, Math.max(1, Number(days) || 120));
@@ -234,7 +236,7 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
     for (const [key, p] of people) {
       const st = statusOf.get(key) || null;
       counts[st?.status || 'none']++;
-      const wanted = show === 'all' ? true : STATUSES.includes(show) ? st?.status === show : OPEN.includes(st?.status || null);
+      const wanted = show === 'all' ? true : show === 'asked' ? ASKED.includes(st?.status) : STATUSES.includes(show) ? st?.status === show : !st;
       if (!wanted) continue;
       const c = p.customer_id ? l27Of.get(p.customer_id) : null;
       rows.push({
