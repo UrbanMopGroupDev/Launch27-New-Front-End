@@ -41,6 +41,10 @@ export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   r.post('/admin/kustomer/pinned-notes/check', team, h(async (req, res) => res.json(await migration.pinnedNotesCheck())));
   r.post('/admin/kustomer/pinned-notes/import', team, h(async (req, res) => res.status(201).json(await migration.pinnedNotesImport(req.user))));
   r.post('/admin/kustomer/pinned-notes/:id/rollback', team, h(async (req, res) => res.json(await migration.pinnedNotesRollback(req.user, id(req)))));
+  // Google review statuses (Kustomer's "Google Review" customer field) onto customers here: check, import, roll back.
+  r.post('/admin/kustomer/google-reviews/check', team, h(async (req, res) => res.json(await migration.reviewStatusCheck())));
+  r.post('/admin/kustomer/google-reviews/import', team, h(async (req, res) => res.status(201).json(await migration.reviewStatusImport(req.user))));
+  r.post('/admin/kustomer/google-reviews/:id/rollback', team, h(async (req, res) => res.json(await migration.reviewStatusRollback(req.user, id(req)))));
   // The cutover: anyone can check what it would do; a supervisor or admin applies or undoes it.
   const ids = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []);
   // Check and Apply read Kustomer for minutes on a real account, so each answers with its result

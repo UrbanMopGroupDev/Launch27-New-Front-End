@@ -11,6 +11,7 @@ import { MATCHES, PLAN_VERSION, createKustomerDryRun } from './dryrun.js';
 import { createSyntheticKustomer, generateKustomerData } from './synthetic.js';
 import { KUSTOMER_IMPORT_ENABLED, createKustomerImporter, createKustomerImportJob } from './import.js';
 import { createKustomerPinnedNotes } from './pinned-notes.js';
+import { createKustomerReviewStatus } from './review-status.js';
 import { createKustomerCutover } from './cutover.js';
 import { createKustomerMessageShape } from './message-shape.js';
 
@@ -52,6 +53,8 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
   const imports = vault ? createKustomerImportJob({ db, importer, dedupe: (messages) => dryRun.duplicates(messages), log }) : null;
   // Pinned notes onto profiles: reads the stored export, writes contact_notes (see pinned-notes.js).
   const pinned = vault ? createKustomerPinnedNotes({ db, vault, enabled: KUSTOMER_IMPORT_ENABLED, log }) : null;
+  // Google review statuses onto customers: read live from Kustomer's customer search (review-status.js).
+  const reviews = createKustomerReviewStatus({ db, getSource, l27Directory, ourDomains, enabled: KUSTOMER_IMPORT_ENABLED, log });
   // The cutover (cutover.js): the inbox's open list made to match Kustomer's.
   const cutover = createKustomerCutover({ db, getSource, log });
   // Where the full text of an email is (message-shape.js): field names and lengths only.
@@ -120,6 +123,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
       await dryRun?.recover();
       await imports?.recover();
       await pinned?.recover();
+      await reviews.recover();
     },
     async overview() {
       const src = vault ? await getSource().catch(() => null) : null;
@@ -136,6 +140,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
         dry_run: run,
         imports: imports ? await imports.list() : [],
         pinned_note_runs: pinned ? await pinned.list() : [],
+        review_status_runs: await reviews.list(),
         cutovers: await cutover.list(),
       };
     },
@@ -215,6 +220,14 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
       return pinned.start(user);
     },
     pinnedNotesRollback: async (user, id) => (need(), pinned.rollback(user, id)),
+    /** Google review statuses: what an import would set (counts, and who waits). Reads Kustomer; changes nothing here. */
+    reviewStatusCheck: () => reviews.check(),
+    /** Put Kustomer's Google review status on each customer here. Safe to run again. */
+    async reviewStatusImport(user) {
+      if (imports?.isActive() || dryRun?.isActive()) throw new MigrationError(409, 'Wait for the import or dry run to finish first');
+      return reviews.start(user);
+    },
+    reviewStatusRollback: (user, id) => reviews.rollback(user, id),
     /** The cutover: what it would mark done and keep open (changes nothing in the inbox). */
     async cutoverCheck(opts, { waitMs = 15_000 } = {}) {
       need();
@@ -299,6 +312,7 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
     _dryRun: dryRun,
     _imports: imports,
     _pinned: pinned,
+    _reviews: reviews,
     _cutover: cutover,
     _vault: vault,
   };

@@ -29,7 +29,9 @@ Support settings → **Kustomer migration**.
    and attachments** (e.g. `org.user.customer.read`, `org.user.conversation.read`,
    `org.user.message.read`, `org.user.note.read`, `org.user.attachment.read`; names may differ
    in your Kustomer admin). **Test API connection** shows exactly which of these the key can
-   read, and which is refused.
+   read, and which is refused. The Google review statuses step (7) also needs Kustomer's
+   **customer search** (a role such as `org.user.search.read`); the connection test lists it as
+   optional.
 2. **Encryption key.** Set `KUSTOMER_EXPORT_KEY` in Railway production: 32+ random characters,
    kept only in Railway. Without it the export page stays off. Losing it makes the exported copy
    unreadable (export again); changing it does the same.
@@ -281,6 +283,41 @@ written to Launch27 and nothing is sent to anyone.
   here is never overwritten or brought back.
 - **Roll back** removes what that run added, except notes a person has since edited, unpinned or
   deleted (those were a person's decision and stay as they are).
+
+## Google review statuses
+
+Kustomer's customer field **Google Review** (`googleReviewStr`) recorded where asking a happy
+customer for a Google review stood. Step 7 brings it over as each customer's **Google review
+status** here (`google_review_status`, source `kustomer`), shown on the Customer 360 and on the
+**Google reviews** page (Support → Google reviews), which lists everyone whose rating email went
+to the Google Reviews queue and who hasn't reviewed or opted out yet.
+
+| Kustomer value | Here |
+| --- | --- |
+| Couldnt reach but sent an email for review | `emailed`: Couldn't reach, emailed |
+| Reached and promised to give review | `promised`: Promised a review |
+| Received Already | `received`: Review received |
+| Client does not wish to be contacted again | `do_not_contact`: Do not contact |
+
+- **Where they are read from:** Kustomer itself, with its customer search
+  (`POST /v1/customers/search`, one search per value, 100 a page). The export walks Kustomer's
+  customer list, which stops short of every customer, so it is not used here. The search is the
+  only POST the Kustomer client makes; it refuses any other path, so nothing in Kustomer changes.
+- **Whose status:** the Launch27 id Kustomer keeps on the customer (`l27IdStr`) when that
+  customer exists; else the latest dry run's match; else a profile an import made for them; else
+  the dry run's matching (email, then phone). Cleaners are skipped. Someone with no profile here
+  **waits** (the check lists them by name). Several Kustomer profiles for one person keep the
+  strongest status (do not contact, then received, promised, emailed).
+- **Check** reads Kustomer and counts (to set, changed in Kustomer since, already here, set here
+  by someone, waiting) and changes nothing.
+- **Import** is safe to run again: Kustomer's current value replaces an earlier import's, but a
+  status someone set or changed here is never overwritten.
+- **Roll back** puts what that run set back to what was there before (or removes it), except
+  statuses someone has changed here since.
+- **Afterwards:** set statuses on the Customer 360 or the Google reviews page. Supervisors and
+  admins can set many at once with `POST /api/google-review-status/bulk` (`only_if_empty`, and
+  `source: "google"` for customers matched to a review on Google); it never replaces
+  "do not contact".
 
 ## Limits and things to check on the real account
 - **Cutover:** it is a one-time match, not a live link: after it, changes made in Kustomer do not

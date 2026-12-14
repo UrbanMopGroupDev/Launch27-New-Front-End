@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { PinnedNotes } from '../components/PinnedNotes';
+import { GoogleReviewStatus } from '../components/GoogleReviewStatus';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27, l27All } from '../api';
@@ -130,6 +131,9 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
         <section className="rail-block">
           <PinnedNotes customerId={cid} compact who={first(name)} />
         </section>
+        <section className="rail-block">
+          <GoogleReviewStatus customerId={cid} compact />
+        </section>
         <section className="rail-block kpis3">
           <Kpi label="Lifetime" value={loading ? '…' : compactMoney(ins.spend)} />
           <Kpi label="Cleans" value={loading ? '…' : String(ins.completed)} />
@@ -219,6 +223,9 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
 
       <section className="card pn-card">
         <PinnedNotes customerId={cid} who={first(name)} />
+      </section>
+      <section className="card pn-card">
+        <GoogleReviewStatus customerId={cid} />
       </section>
 
       <div className="c360-cols">
@@ -955,6 +962,9 @@ function LinkToLaunch27({ contact, hideHistory = false }: { contact: Contact; hi
       </section>
       <section className="rail-block">
         <PinnedNotes contactId={contact.id} compact />
+      </section>
+      <section className="rail-block">
+        <GoogleReviewStatus contactId={contact.id} compact />
       </section>
       {!hideHistory && (
         <section className="rail-block">

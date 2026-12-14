@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type KustomerCutoverCheck, type KustomerCutoverJob, type KustomerCutoverPending, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerTest, type KustomerScope, type KustomerMessageShape } from './api';
+import { inbox, type KustomerCutoverCheck, type KustomerCutoverJob, type KustomerCutoverPending, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerReviewCheck, type KustomerReviewRun, type KustomerTest, type KustomerScope, type KustomerMessageShape } from './api';
 import { shapeText } from './kustomerShape';
 import { isPending, jobKey, progressPercent, progressText } from './cutoverJob';
 import { ago, useInboxMe } from './util';
@@ -195,6 +195,8 @@ export function KustomerMigrationPanel() {
 
       <CutoverStep runs={d.cutovers || []} quiet={!open && run?.status !== 'running' && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
 
+      <ReviewStatusStep runs={d.review_status_runs || []} enabled={d.import_enabled} ready={d.available && run?.status !== 'running' && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
+
       <section className="channel-block">
         <h3>Exported data</h3>
         <p className="muted small">The copy is encrypted and visible only to the team, signed in. Delete it when the migration is finished (Kustomer itself is untouched).</p>
@@ -329,6 +331,86 @@ function PinnedNotesStep({ runs, enabled, ready, busy, act }: { runs: KustomerNo
           )}
           {x.last_error && <div className="error small">{x.last_error}</div>}
           {x.status === 'rolled_back' && <p className="muted small">Rolled back {ago(x.rolled_back_at!)}: {n(x.rolled_back_notes)} notes removed{x.kept_notes ? `, ${n(x.kept_notes)} kept because someone changed them` : ''}.</p>}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+// Step 7: Kustomer's "Google Review" customer field onto each customer here. Read live from
+// Kustomer's customer search (not the export, which doesn't reach every customer); Check reads
+// and counts, changing nothing. A status someone set here is never overwritten.
+const REVIEW_LABEL: Record<string, string> = { emailed: 'emailed', promised: 'promised', received: 'reviewed', do_not_contact: 'do not contact' };
+function ReviewStatusStep({ runs, enabled, ready, busy, act }: { runs: KustomerReviewRun[]; enabled: boolean; ready: boolean; busy: boolean; act: <T>(fn: () => Promise<T>, after?: (v: T) => void) => Promise<void> }) {
+  const [check, setCheck] = useState<KustomerReviewCheck | null>(null);
+  const running = runs.some((x) => x.status === 'running');
+  const todo = check ? check.to_set + check.to_update : 0;
+  const list = (o: Partial<Record<string, number>> | undefined) => Object.entries(o || {}).filter(([, v]) => v).map(([k, v]) => `${n(v)} ${REVIEW_LABEL[k] || k}`).join(' · ');
+  return (
+    <section className="channel-block">
+      <h3>7. Google review statuses</h3>
+      <p className="small">
+        Kustomer's “Google Review” field on each customer (emailed, promised, received, do not contact) becomes their Google review status here, shown on the Customer 360 and the <Link to="/google-reviews">Google reviews</Link> page. It is read straight from Kustomer, so it reaches every customer, not only the exported ones. Check first: it only reads. Importing again brings over anything changed in Kustomer since, and a status someone set here is left alone.
+      </p>
+      {!enabled && <p className="error small">Importing is switched off in this version.</p>}
+      <div className="backfill-actions">
+        <button type="button" className="secondary" disabled={busy || !ready} onClick={() => act(inbox.kustomerReviewCheck, setCheck)}>Check</button>
+        <button
+          type="button"
+          disabled={!enabled || busy || !ready || running || !check || !todo}
+          onClick={() => check && window.confirm(`Set the Google review status of ${n(todo)} customers from Kustomer? Nothing is sent to anyone, and the import can be rolled back.`) && act(inbox.kustomerReviewImport, () => setCheck(null))}
+        >
+          Import {check ? n(todo) : ''} statuses
+        </button>
+        {!ready && <span className="muted small">Needs the Kustomer connection, with no dry run or import running.</span>}
+        {ready && !check && <span className="muted small">Run the check first.</span>}
+      </div>
+      {check && (
+        <div className="backfill-job">
+          <p className="small">
+            <b>{n(check.in_kustomer)} Kustomer customers have a status</b> ({list(check.by_kustomer_status)})
+          </p>
+          <p className="small">
+            <b>{n(check.to_set)} to set</b> · {n(check.to_update)} changed in Kustomer since the last import · {n(check.unchanged)} already here · {n(check.kept)} set here by someone (left alone)
+          </p>
+          <p className="muted small">
+            {n(check.customers)} people here ({list(check.by_status)}){check.duplicates ? ` · ${n(check.duplicates)} more Kustomer profiles for the same people (the strongest status kept)` : ''} · {n(check.cleaners)} cleaners skipped · {n(check.waiting)} with no profile here yet
+          </p>
+          {check.waiting > 0 && (
+            <details className="small">
+              <summary>Waiting for a profile ({n(check.waiting)})</summary>
+              <p className="muted small">No Launch27 customer or inbox contact has their email, phone or Launch27 id. Link or import them, then run this again.</p>
+              <ul>
+                {check.waiting_people.map((w) => (
+                  <li key={w.kustomer_customer_id}>
+                    {w.name || 'Unnamed'} · {REVIEW_LABEL[w.status]} · <span className="muted">Kustomer {w.kustomer_customer_id}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+      {runs.map((x) => (
+        <div className="backfill-job" key={x.id}>
+          <div className="backfill-job-head">
+            <b>Google review statuses #{x.id}</b>
+            <span className={`wl-pill ${x.status === 'completed' ? 'wl-done' : x.status === 'failed' ? 'wl-on' : x.status === 'rolled_back' ? 'wl-blocked' : 'wl-refused'}`}>{IMPORT_STATUS[x.status]}</span>
+            <span className="muted small">{x.created_by_name ? `by ${x.created_by_name} · ` : ''}started {ago(x.created_at)}</span>
+            <span className="grow" />
+            {['failed', 'completed'].includes(x.status) && (
+              <button type="button" className="secondary" disabled={busy || running} onClick={() => window.confirm(`Roll back Google review statuses #${x.id}? What it set goes back to what was there before, except any status someone has changed here since. Kustomer is not changed.`) && act(() => inbox.kustomerReviewRollback(x.id))}>
+                Roll back
+              </button>
+            )}
+          </div>
+          {x.counts && x.status !== 'rolled_back' && (
+            <p className="small">
+              {n(x.counts.set)} set · {n(x.counts.unchanged)} already here · {n(x.counts.kept)} left as set here · {n(x.counts.waiting)} waiting for a profile
+            </p>
+          )}
+          {x.last_error && <div className="error small">{x.last_error}</div>}
+          {x.status === 'rolled_back' && <p className="muted small">Rolled back {ago(x.rolled_back_at!)}: {n(x.rolled_back_rows)} statuses undone{x.kept_rows ? `, ${n(x.kept_rows)} kept because someone changed them` : ''}.</p>}
         </div>
       ))}
     </section>
