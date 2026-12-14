@@ -1,7 +1,8 @@
 // Google review outreach on each customer (what Kustomer's "Google Review" customer field was
 // used for): whether the team has asked for a Google review after a happy rating, and how it
 // went. Shown and changed on the Customer 360. The Google reviews page lists everyone who rated
-// a clean "IT WAS GREAT" (the Google Reviews queue) and hasn't reviewed or opted out yet.
+// a clean "IT WAS GREAT" (Launch27's ratings, plus the Google Reviews queue) and hasn't reviewed
+// or opted out yet: the list of who to call.
 // Kept in the platform only: nothing here goes to Launch27, Google or the customer.
 //
 //   GET  /api/google-review-status?customer=|contact=      one person's status (or null)
@@ -41,7 +42,7 @@ const out = (r) =>
     updated_by_name: r.updated_by_name || null,
   };
 
-export function createGoogleReviewStatus({ db }) {
+export function createGoogleReviewStatus({ db, reports = null, now = () => Date.now(), log = null }) {
   // Who: a support contact linked to Launch27 counts as that customer, so one person has one status.
   async function person(q, { customer_id = null, contact_id = null } = {}) {
     let customer = idOf(customer_id);
@@ -131,78 +132,147 @@ export function createGoogleReviewStatus({ db }) {
   }
 
   /**
-   * The Google reviews list: one row per person who has a conversation in the Google Reviews
-   * queue (a rating of "IT WAS GREAT") in the last `days` days, newest first, with their status.
+   * Everyone Launch27 has a happy rating for ("It was great", rating 2) since `since`: one entry
+   * per customer, their latest. From the reports' copy of Launch27 (built nightly, 12 months), so
+   * it does not depend on the rating email reaching the inbox. Partner clients booked under one
+   * account (homemaking, hospital programs) are left out: they are not ours to call.
+   */
+  async function happyRatings(since) {
+    if (!reports) return { asOf: null, byCustomer: new Map() };
+    let snap;
+    try {
+      snap = await reports.visitsSnapshot();
+    } catch {
+      return { asOf: null, byCustomer: new Map() }; // not built yet
+    }
+    const byCustomer = new Map();
+    for (const v of snap.visits || []) {
+      if (v.rating?.r !== 2 || v.partner_kind === 'homemaking' || v.partner_kind === 'program') continue;
+      const customer = idOf(v.customer_id);
+      if (!customer) continue;
+      // Launch27 doesn't always say when the rating came in: then the evening of the clean.
+      const at = Date.parse(v.rating.at) || v.at + 6 * 3_600_000;
+      if (!(at >= since)) continue;
+      const cur = byCustomer.get(customer);
+      if (cur && cur.at >= at) continue;
+      byCustomer.set(customer, {
+        at,
+        name: v.customer || null,
+        booking_id: Number(v.id) || null,
+        service_date: v.date || null,
+        cleaners: (v.teams || []).map((t) => t.name).filter(Boolean),
+        location: v.location_name || null,
+        comment: v.rating.comment || null,
+      });
+    }
+    return { asOf: snap.taken_at || null, byCustomer };
+  }
+
+  /**
+   * The Google reviews list: who to call. One row per person who rated a clean "It was great"
+   * in the last `days` days, newest first, with their phone, the clean and cleaner, and their
+   * status. Two sources, merged per person:
+   *   - Launch27's ratings (happyRatings above): every happy rating, whoever handled the email;
+   *   - conversations in the Google Reviews queue (the rating email), for a rating newer than
+   *     last night's copy of Launch27 or from someone Launch27 doesn't know.
    * show: 'open' (no status, emailed or promised: the default), 'all', or one status.
    */
   async function toAsk({ days = 120, show = 'open', limit = 500 } = {}) {
     const d = Math.min(730, Math.max(1, Number(days) || 120));
-    const statuses = show === 'all' ? null : STATUSES.includes(show) ? [show] : OPEN.filter(Boolean);
-    const withNone = show === 'all' || show === 'open';
-    const rows = (
+    const max = Math.min(2000, Math.max(1, Number(limit) || 500));
+    const ratings = await happyRatings(now() - d * 86_400_000);
+    const people = new Map();
+    for (const [customer, r] of ratings.byCustomer) {
+      people.set(`c${customer}`, { customer_id: customer, contact_id: null, name: r.name, rated_at: new Date(r.at).toISOString(), via: 'rating', booking_id: r.booking_id, service_date: r.service_date, cleaners: r.cleaners, location: r.location, comment: r.comment, conversation_id: null, subject: null, conversation_status: null });
+    }
+    const emails = (
       await db.query(
-        `WITH rated AS (
-           SELECT DISTINCT ON (COALESCE('c' || ct.l27_customer_id, 'k' || ct.id))
-                  c.id AS conversation_id, c.subject, c.last_message_at, c.status AS conversation_status,
-                  ct.id AS contact_id, ct.name, ct.l27_customer_id
-           FROM conversations c
-           JOIN queues q ON q.id = c.queue_id AND q.slug = $1
-           JOIN contacts ct ON ct.id = c.contact_id
-           WHERE c.last_message_at > now() - make_interval(days => $2::int)
-           ORDER BY COALESCE('c' || ct.l27_customer_id, 'k' || ct.id), c.last_message_at DESC
-         )
-         SELECT r.*, s.status, s.note, s.source, s.updated_at AS status_updated_at, COALESCE(u.name, u.email) AS updated_by_name
-         FROM rated r
-         LEFT JOIN google_review_status s ON (r.l27_customer_id IS NOT NULL AND s.l27_customer_id = r.l27_customer_id)
-                                          OR (r.l27_customer_id IS NULL AND s.l27_customer_id IS NULL AND s.contact_id = r.contact_id)
-         LEFT JOIN users u ON u.id = s.updated_by
-         WHERE ($3::text[] IS NULL OR s.status = ANY($3::text[]) OR ($4::boolean AND s.status IS NULL))
-         ORDER BY r.last_message_at DESC
-         LIMIT $5`,
-        [QUEUE, d, statuses, withNone, Math.min(2000, Number(limit) || 500)],
-      )
-    ).rows;
-    const counts = (
-      await db.query(
-        `SELECT s.status, count(*)::int AS n FROM (
-           SELECT DISTINCT ON (COALESCE('c' || ct.l27_customer_id, 'k' || ct.id)) ct.id, ct.l27_customer_id
-           FROM conversations c JOIN queues q ON q.id = c.queue_id AND q.slug = $1 JOIN contacts ct ON ct.id = c.contact_id
-           WHERE c.last_message_at > now() - make_interval(days => $2::int)) r
-         LEFT JOIN google_review_status s ON (r.l27_customer_id IS NOT NULL AND s.l27_customer_id = r.l27_customer_id)
-                                          OR (r.l27_customer_id IS NULL AND s.l27_customer_id IS NULL AND s.contact_id = r.id)
-         GROUP BY s.status`,
+        `SELECT DISTINCT ON (COALESCE('c' || ct.l27_customer_id, 'k' || ct.id))
+                c.id AS conversation_id, c.subject, c.last_message_at, c.status AS conversation_status,
+                ct.id AS contact_id, ct.name, ct.l27_customer_id
+         FROM conversations c
+         JOIN queues q ON q.id = c.queue_id AND q.slug = $1
+         JOIN contacts ct ON ct.id = c.contact_id
+         WHERE c.last_message_at > now() - make_interval(days => $2::int)
+         ORDER BY COALESCE('c' || ct.l27_customer_id, 'k' || ct.id), c.last_message_at DESC`,
         [QUEUE, d],
       )
     ).rows;
-    const by = Object.fromEntries(counts.map((c) => [c.status || 'none', c.n]));
-    return {
-      days: d,
-      show,
-      counts: { none: by.none || 0, emailed: by.emailed || 0, promised: by.promised || 0, received: by.received || 0, do_not_contact: by.do_not_contact || 0 },
-      people: rows.map((r) => ({
-        contact_id: Number(r.contact_id),
-        customer_id: r.l27_customer_id == null ? null : Number(r.l27_customer_id),
-        name: r.name || null,
-        conversation_id: Number(r.conversation_id),
-        subject: r.subject || null,
-        rated_at: r.last_message_at,
-        conversation_status: r.conversation_status,
-        status: r.status || null,
-        label: r.status ? STATUS_LABEL[r.status] : 'Not asked yet',
-        note: r.note || null,
-        source: r.source || null,
-        status_updated_at: r.status_updated_at || null,
-        updated_by_name: r.updated_by_name || null,
-      })),
-    };
+    for (const e of emails) {
+      const customer = idOf(e.l27_customer_id);
+      const key = customer ? `c${customer}` : `k${e.contact_id}`;
+      const mail = { contact_id: Number(e.contact_id), conversation_id: Number(e.conversation_id), subject: e.subject || null, conversation_status: e.conversation_status };
+      const cur = people.get(key);
+      const at = new Date(e.last_message_at).toISOString();
+      if (cur) Object.assign(cur, mail, { name: cur.name || e.name || null, rated_at: at > cur.rated_at ? at : cur.rated_at });
+      else people.set(key, { customer_id: customer, name: e.name || null, rated_at: at, via: 'email', booking_id: null, service_date: null, cleaners: [], location: null, comment: null, ...mail });
+    }
+
+    const list = [...people.values()];
+    const customers = list.filter((p) => p.customer_id).map((p) => p.customer_id);
+    // Their support contact, when they have one (for its phone and email, and the link).
+    if (customers.length) {
+      const own = (await db.query('SELECT DISTINCT ON (l27_customer_id) id, l27_customer_id FROM contacts WHERE l27_customer_id = ANY($1::bigint[]) ORDER BY l27_customer_id, id', [customers])).rows;
+      for (const c of own) {
+        const p = people.get(`c${Number(c.l27_customer_id)}`);
+        if (p && !p.contact_id) p.contact_id = Number(c.id);
+      }
+    }
+    const contacts = list.filter((p) => p.contact_id).map((p) => p.contact_id);
+    const [statuses, l27, identities] = await Promise.all([
+      db.query(`SELECT ${COLUMNS} FROM ${FROM} WHERE s.l27_customer_id = ANY($1::bigint[]) OR (s.l27_customer_id IS NULL AND s.contact_id = ANY($2::bigint[]))`, [customers, contacts]),
+      customers.length ? db.query('SELECT customer_id, name, phone, email FROM customer_segments WHERE customer_id = ANY($1::bigint[])', [customers]) : { rows: [] },
+      contacts.length ? db.query("SELECT DISTINCT ON (contact_id, kind) contact_id, kind, value FROM contact_identities WHERE contact_id = ANY($1::bigint[]) AND kind IN ('phone', 'email') ORDER BY contact_id, kind, id", [contacts]) : { rows: [] },
+    ]);
+    const statusOf = new Map(statuses.rows.map((r) => [r.l27_customer_id != null ? `c${Number(r.l27_customer_id)}` : `k${Number(r.contact_id)}`, r]));
+    const l27Of = new Map(l27.rows.map((r) => [Number(r.customer_id), r]));
+    const idsOf = new Map();
+    for (const r of identities.rows) idsOf.set(`${Number(r.contact_id)}:${r.kind}`, r.value);
+
+    const counts = { none: 0, emailed: 0, promised: 0, received: 0, do_not_contact: 0 };
+    const rows = [];
+    for (const [key, p] of people) {
+      const st = statusOf.get(key) || null;
+      counts[st?.status || 'none']++;
+      const wanted = show === 'all' ? true : STATUSES.includes(show) ? st?.status === show : OPEN.includes(st?.status || null);
+      if (!wanted) continue;
+      const c = p.customer_id ? l27Of.get(p.customer_id) : null;
+      rows.push({
+        contact_id: p.contact_id,
+        customer_id: p.customer_id,
+        name: p.name || c?.name || null,
+        phone: c?.phone || (p.contact_id && idsOf.get(`${p.contact_id}:phone`)) || null,
+        email: c?.email || (p.contact_id && idsOf.get(`${p.contact_id}:email`)) || null,
+        rated_at: p.rated_at,
+        via: p.via,
+        booking_id: p.booking_id,
+        service_date: p.service_date,
+        cleaners: p.cleaners,
+        location: p.location,
+        comment: p.comment,
+        conversation_id: p.conversation_id,
+        subject: p.subject,
+        conversation_status: p.conversation_status,
+        status: st?.status || null,
+        label: st ? STATUS_LABEL[st.status] : 'Not asked yet',
+        note: st?.note || null,
+        source: st?.source || null,
+        status_updated_at: st?.updated_at || null,
+        updated_by_name: st?.updated_by_name || null,
+      });
+    }
+    rows.sort((a, b) => (a.rated_at < b.rated_at ? 1 : a.rated_at > b.rated_at ? -1 : 0));
+    // Counts only (no names): shows in the logs whether the list is being fed.
+    if (show === 'open') log?.('info', 'google reviews list', { days: d, from_ratings: ratings.byCustomer.size, from_emails: emails.length, ratings_as_of: ratings.asOf, ...counts, with_phone: rows.filter((r) => r.phone).length, to_ask: rows.length });
+    return { days: d, show, counts, total: rows.length, ratings_as_of: ratings.asOf, people: rows.slice(0, max) };
   }
 
   return { get, set, bulk, toAsk };
 }
 
 /** /api/google-review-status: everyone signed in reads and sets; bulk is for supervisors and admins. */
-export function registerGoogleReviewStatusRoutes(r, { db, wrap, needRole }) {
-  const svc = createGoogleReviewStatus({ db });
+export function registerGoogleReviewStatusRoutes(r, { db, wrap, needRole, reports = null, log = null }) {
+  const svc = createGoogleReviewStatus({ db, reports, log });
   const h = (fn) =>
     wrap(async (req, res) => {
       try {

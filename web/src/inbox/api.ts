@@ -539,13 +539,25 @@ export interface GoogleReviewStatus {
 }
 export type ReviewOwner = { customer?: number; contact?: number };
 export interface GoogleReviewPerson {
-  contact_id: number;
+  /** Their support contact, when they have one. */
+  contact_id: number | null;
   customer_id: number | null;
   name: string | null;
-  conversation_id: number;
-  subject: string | null;
+  phone: string | null;
+  email: string | null;
   rated_at: string;
-  conversation_status: string;
+  /** rating: Launch27 has the happy rating. email: only the rating email is known. */
+  via: 'rating' | 'email';
+  booking_id: number | null;
+  service_date: string | null;
+  cleaners: string[];
+  location: string | null;
+  /** What they wrote with the rating. */
+  comment: string | null;
+  /** The rating email, when it reached the Google Reviews queue. */
+  conversation_id: number | null;
+  subject: string | null;
+  conversation_status: string | null;
   status: ReviewStatus | null;
   label: string;
   note: string | null;
@@ -553,7 +565,16 @@ export interface GoogleReviewPerson {
   status_updated_at: string | null;
   updated_by_name: string | null;
 }
-export interface GoogleReviewList { days: number; show: string; counts: { none: number; emailed: number; promised: number; received: number; do_not_contact: number }; people: GoogleReviewPerson[] }
+export interface GoogleReviewList {
+  days: number;
+  show: string;
+  counts: { none: number; emailed: number; promised: number; received: number; do_not_contact: number };
+  /** Everyone on this tab; `people` holds the newest of them. */
+  total: number;
+  /** When Launch27's ratings were last copied (null: not available, rating emails only). */
+  ratings_as_of: string | null;
+  people: GoogleReviewPerson[];
+}
 /** What importing Kustomer's Google review statuses would do. */
 export interface KustomerReviewCounts {
   source: string;

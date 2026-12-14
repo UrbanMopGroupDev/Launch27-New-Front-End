@@ -238,6 +238,63 @@ describe('Google review status on a customer, and the Google reviews list', () =
     assert.deepEqual((await s.toAsk({ show: 'received' })).people.map((p) => p.name), ['Already Reviewed']);
     assert.equal((await s.toAsk({ show: 'all', days: 730 })).people.length, 4);
   });
+
+  test("the list comes from Launch27's happy ratings: phone, clean and cleaner, one row per customer", async () => {
+    const DAY = 86_400_000;
+    const at = Date.parse('2026-12-10T17:00:00Z');
+    const visit = (id, customer_id, customer, daysAgo, r, extra = {}) => ({
+      id, customer_id, customer, date: new Date(at - daysAgo * DAY).toISOString().slice(0, 10), at: at - daysAgo * DAY - 6 * 3_600_000,
+      teams: [{ id: 10, name: 'Casey Cleaner' }], location_name: 'Ottawa', partner_kind: null,
+      rating: r == null ? null : { r, comment: r === 2 ? 'Spotless!' : 'Missed the oven', at: new Date(at - daysAgo * DAY).toISOString() }, ...extra,
+    });
+    const visits = [
+      visit(9001, 901, 'Happy New', 2, 2),
+      visit(9002, 901, 'Happy New', 30, 2), // the same customer, an older rating: one row, the latest
+      visit(9003, 902, 'Happy Promised', 5, 2),
+      visit(9004, 903, 'Happy Reviewed', 6, 2),
+      visit(9005, 904, 'Happy Opted Out', 7, 2),
+      visit(9006, 905, 'Not Happy', 3, 0),
+      visit(9007, 906, 'Only Ok', 3, 1),
+      visit(9008, 907, 'Not Rated', 3, null),
+      visit(9009, 908, 'Happy Long Ago', 200, 2),
+      visit(9010, 'carefor:12 Main St', 'Homemaking Client', 1, 2, { partner_kind: 'homemaking' }),
+      visit(9011, 501, 'Ada Example', 1, 2, { rating: { r: 2, comment: null, at: null } }), // no rating time: the evening of the clean
+    ];
+    await db.query("INSERT INTO customer_segments (customer_id, name, email, phone, segment, since) VALUES (901, 'Happy New', 'happy@example.com', '613-555-0199', 'recurring', '2026-01-01')");
+    const logged = [];
+    const list = createGoogleReviewStatus({ db, now: () => at, log: (lvl, msg, f) => logged.push([msg, f]), reports: { visitsSnapshot: async () => ({ taken_at: '2026-12-10T08:00:00.000Z', visits }) } });
+    await list.set(user, { customer_id: 902, status: 'promised', note: 'Will do it this weekend' });
+    await list.set(user, { customer_id: 903, status: 'received' });
+    await list.set(user, { customer_id: 904, status: 'do_not_contact' });
+
+    const open = await list.toAsk({});
+    const mine = open.people.filter((p) => p.via === 'rating');
+    assert.deepEqual(mine.map((p) => [p.name, p.status]), [['Ada Example', null], ['Happy New', null], ['Happy Promised', 'promised']]);
+    const [ada, fresh, promised] = mine;
+    assert.deepEqual([fresh.customer_id, fresh.phone, fresh.email, fresh.booking_id, fresh.cleaners, fresh.location, fresh.comment], [901, '613-555-0199', 'happy@example.com', 9001, ['Casey Cleaner'], 'Ottawa', 'Spotless!']);
+    assert.equal(fresh.rated_at, new Date(at - 2 * DAY).toISOString());
+    assert.equal(promised.note, 'Will do it this weekend');
+    // Ada also has a rating email in the queue: one row, with the conversation and her contact.
+    assert.equal(ada.contact_id, linked.id);
+    assert.ok(ada.conversation_id);
+    assert.equal(open.ratings_as_of, '2026-12-10T08:00:00.000Z');
+    assert.equal(open.total, open.people.length);
+    assert.deepEqual((await list.toAsk({ show: 'received' })).people.filter((p) => p.via === 'rating').map((p) => p.name), ['Happy Reviewed']);
+    assert.deepEqual((await list.toAsk({ show: 'do_not_contact' })).people.map((p) => p.name), ['Happy Opted Out']);
+    assert.ok((await list.toAsk({ show: 'all', days: 365 })).people.some((p) => p.name === 'Happy Long Ago'));
+    assert.ok(!(await list.toAsk({ show: 'all', days: 365 })).people.some((p) => ['Not Happy', 'Only Ok', 'Not Rated', 'Homemaking Client'].includes(p.name)));
+    assert.equal((await list.toAsk({ limit: 1 })).people.length, 1);
+    assert.equal((await list.toAsk({ limit: 1 })).total, open.total);
+    // The log line has counts only, never a name.
+    const line = logged.find(([msg]) => msg === 'google reviews list')[1];
+    assert.equal(line.from_ratings, 5);
+    assert.ok(!JSON.stringify(line).includes('Happy'));
+    // Launch27's copy not built yet: the rating emails still make a list.
+    const without = createGoogleReviewStatus({ db, reports: { visitsSnapshot: async () => { throw Object.assign(new Error('not built'), { status: 409 }); } } });
+    const fallback = await without.toAsk({});
+    assert.equal(fallback.ratings_as_of, null);
+    assert.ok(fallback.people.every((p) => p.via === 'email'));
+  });
 });
 
 describe('/api/google-review-status', () => {
