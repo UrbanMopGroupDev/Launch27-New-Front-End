@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { ago, fillTemplate, slaText, displayIdentity, firstName, dayBucket, rowTime, sinceISO } from './util';
+import { ago, fillTemplate, slaText, displayIdentity, firstName, dayBucket, rowTime, exactTime, sinceISO } from './util';
 
 describe('workspace helpers', () => {
   const now = new Date('2026-11-02T15:00:00Z').getTime();
@@ -34,6 +34,13 @@ describe('workspace helpers', () => {
   test('row time shows clock time today, a date when older', () => {
     expect(rowTime('2026-11-02T14:15:00Z', now)).toMatch(/9:15/);
     expect(rowTime('2026-10-03T14:15:00Z', now)).toMatch(/Oct/);
+  });
+  test('a history line shows the exact time: the clock today, the date and clock before that', () => {
+    expect(exactTime('2026-11-02T14:15:00Z', now)).toMatch(/^9:15/);
+    expect(exactTime('2026-11-02T04:30:00Z', now)).toMatch(/^Nov\.? 1, 11:30/); // 11:30pm Nov 1 local
+    expect(exactTime('2026-10-03T14:15:00Z', now)).toMatch(/^Oct\.? 3, 10:15/);
+    expect(exactTime('2025-10-03T14:15:00Z', now)).toMatch(/2025/);
+    expect(exactTime(null, now)).toBe('');
   });
   test('since today starts at local midnight', () => {
     expect(sinceISO('today', now)).toBe('2026-11-02T05:00:00.000Z');

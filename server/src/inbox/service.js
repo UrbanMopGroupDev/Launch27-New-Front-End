@@ -373,10 +373,11 @@ export async function removeIdentity(q, actor, identityId) {
 // ---------- assignment ----------
 
 // Push routing: give the conversation to the available queue member with the least open work.
-export async function autoAssign(q, conv) {
+export async function autoAssign(q, conv, { skip = null } = {}) {
   if (!conv.queue_id || conv.owner_id || conv.status !== 'open') return conv;
   // Queue routing mode (least busy / round robin / manual), agent status and per-channel capacity.
-  const [pick] = await eligibleAgents(q, conv);
+  // skip: the person it was just taken from, so "Unassigned" doesn't hand it straight back.
+  const [pick] = (await eligibleAgents(q, conv)).filter((u) => !skip || Number(u.id) !== Number(skip));
   if (!pick) return conv;
   const updated = await one(q, 'UPDATE conversations SET owner_id = $1, updated_at = now() WHERE id = $2 AND owner_id IS NULL RETURNING *', [pick.id, conv.id]);
   if (!updated) return conv;
@@ -852,7 +853,8 @@ export async function assign(q, actor, convId, userId, reason = null) {
   await event(q, convId, `${target ? 'Assigned to' : 'Returned to'} ${who} by ${actor.name || actor.email}${reason ? ` (${reason})` : ''}`, { type: 'assigned', from: before.owner_id, to: userId || null, by: actor.id, reason }, actor.id);
   if (target && target.id !== actor.id) await notify(q, target.id, 'assigned', convId, `${actor.name || actor.email} assigned you a conversation`);
   await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from: before.owner_id, to: userId || null, reason });
-  return target ? updated : autoAssign(q, updated);
+  // Unassigned: back in the queue for whoever is free next, but not straight back to the person it came from.
+  return target ? updated : autoAssign(q, updated, { skip: before.owner_id });
 }
 
 // Hand an agent's open and snoozed work back to the queues.

@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, displayIdentity, drafts, fillTemplate, firstName, slaText, useInboxMe, useMeta } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, displayIdentity, exactTime, fullTime, drafts, fillTemplate, firstName, slaText, useInboxMe, useMeta } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
@@ -286,7 +286,7 @@ function renderMessage(m: Message, showSubject = true) {
         if (m.kind === 'event') {
           return (
             <div key={m.id} className="tl-event">
-              <span>{m.body}</span> <span className="muted">{ago(m.created_at)}</span>
+              <span>{m.body}</span> <span className="muted" title={fullTime(m.created_at)}>{exactTime(m.created_at)}</span>
             </div>
           );
         }
@@ -867,12 +867,16 @@ function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: Conversat
         <div>
           <div className="small muted">Assign to</div>
           <div className="assign-list">
+            {detail.conversation.owner_id && (
+              <button className="assign-item" onClick={() => onAssign(null, reason || undefined)}>
+                <span className="presence-dot" /> Unassigned <span className="muted small">back to the queue</span>
+              </button>
+            )}
             {users.data?.map((u) => (
               <button key={u.id} className="assign-item" onClick={() => onAssign(u.id, reason || undefined)}>
                 <span className={`presence-dot ${u.presence}`} /> {u.name || u.email} <span className="muted small">{u.open_count} open</span>
               </button>
             ))}
-            {detail.conversation.owner_id && <button className="assign-item" onClick={() => onAssign(null, reason || undefined)}>↩ Back to the queue</button>}
           </div>
           <input className="full" placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
         </div>

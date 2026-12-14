@@ -141,4 +141,26 @@ describe('workforce: statuses, teams, capacity, routing modes', () => {
     assert.equal(capacityFor({ capacity: { sms: 2 } }, 'sms', DEFAULT_SETTINGS), 2);
     assert.equal(capacityFor({ capacity: {} }, 'chat', DEFAULT_SETTINGS), 3);
   });
+
+  test('Unassigned puts a conversation back in the queue without handing it straight back', async () => {
+    await resetWork();
+    await setStatus(ben, 'offline');
+    await setStatus(ana, 'available');
+    const r = await text();
+    assert.equal(Number(await owner(r)), Number(ana.id));
+    // Ana is the only one free: it waits unassigned instead of bouncing back to her.
+    await db.tx((q) => svc.assign(q, ana, r.conversationId, null));
+    assert.equal(await owner(r), null);
+    const said = (await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event' ORDER BY id DESC LIMIT 1", [r.conversationId])).rows[0].body;
+    assert.match(said, /^Returned to the queue by Ana/);
+    // With someone else free, Unassigned goes to them, not back to the person it came from.
+    await setStatus(ben, 'available');
+    const r2 = await text();
+    const first = Number(await owner(r2));
+    const other = first === Number(ana.id) ? ben : ana;
+    await db.tx((q) => svc.assign(q, first === Number(ana.id) ? ana : ben, r2.conversationId, null));
+    assert.equal(Number(await owner(r2)), Number(other.id));
+    await setStatus(ben, 'offline');
+    await setStatus(ana, 'offline');
+  });
 });
