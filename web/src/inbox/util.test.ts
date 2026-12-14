@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { ago, fillTemplate, slaText, displayIdentity, firstName, dayBucket, rowTime, exactTime, sinceISO } from './util';
+import { ago, fillTemplate, slaText, displayIdentity, firstName, dayBucket, rowTime, rowLines, exactTime, sinceISO } from './util';
 
 describe('workspace helpers', () => {
   const now = new Date('2026-11-02T15:00:00Z').getTime();
@@ -41,6 +41,19 @@ describe('workspace helpers', () => {
     expect(exactTime('2026-10-03T14:15:00Z', now)).toMatch(/^Oct\.? 3, 10:15/);
     expect(exactTime('2025-10-03T14:15:00Z', now)).toMatch(/2025/);
     expect(exactTime(null, now)).toBe('');
+  });
+  test('a row keeps the subject and the latest message apart, and drops a subject that only repeats it', () => {
+    // A text conversation named after its first message: the latest reply still shows.
+    expect(rowLines('Hello, I am free for long visits on Thursday. Please let me know', 'Sorry, that one is too far from me')).toEqual({
+      subject: 'Hello, I am free for long visits on Thursday. Please let me know',
+      preview: 'Sorry, that one is too far from me',
+    });
+    // The first message is still the latest: said once.
+    expect(rowLines('Hello, I am free for long visits…', 'Hello, I am free for long visits on Thursday.')).toEqual({ subject: null, preview: 'Hello, I am free for long visits on Thursday.' });
+    expect(rowLines('Hi received the test', 'Hi  received the test')).toEqual({ subject: null, preview: 'Hi received the test' });
+    expect(rowLines('Question about my invoice', 'Hi, I got the invoice and')).toEqual({ subject: 'Question about my invoice', preview: 'Hi, I got the invoice and' });
+    expect(rowLines(null, 'Are you open Sunday?')).toEqual({ subject: null, preview: 'Are you open Sunday?' });
+    expect(rowLines('Missed call', null)).toEqual({ subject: 'Missed call', preview: '' });
   });
   test('since today starts at local midnight', () => {
     expect(sinceISO('today', now)).toBe('2026-11-02T05:00:00.000Z');
