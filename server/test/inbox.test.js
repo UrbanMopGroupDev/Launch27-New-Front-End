@@ -286,7 +286,7 @@ describe('inbox service', () => {
     assert.equal(callConv.channel, 'voice');
     assert.equal(Number(callConv.contact_id), Number(before.contact_id));
     assert.equal(Number(callConv.owner_id), Number(agent.id));
-    assert.equal(callConv.last_preview, 'Outbound call, no answer');
+    assert.equal(callConv.last_preview, 'Outbound call to Cleaner Two, no answer');
     const after = await conv(text.conversationId);
     assert.equal(String(after.awaiting_reply_since), String(before.awaiting_reply_since));
     assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND kind = 'call'", [text.conversationId])).rows[0].n, 0);
@@ -298,13 +298,76 @@ describe('inbox service', () => {
     const back = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-3', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'answered', duration_seconds: 200, started_at: at(3).toISOString() }));
     assert.equal(back.conversationId, out.conversationId);
     assert.equal((await conv(out.conversationId)).sla_due_at, null);
-    assert.equal((await conv(out.conversationId)).last_preview, 'Outbound call, answered, 3 min');
+    assert.equal((await conv(out.conversationId)).last_preview, 'Outbound call to Cleaner Two, answered, 3 min');
     // Once that one is done, the next call starts a new conversation.
     await db.query("UPDATE conversations SET status = 'done', done_at = now() WHERE id = $1", [out.conversationId]);
     const next = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-4', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'answered', duration_seconds: 20, started_at: at(4).toISOString() }));
     assert.notEqual(next.conversationId, out.conversationId);
     assert.notEqual(next.conversationId, text.conversationId);
-    assert.equal((await conv(next.conversationId)).last_preview, 'Outbound call, answered, under a minute');
+    assert.equal((await conv(next.conversationId)).last_preview, 'Outbound call to Cleaner Two, answered, under a minute');
+  });
+
+  test('an outbound call says who was called, and a call from a customer\'s page lands on that customer', async () => {
+    // A number nobody named: the call line has no name to give.
+    const plain = await db.tx((q) => svc.logCall(q, agent, { call_id: 'name-1', direction: 'outbound', from: '613-691-9880', to: '613-555-0187', result: 'answered', duration_seconds: 60, started_at: at(5).toISOString() }));
+    assert.equal((await conv(plain.conversationId)).last_preview, 'Outbound call, answered, 1 min');
+    // Launch27 knows them: their name is on the call line and the card.
+    const known = await db.tx((q) => svc.logCall(q, agent, { call_id: 'name-2', direction: 'outbound', from: '613-691-9880', to: '613-555-0188', result: 'answered', duration_seconds: 120, started_at: at(6).toISOString() }, { lookup: { name: 'Jane Smith', roles: ['customer'], l27_customer_id: 9101, identities: [] } }));
+    const kc = await conv(known.conversationId);
+    assert.equal(kc.last_preview, 'Outbound call to Jane Smith, answered, 2 min');
+    const line = (await db.query("SELECT body, meta FROM messages WHERE conversation_id = $1 AND kind = 'call'", [known.conversationId])).rows[0];
+    assert.equal(line.body, 'Outbound call to Jane Smith, answered, 2 min');
+    assert.equal(line.meta.called_name, 'Jane Smith');
+    // A shared home line: the number is on Jane's contact, but the agent pressed Call on Bob's
+    // page. The call goes on Bob's timeline (a new contact from his Launch27 record), named Bob.
+    const bob = { name: 'Bob Smith', roles: ['customer'], l27_customer_id: 9102, identities: [{ kind: 'email', value: 'bob@example.com' }] };
+    const shared = await db.tx((q) => svc.logCall(q, agent, { call_id: 'name-3', direction: 'outbound', from: '613-691-9880', to: '613-555-0188', result: 'no_answer', started_at: at(7).toISOString() }, { called: { l27_customer_id: 9102, name: 'Bob Smith', info: bob } }));
+    const sc = await conv(shared.conversationId);
+    const bobContact = (await db.query('SELECT * FROM contacts WHERE l27_customer_id = 9102')).rows[0];
+    assert.equal(Number(sc.contact_id), Number(bobContact.id));
+    assert.notEqual(Number(sc.contact_id), Number(kc.contact_id));
+    assert.equal(sc.last_preview, 'Outbound call to Bob Smith, no answer');
+    // The number stays Jane's (one contact per number).
+    assert.equal(Number((await svc.identityOwner(db, 'phone', '613-555-0188')).id), Number(kc.contact_id));
+    // Calling a number nobody has from a customer's page: it joins that customer.
+    const fresh = await db.tx((q) => svc.logCall(q, agent, { call_id: 'name-4', direction: 'outbound', from: '613-691-9880', to: '613-555-0189', result: 'answered', duration_seconds: 30, started_at: at(8).toISOString() }, { called: { l27_customer_id: 9102, name: 'Bob Smith' } }));
+    assert.equal(Number((await conv(fresh.conversationId)).contact_id), Number(bobContact.id));
+    assert.equal(Number((await svc.identityOwner(db, 'phone', '613-555-0189')).id), Number(bobContact.id));
+  });
+
+  test('internal notes can be changed after they are added', async () => {
+    const r = await ingest({ channel: 'email', from: 'notes-edit@example.com', to: UM.info, subject: 'N', body: 'x', at: t0 });
+    const note = await db.tx((q) => svc.addNote(q, agent, r.conversationId, 'Customer wants Tuesday'));
+    const mentions = async () => (await db.query("SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND kind = 'mention' AND conversation_id = $2", [agent2.id, r.conversationId])).rows[0].n;
+    // The author changes it: it keeps its place and author, and says it was edited.
+    const edited = await db.tx((q) => svc.editNote(q, agent, r.conversationId, note.id, 'Customer wants Wednesday, @sam please confirm'));
+    assert.equal(edited.body, 'Customer wants Wednesday, @sam please confirm');
+    assert.equal(Number(edited.id), Number(note.id));
+    assert.equal(Number(edited.author_id), Number(agent.id));
+    assert.equal(edited.author_name, 'Alex Agent');
+    assert.ok(edited.meta.edited_at);
+    assert.equal(edited.meta.edited_by_name, 'Alex Agent');
+    assert.equal(edited.meta.edits, 1);
+    // Someone newly @mentioned is told once; saving again doesn't tell them again.
+    assert.equal(await mentions(), 1);
+    await db.tx((q) => svc.editNote(q, agent, r.conversationId, note.id, 'Customer wants Wednesday morning, @sam please confirm'));
+    assert.equal(await mentions(), 1);
+    // The text it had before is kept in the audit log.
+    const log = (await db.query("SELECT detail FROM audit_log WHERE action = 'note.edited' AND (detail->>'message_id')::bigint = $1 ORDER BY id", [note.id])).rows;
+    assert.equal(log.length, 2);
+    assert.equal(log[0].detail.before, 'Customer wants Tuesday');
+    // Another agent can't change it; a supervisor can; an empty note isn't allowed.
+    const other = (await db.query("INSERT INTO users (email, name, role, presence) VALUES ('kim@example.com','Kim Agent','agent','offline') RETURNING *")).rows[0];
+    await assert.rejects(db.tx((q) => svc.editNote(q, other, r.conversationId, note.id, 'Mine now')), /Only the person who wrote this note/);
+    const bySup = await db.tx((q) => svc.editNote(q, agent2, r.conversationId, note.id, 'Wednesday 9am, confirmed'));
+    assert.equal(bySup.meta.edited_by_name, 'Sam Super');
+    assert.equal(bySup.author_name, 'Alex Agent');
+    await assert.rejects(db.tx((q) => svc.editNote(q, agent, r.conversationId, note.id, '   ')), /cannot be empty/);
+    // Only notes: a message or a note on another conversation is not found.
+    const msg = (await db.query("SELECT id FROM messages WHERE conversation_id = $1 AND kind = 'message' LIMIT 1", [r.conversationId])).rows[0];
+    await assert.rejects(db.tx((q) => svc.editNote(q, agent, r.conversationId, msg.id, 'changed')), /Note not found/);
+    const elsewhere = await ingest({ channel: 'email', from: 'notes-other@example.com', to: UM.info, subject: 'O', body: 'y', at: t0 });
+    await assert.rejects(db.tx((q) => svc.editNote(q, agent, elsewhere.conversationId, note.id, 'changed')), /Note not found/);
   });
 });
 
@@ -555,6 +618,28 @@ describe('/api end to end', () => {
     assert.equal(out.result, 'answered');
     assert.equal(out.duration_seconds, 95);
     assert.ok(out.agent_name);
+  });
+
+  test('calls: Call on a customer\'s page puts the call on that customer, named; notes can be changed', async () => {
+    const res = await api('/api/calls', { call_id: 'page-1', direction: 'outbound', from: '613-691-9880', to: '613-555-0451', result: 'answered', duration_seconds: 125, started_at: new Date().toISOString(), called: { l27_customer_id: 77, name: 'Jane Doe' } });
+    assert.equal(res.status, 201);
+    const detail = await api(`/api/conversations/${res.body.conversationId}`);
+    assert.equal(Number(detail.body.contact.l27_customer_id), 77);
+    assert.equal(detail.body.conversation.last_preview, 'Outbound call to Jane Doe, answered, 2 min');
+    assert.ok(detail.body.contact.identities.some((i) => i.value === '+16135550451'));
+    // A note on it, changed afterwards.
+    const note = await api(`/api/conversations/${res.body.conversationId}/notes`, { body: 'Left a message about Friday' });
+    assert.equal(note.status, 201);
+    const changed = await api(`/api/conversations/${res.body.conversationId}/notes/${note.body.id}`, { body: 'Spoke to Jane: Friday is fine' }, 'PATCH');
+    assert.equal(changed.status, 200);
+    assert.equal(changed.body.body, 'Spoke to Jane: Friday is fine');
+    const after = await api(`/api/conversations/${res.body.conversationId}`);
+    const n = after.body.messages.find((m) => m.id === note.body.id);
+    assert.equal(n.body, 'Spoke to Jane: Friday is fine');
+    assert.ok(n.meta.edited_at);
+    // A call line is not a note.
+    const line = after.body.messages.find((m) => m.kind === 'call');
+    assert.equal((await api(`/api/conversations/${res.body.conversationId}/notes/${line.id}`, { body: 'x' }, 'PATCH')).status, 404);
   });
 
   test('calls: a hidden number is accepted but not logged (nothing to call back)', async () => {

@@ -179,3 +179,9 @@ export const prefs = {
     }
   },
 };
+
+/** Who may change an internal note after it was added (the server checks the same): its author, supervisors and admins. */
+export function canEditNote(user: { id: number; role: string } | null | undefined, note: { author_id: number | null; kind: string }): boolean {
+  if (!user || note.kind !== 'note') return false;
+  return user.role === 'supervisor' || user.role === 'admin' || (note.author_id != null && Number(note.author_id) === Number(user.id));
+}

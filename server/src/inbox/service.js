@@ -579,14 +579,41 @@ async function findThread(q, { channel, from, to, contactId, threadKey, referenc
 
 // "Outbound call, no answer" / "Inbound call, answered, 4 min": the line in the thread and on the card.
 const CALL_RESULT = { answered: 'answered', missed: 'missed', voicemail: 'voicemail', no_answer: 'no answer' };
-export function callSummary(direction, call) {
+// An outbound call names who was called: "Outbound call to Jane Smith, answered, 4 min".
+export function callSummary(direction, call, name = null) {
   const mins = call.duration_seconds ? Math.round(call.duration_seconds / 60) : 0;
   const length = !call.duration_seconds ? '' : mins ? `, ${mins} min` : ', under a minute';
-  return `${direction === 'in' ? 'Inbound' : 'Outbound'} call, ${CALL_RESULT[call.result] || call.result || 'answered'}${length}`;
+  const who = direction === 'out' && name ? ` to ${name}` : '';
+  return `${direction === 'in' ? 'Inbound' : 'Outbound'} call${who}, ${CALL_RESULT[call.result] || call.result || 'answered'}${length}`;
+}
+
+// A contact with no name, or a placeholder such as "Unnamed", has no name to show.
+export const realName = (name) => {
+  const n = cleanName(name);
+  return n && !/^\s*(unnamed( contact)?|unknown( caller)?|no name|customer|cleaner)\s*$/i.test(n) && !/^[\d\s()+.-]+$/.test(n) ? n : null;
+};
+
+/**
+ * Who an outbound call was placed to, when the agent called from a page in the portal (a
+ * customer's, a cleaner's or a contact's): called = { l27_customer_id | l27_team_id | contact_id,
+ * name, info }, info being their Launch27 record when they have no contact yet. The call goes on
+ * that person's timeline even when the number is also on someone else's contact (a shared home
+ * line) or on nobody's. The number joins them when nobody has it (unless an agent took it off them).
+ */
+async function calledContact(q, phone, called, { actorId = null } = {}) {
+  if (!called) return null;
+  const col = called.l27_team_id ? 'l27_team_id' : called.l27_customer_id ? 'l27_customer_id' : null;
+  let c = col ? await one(q, `SELECT * FROM contacts WHERE ${col} = $1`, [called[col]]) : null;
+  if (!c && col && called.info) c = await contactForL27(q, { ...called.info, identities: [{ kind: 'phone', value: phone }, ...(called.info.identities || [])] }, { actorId });
+  if (!c && called.contact_id) c = await one(q, 'SELECT * FROM contacts WHERE id = $1', [called.contact_id]);
+  if (!c) return null;
+  if (!(await identityOwner(q, 'phone', phone)) && !(await wasRemoved(q, c.id, 'phone', phone))) await addIdentity(q, c.id, 'phone', phone, null, { ifTaken: 'skip' });
+  return c;
 }
 
 // call: { call_id, direction, from, to, started_at, duration_seconds, result, recording_url, our_number }
-export async function logCall(q, user, call, { lookup = null, now = new Date() } = {}) {
+// called: who an outbound call was placed to from a page in the portal (see calledContact).
+export async function logCall(q, user, call, { lookup = null, now = new Date(), called = null } = {}) {
   const direction = call.direction === 'outbound' || call.direction === 'out' ? 'out' : 'in';
   const theirs = direction === 'in' ? call.from : call.to;
   const ours = direction === 'in' ? call.to : call.from;
@@ -596,8 +623,8 @@ export async function logCall(q, user, call, { lookup = null, now = new Date() }
     const dup = await one(q, 'SELECT conversation_id FROM messages WHERE external_id = $1', [extId]);
     if (dup) return { conversationId: dup.conversation_id, duplicate: true };
   }
-  const summary = callSummary(direction, call);
   if (direction === 'in') {
+    const summary = callSummary(direction, call);
     const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now });
     await q.query("UPDATE messages SET kind = 'call', meta = meta || $2::jsonb WHERE id = $1", [res.messageId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, agent_id: user?.id })]);
     if (!missed && user) {
@@ -616,7 +643,9 @@ export async function logCall(q, user, call, { lookup = null, now = new Date() }
   // stops its clock), else a new one owned by the caller. Never their text or email conversation.
   const phone = normalizePhone(theirs);
   if (!phone) throw new InboxError(400, `Can't read the number called: ${theirs}`);
-  const contact = await contactForIdentity(q, 'phone', phone, { lookup });
+  const contact = (await calledContact(q, phone, called, { actorId: user?.id ?? null })) || (await contactForIdentity(q, 'phone', phone, { lookup }));
+  const name = realName(contact.name) || realName(called?.name) || realName(lookup?.name);
+  const summary = callSummary(direction, call, name);
   let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND channel = 'voice' AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
   if (!conv) {
     const ops = await one(q, "SELECT id FROM queues WHERE slug = 'operations'");
@@ -626,7 +655,7 @@ export async function logCall(q, user, call, { lookup = null, now = new Date() }
     q,
     `INSERT INTO messages (conversation_id, kind, direction, channel, from_addr, to_addr, body, author_id, external_id, meta, created_at)
      VALUES ($1,'call','out','voice',$2,$3,$4,$5,$6,$7::jsonb,$8) RETURNING *`,
-    [conv.id, normalizePhone(ours), phone, summary, user?.id ?? null, extId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null }), call.started_at ? new Date(call.started_at) : now],
+    [conv.id, normalizePhone(ours), phone, summary, user?.id ?? null, extId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, called_name: name || undefined }), call.started_at ? new Date(call.started_at) : now],
   );
   // The card on the timeline says what the last call was; only a call that reached them stops the clock.
   await q.query('UPDATE conversations SET last_message_at = now(), last_preview = $2 WHERE id = $1', [conv.id, summary]);
@@ -752,19 +781,52 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
   return msg;
 }
 
-export async function addNote(q, user, convId, body) {
-  if (!body?.trim()) throw new InboxError(400, 'Write a note first');
-  const msg = await one(q, "INSERT INTO messages (conversation_id, kind, body, author_id) VALUES ($1,'note',$2,$3) RETURNING *", [convId, body, user.id]);
-  // @mentions: @jane matches jane@urbanmop.ca or a user named Jane; @operations notifies a queue's members.
-  const handles = [...new Set([...body.matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase()))];
+// @mentions: @jane matches jane@urbanmop.ca or a user named Jane; @operations notifies a queue's members.
+const mentionHandles = (body) => new Set([...String(body || '').matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase()));
+async function notifyMentions(q, user, convId, handles) {
   for (const h of handles) {
     const users = await many(q, `SELECT id FROM users WHERE lower(split_part(email,'@',1)) = $1 OR lower(replace(coalesce(name,''),' ','')) = $1 OR lower(split_part(coalesce(name,''),' ',1)) = $1`, [h]);
     const queueMembers = await many(q, 'SELECT m.user_id AS id FROM queue_agents m JOIN queues qu ON qu.id = m.queue_id WHERE qu.slug = $1', [h]);
     for (const u of [...users, ...queueMembers]) if (u.id !== user.id) await notify(q, u.id, 'mention', convId, `${user.name || user.email} mentioned you`);
   }
+}
+
+export const NOTE_MAX = 10_000;
+
+export async function addNote(q, user, convId, body) {
+  if (!body?.trim()) throw new InboxError(400, 'Write a note first');
+  if (body.length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
+  const msg = await one(q, "INSERT INTO messages (conversation_id, kind, body, author_id) VALUES ($1,'note',$2,$3) RETURNING *", [convId, body, user.id]);
+  await notifyMentions(q, user, convId, mentionHandles(body));
   await audit(q, user.id, 'note.added', 'conversation', convId, { message_id: msg.id });
   return msg;
 }
+
+/** Who may change an internal note: whoever wrote it, and supervisors and admins (any note, imported ones too). */
+export const canEditNote = (user, note) => !!user && (['supervisor', 'admin'].includes(user.role) || (note.author_id != null && String(note.author_id) === String(user.id)));
+
+/**
+ * Change an internal note after it was added. The note keeps its place and its author; it is
+ * marked edited (who, when) and the text it had before is kept in the audit log. Anyone newly
+ * @mentioned is notified; people mentioned before are not notified again.
+ */
+export async function editNote(q, user, convId, noteId, body) {
+  const note = await one(q, "SELECT * FROM messages WHERE id = $1 AND conversation_id = $2 AND kind = 'note'", [noteId, convId]);
+  if (!note) throw new InboxError(404, 'Note not found');
+  if (!canEditNote(user, note)) throw new InboxError(403, 'Only the person who wrote this note, a supervisor or an admin can change it');
+  const text = String(body ?? '');
+  if (!text.trim()) throw new InboxError(400, 'A note cannot be empty');
+  if (text.length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
+  if (text === note.body) return { ...note, author_name: await authorName(q, note.author_id) };
+  const edited = { edited_at: new Date().toISOString(), edited_by: user.id, edited_by_name: user.name || user.email || null, edits: (Number(note.meta?.edits) || 0) + 1 };
+  const msg = await one(q, 'UPDATE messages SET body = $2, meta = meta || $3::jsonb WHERE id = $1 RETURNING *', [note.id, text, json(edited)]);
+  const before = mentionHandles(note.body);
+  await notifyMentions(q, user, convId, [...mentionHandles(text)].filter((h) => !before.has(h)));
+  await audit(q, user.id, 'note.edited', 'conversation', convId, { message_id: note.id, before: note.body, after: text });
+  return { ...msg, author_name: await authorName(q, msg.author_id) };
+}
+
+const authorName = async (q, id) => (id == null ? null : (await one(q, 'SELECT name FROM users WHERE id = $1', [id]))?.name || null);
 
 export async function addEvent(q, user, convId, text, meta = {}) {
   const msg = await event(q, convId, text, meta, user?.id ?? null);
