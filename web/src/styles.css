@@ -997,6 +997,9 @@ button.wide { width: 100%; margin-top: 8px; }
 .ws-name { font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
 .ws-name .chip { margin: 0; }
 .ws-preview { margin: 0; color: var(--text-2); }
+/* With a subject: one line for it, one for the latest message, so the reply is always in view. */
+.ws-preview.has-subject { display: block; }
+.ws-subject, .ws-preview.has-subject .ws-last { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-row-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; color: var(--muted); }
 .ws-row-meta .chip + .chip { margin-left: 0; }
 .ws-owner { margin-left: auto; }

@@ -9,7 +9,7 @@ import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
 import { searchGroups, searchName } from '../inbox/searches';
 import { PANES, fitPane, type PaneSide, type PaneWidths } from '../inbox/panes';
-import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
+import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowLines, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
 import { Icon } from '../components/Icon';
 import { l27 } from '../api';
 import type { Booking } from '../types';
@@ -404,6 +404,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
         )}
         {list.data?.map((c) => {
           const sla = c.status === 'open' ? slaText(c.sla_due_at, now) : null;
+          const lines = rowLines(c.subject, c.last_preview);
           const bucket = grouped ? dayBucket(c.last_message_at, now) : '';
           const header = grouped && bucket !== lastBucket ? bucket : null;
           lastBucket = bucket;
@@ -421,7 +422,10 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                     </span>
                     <span className="muted small wl-time" title={`${ago(c.last_message_at, now)} ago`}>{rowTime(c.last_message_at, now)}</span>
                   </div>
-                  <div className="ws-preview">{c.subject ? <b>{c.subject} · </b> : null}{c.last_preview}</div>
+                  <div className={`ws-preview${lines.subject ? ' has-subject' : ''}`}>
+                    {lines.subject && <b className="ws-subject">{lines.subject}</b>}
+                    <span className="ws-last">{lines.preview}</span>
+                  </div>
                   <div className="ws-row-meta">
                     <Icon name={c.channel} size={14} label={c.channel === 'sms' ? 'Text' : c.channel === 'email' ? 'Email' : c.channel === 'voice' ? 'Call' : 'Chat'} />
                     {sla && <span className={sla.tone === 'late' ? 'chip neg' : sla.tone === 'warn' ? 'chip warn' : 'chip'}>{sla.text}</span>}

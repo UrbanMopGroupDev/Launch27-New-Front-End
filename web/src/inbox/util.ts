@@ -109,6 +109,17 @@ export function dayBucket(iso?: string | null, now = Date.now()): string {
   return new Date(iso).toLocaleDateString('en-CA', { timeZone: TIMEZONE, month: 'long', year: 'numeric' });
 }
 
+// A row in the work list: its subject on a line of its own and the latest message under it, so a
+// long subject (Kustomer names a text conversation after its first message) never hides the
+// latest reply. The subject is left out when it only repeats the start of that message.
+export function rowLines(subject?: string | null, preview?: string | null): { subject: string | null; preview: string } {
+  const flat = (v?: string | null) => String(v || '').replace(/\s+/g, ' ').trim();
+  const s = flat(subject).replace(/(\.{3}|…)$/, '').trim();
+  const p = flat(preview);
+  const repeats = !!s && p.toLowerCase().startsWith(s.toLowerCase());
+  return { subject: s && !repeats ? flat(subject) : null, preview: p };
+}
+
 // Short timestamp on a row: "2:15 p.m." today, "Mon 2:15 p.m." this week, "Oct 3" before that.
 export function rowTime(iso?: string | null, now = Date.now()): string {
   if (!iso) return '';
