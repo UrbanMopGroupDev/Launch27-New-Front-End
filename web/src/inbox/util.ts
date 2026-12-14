@@ -118,6 +118,24 @@ export function rowTime(iso?: string | null, now = Date.now()): string {
   return new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, ...opts });
 }
 
+// Exact time on a line of a conversation's history: "8:43 p.m." today, "Dec 13, 8:43 p.m." before
+// that, with the year once it isn't this year.
+export function exactTime(iso?: string | null, now = Date.now()): string {
+  if (!iso) return '';
+  const t = new Date(iso);
+  const year = (d: Date | number) => new Date(d).toLocaleDateString('en-CA', { timeZone: TIMEZONE, year: 'numeric' });
+  const opts: Intl.DateTimeFormatOptions =
+    dayKey(t.getTime()) === dayKey(now)
+      ? { hour: 'numeric', minute: '2-digit' }
+      : { month: 'short', day: 'numeric', ...(year(t) === year(now) ? {} : { year: 'numeric' }), hour: 'numeric', minute: '2-digit' };
+  return t.toLocaleString('en-CA', { timeZone: TIMEZONE, ...opts });
+}
+
+// The same moment in full, for the hover text: "Sunday, December 13, 2026 at 8:43 p.m."
+export function fullTime(iso?: string | null): string {
+  return iso ? new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, dateStyle: 'full', timeStyle: 'short' }) : '';
+}
+
 export type Since = '' | 'today' | '7d' | '30d';
 
 // Start of the chosen time range as an ISO timestamp, or undefined for "any time".
