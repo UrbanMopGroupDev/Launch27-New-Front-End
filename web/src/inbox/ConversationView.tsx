@@ -33,7 +33,10 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
   const meta = useMeta();
   const [panel, setPanel] = useState<null | 'done' | 'snooze' | 'assign'>(null);
   const [error, setError] = useState<string | null>(null);
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['inbox'] });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['inbox'] });
+    queryClient.invalidateQueries({ queryKey: ['tracker'] }); // the complaints tracker shows the conversation's owner
+  };
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: () => {
@@ -90,8 +93,13 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
             {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <b>{d.owner.name || d.owner.email}</b>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
           </span>
           <div className="actions">
-            {!c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
-            <button className="secondary" onClick={() => setPanel(panel === 'assign' ? null : 'assign')}>Assign</button>
+            {c.status !== 'done' && !c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
+            {c.status !== 'done' && c.owner_id && !mine && me.data && (
+              <button disabled={act.isPending} title={`Make it yours. ${d.owner?.name || d.owner?.email || 'The owner'} is told.`} onClick={() => act.mutate(() => inbox.assign(id, me.data!.id))}>Take over</button>
+            )}
+            {c.status !== 'done'
+              ? <button className="secondary" onClick={() => setPanel(panel === 'assign' ? null : 'assign')}>Reassign</button>
+              : <button className="secondary" disabled title="Reopen it first, then reassign it">Reassign</button>}
             {c.status !== 'done' && <button className="secondary" onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')}>Snooze</button>}
             <ComplaintButtons detail={d} />
             {c.status !== 'done' ? (
@@ -858,27 +866,15 @@ function SnoozePanel({ onCancel, onSave }: { onCancel: () => void; onSave: (iso:
 }
 
 function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: ConversationDetail; onCancel: () => void; onAssign: (userId: number | null, reason?: string) => void; onMove: (queueId: number) => void }) {
-  const users = useQuery({ queryKey: ['inbox', 'users'], queryFn: inbox.users });
   const meta = useMeta();
   const [reason, setReason] = useState('');
   return (
     <div className="inline-panel">
       <div className="grid-2 tight">
         <div>
-          <div className="small muted">Assign to</div>
-          <div className="assign-list">
-            {detail.conversation.owner_id && (
-              <button className="assign-item" onClick={() => onAssign(null, reason || undefined)}>
-                <span className="presence-dot" /> Unassigned <span className="muted small">back to the queue</span>
-              </button>
-            )}
-            {users.data?.map((u) => (
-              <button key={u.id} className="assign-item" onClick={() => onAssign(u.id, reason || undefined)}>
-                <span className={`presence-dot ${u.presence}`} /> {u.name || u.email} <span className="muted small">{u.open_count} open</span>
-              </button>
-            ))}
-          </div>
-          <input className="full" placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <div className="small muted">Reassign to</div>
+          <AssigneePicker ownerId={detail.conversation.owner_id} onPick={(userId) => onAssign(userId, reason || undefined)} />
+          <input className="full" placeholder="Reason or note (optional): shown on the timeline" value={reason} onChange={(e) => setReason(e.target.value)} />
         </div>
         <div>
           <div className="small muted">Move to queue</div>
@@ -893,6 +889,32 @@ function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: Conversat
       </div>
       <button className="link" onClick={onCancel}>Close</button>
     </div>
+  );
+}
+
+// The Residential team (active, home business Residential or both), searchable, plus "Unassigned".
+export function AssigneePicker({ ownerId, onPick, busy }: { ownerId?: number | null; onPick: (userId: number | null) => void; busy?: boolean }) {
+  const users = useQuery({ queryKey: ['inbox', 'users'], queryFn: inbox.users });
+  const [find, setFind] = useState('');
+  const term = find.trim().toLowerCase();
+  const people = (users.data || []).filter((u) => u.assignable !== false && (!term || `${u.name || ''} ${u.email}`.toLowerCase().includes(term)));
+  return (
+    <>
+      <input className="full" type="search" placeholder="Search people" aria-label="Search people" value={find} onChange={(e) => setFind(e.target.value)} />
+      <div className="assign-list">
+        {ownerId !== null && !term && (
+          <button className="assign-item" disabled={busy} onClick={() => onPick(null)}>
+            <span className="presence-dot" /> Unassigned <span className="muted small">back to the queue</span>
+          </button>
+        )}
+        {people.map((u) => (
+          <button key={u.id} className="assign-item" disabled={busy || u.id === ownerId} onClick={() => onPick(u.id)}>
+            <span className={`presence-dot ${u.presence}`} /> {u.name || u.email} <span className="muted small">{u.id === ownerId ? 'owner now' : `${u.open_count ?? 0} open`}</span>
+          </button>
+        ))}
+        {users.isSuccess && !people.length && <div className="muted small">Nobody on the Residential team matches.</div>}
+      </div>
+    </>
   );
 }
 

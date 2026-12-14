@@ -3,7 +3,7 @@ import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type ConversationDetail } from '../inbox/api';
-import { ConversationView, DonePanel, type ComposerHandle } from '../inbox/ConversationView';
+import { AssigneePicker, ConversationView, DonePanel, type ComposerHandle } from '../inbox/ConversationView';
 import { Avatar, Customer360 } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
@@ -242,7 +242,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
   }, [searchesOpen]);
   // "New conversation": find or add the person, then text or email them.
   const [composing, setComposing] = useState(false);
-  // Select: tick several conversations and mark them done together.
+  // Select: tick several conversations and mark them done or reassign them together.
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [closing, setClosing] = useState(false);
@@ -259,8 +259,23 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
     },
     onError: (err) => setBulkMsg((err as Error).message),
   });
+  const [reassigning, setReassigning] = useState(false);
+  const [bulkReason, setBulkReason] = useState('');
+  const bulkAssign = useMutation({
+    mutationFn: (userId: number | null) => inbox.bulkAssign([...picked], userId, bulkReason.trim() || undefined),
+    onSuccess: (r) => {
+      setBulkMsg(`${r.assigned.length} reassigned${r.failed.length ? `; ${r.failed.length} couldn't be: ${r.failed.map((f) => f.error).filter((e, i, a) => a.indexOf(e) === i).join('; ')}` : ''}.`);
+      setPicked(new Set(r.failed.map((f) => f.id)));
+      setReassigning(false);
+      setBulkReason('');
+      if (!r.failed.length) setSelecting(false);
+      queryClient.invalidateQueries({ queryKey: ['inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['tracker'] });
+    },
+    onError: (err) => setBulkMsg((err as Error).message),
+  });
   const toggle = (id: number) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const stopSelecting = () => { setSelecting(false); setPicked(new Set()); setClosing(false); };
+  const stopSelecting = () => { setSelecting(false); setPicked(new Set()); setClosing(false); setReassigning(false); };
   const setSort = (v: Sort) => { setSortState(v); prefs.set('sort', v); };
   const setSince = (v: Since) => { setSinceState(v); prefs.set('since', v); };
   // Re-computed each minute so "today" rolls over without a reload.
@@ -383,8 +398,17 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
               <input type="checkbox" aria-label="Select all shown" checked={!!list.data?.length && list.data.every((c) => picked.has(c.id))} onChange={(e) => setPicked(e.target.checked ? new Set(list.data?.filter((c) => c.status !== 'done').map((c) => c.id)) : new Set())} />
               <span>{picked.size} selected</span>
             </label>
-            <button type="button" disabled={!picked.size || bulk.isPending} onClick={() => setClosing(true)}>Mark done</button>
+            <button type="button" disabled={!picked.size || bulk.isPending} onClick={() => { setReassigning(false); setClosing(true); }}>Mark done</button>
+            <button type="button" className="secondary" disabled={!picked.size || bulkAssign.isPending} onClick={() => { setClosing(false); setReassigning(!reassigning); }}>Reassign</button>
           </div>
+          {reassigning && (
+            <div className="inline-panel">
+              <div className="small muted">Reassign {picked.size} to</div>
+              <AssigneePicker busy={bulkAssign.isPending} onPick={(userId) => bulkAssign.mutate(userId)} />
+              <input className="full" placeholder="Reason or note (optional): shown on each timeline" value={bulkReason} onChange={(e) => setBulkReason(e.target.value)} />
+              <button type="button" className="link" onClick={() => setReassigning(false)}>Cancel</button>
+            </div>
+          )}
           {closing && meta.data && (
             <DonePanel initial={{}} roles={[]} meta={meta.data.dispositions} busy={bulk.isPending} onCancel={() => setClosing(false)} onSave={(d) => bulk.mutate(d)} />
           )}

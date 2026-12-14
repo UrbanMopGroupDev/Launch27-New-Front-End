@@ -77,7 +77,11 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const needRole = (...roles) => (req, res, next) => (roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'Your role cannot do this' }));
-  const isLead = (u) => u.role === 'admin' || u.role === 'supervisor';
+  // Anyone active on the team may reassign any conversation they can see (as in Kustomer).
+  const canReassign = (u) => {
+    if (u.active === false) throw new svc.InboxError(403, 'Your account is switched off, so you cannot reassign conversations');
+  };
+  const reasonOf = (req) => String(req.body?.reason || '').trim().slice(0, 300) || null;
   // Support settings: everyone by default; an admin can narrow it (settings_editors).
   const needEditor = (req, res, next) =>
     getSettings(db)
@@ -131,7 +135,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   }));
 
   r.get('/users', wrap(async (req, res) => {
-    res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at,
+    res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at, u.active, u.brand, (${svc.ASSIGNABLE_SQL}) AS assignable,
       (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS open_count,
       COALESCE((SELECT json_agg(m.queue_id) FROM queue_members m WHERE m.user_id = u.id), '[]') AS queue_ids
       FROM users u ORDER BY u.name`));
@@ -497,15 +501,37 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.json(await db.tx((q) => svc.updateConversation(q, req.user, req.params.id, body)));
   }));
 
+  // Select several in the list -> Reassign (or back to the queue).
+  r.post('/conversations/bulk/assign', wrap(async (req, res) => {
+    canReassign(req.user);
+    const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) throw new svc.InboxError(400, 'Pick at least one conversation');
+    if (ids.length > 200) throw new svc.InboxError(400, 'Reassign at most 200 at a time');
+    const userId = req.body?.user_id || null;
+    const assigned = [];
+    const failed = [];
+    for (const id of ids) {
+      try {
+        await loadConversation(req, id);
+        await db.tx((q) => svc.assign(q, req.user, id, userId, reasonOf(req)));
+        assigned.push(id);
+      } catch (err) {
+        if (!(err instanceof svc.InboxError)) throw err;
+        failed.push({ id, error: err.message });
+      }
+    }
+    res.json({ assigned, failed });
+  }));
+
   r.post('/conversations/:id/claim', wrap(async (req, res) => {
     await loadConversation(req, req.params.id);
     res.json(await db.tx((q) => svc.claim(q, req.user, req.params.id)));
   }));
 
   r.post('/conversations/:id/assign', wrap(async (req, res) => {
-    const conv = await loadConversation(req, req.params.id);
-    if (!isLead(req.user) && conv.owner_id && conv.owner_id !== req.user.id) throw new svc.InboxError(403, 'Only the owner or a supervisor can reassign this');
-    res.json(await db.tx((q) => svc.assign(q, req.user, req.params.id, req.body?.user_id || null, req.body?.reason || null)));
+    await loadConversation(req, req.params.id);
+    canReassign(req.user);
+    res.json(await db.tx((q) => svc.assign(q, req.user, req.params.id, req.body?.user_id || null, reasonOf(req))));
   }));
 
   // Start a conversation with someone (agent-initiated: text a cleaner, email a customer).

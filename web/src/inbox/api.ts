@@ -15,6 +15,10 @@ export interface User {
   queues?: { id: number; slug: string; name: string }[];
   open_count?: number;
   queue_ids?: number[];
+  active?: boolean;
+  brand?: string | null;
+  /** On the Residential team (active, home business Residential or both): can be given conversations. */
+  assignable?: boolean;
   status?: (AgentStatus & { status_since: string | null }) | null;
   statuses?: AgentStatus[];
 }
@@ -801,6 +805,7 @@ export const inbox = {
   suggested: () => call<{ recent: SuggestedContact[]; frequent: SuggestedContact[] }>('GET', '/contacts/suggested'),
   addEvent: (id: number, text: string, meta: Record<string, unknown> = {}) => call<Message>('POST', `/conversations/${id}/events`, { text, meta }),
   patch: (id: number, patch: Partial<{ status: Status; snooze_until: string; disposition: Disposition; queue_id: number; priority: number; l27_booking_id: number | null; complaint: Complaint | null; subject: string; cleaner_id: number | null; cleaner_name: string | null; contact_id: number }>) => call<Conversation>('PATCH', `/conversations/${id}`, patch),
+  bulkAssign: (ids: number[], userId: number | null, reason?: string) => call<{ assigned: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/assign', { ids, user_id: userId, reason }),
   claim: (id: number) => call<Conversation>('POST', `/conversations/${id}/claim`),
   assign: (id: number, userId: number | null, reason?: string) => call<Conversation>('POST', `/conversations/${id}/assign`, { user_id: userId, reason }),
   start: (body: { contact_id: number; channel: 'email' | 'sms'; to?: string; from?: string; subject?: string; body?: string; l27_booking_id?: number }) => call<Conversation>('POST', '/conversations', body),
