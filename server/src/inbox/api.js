@@ -1697,7 +1697,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   if (kustomerMigration) registerKustomerRoutes(r, { migration: kustomerMigration, needRole, wrap });
   // Pinned notes on customers and cleaners (everyone signed in).
   registerContactNoteRoutes(r, { db, wrap });
-  registerGoogleReviewStatusRoutes(r, { db, wrap, needRole });
+  registerGoogleReviewStatusRoutes(r, { db, wrap, needRole, reports, log });
   if (tracker || adjustments) registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap, l27 });
 
   // ---------- KPI scorecard (read-only; docs/kpi.md) ----------
