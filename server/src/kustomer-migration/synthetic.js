@@ -117,18 +117,49 @@ export function generateKustomerData({ customers = [], teams = [], seed = 11, no
   };
   kCustomers.filter((c) => /@example\.com$/.test(c.attributes.emails?.[0]?.email || '') && c.attributes.name !== 'Cleaner').slice(0, 6).forEach((c, k) => pin(c, PINNED[k % PINNED.length], k));
   kCustomers.filter((c) => c.attributes.name === 'Cleaner').forEach((c, k) => pin(c, 'Prefers texts to calls. Not available before 8:30.', 6 + k));
+  // Kustomer's customer field "Google Review" (googleReviewStr): where asking for a Google review
+  // stands. Set last, without the random generator, so everything above stays as it was. Some
+  // carry their Launch27 id (l27IdStr), as most real ones do; the rest are matched by email.
+  const REVIEW = ['Received Already', 'Couldnt reach but sent an email for review', 'Reached and promised to give review', 'Client does not wish to be contacted again'];
+  kCustomers.filter((c) => /@example\.com$/.test(c.attributes.emails?.[0]?.email || '') && c.attributes.name !== 'Cleaner').slice(0, 12).forEach((c, k) => {
+    const p = people.find((x) => x.email === c.attributes.emails.at(-1)?.email);
+    c.attributes.custom = { ...(c.attributes.custom || {}), googleReviewStr: REVIEW[k % REVIEW.length], ...(p && k % 3 === 0 ? { l27IdStr: String(p.id) } : {}) };
+  });
+  const lead = kCustomers.find((c) => c.attributes.name === 'Lead 0');
+  if (lead) lead.attributes.custom = { googleReviewStr: 'Couldnt reach but sent an email for review' }; // no profile anywhere: waits
   // Who the ids on conversations are (the cutover names each open conversation's owner and queue).
   const users = [{ type: 'user', id: 'user-agent1', attributes: { name: 'Agent One', email: 'agent1@company.example' } }];
   const queues = [{ type: 'queue', id: 'queue-ops', attributes: { name: 'Operations Queue', displayName: 'Operations Queue' } }];
   return { customers: kCustomers, conversations, messages, notes, attachments, users, queues };
 }
 
-/** A fake Kustomer client (same get(path, query) as complaints/sources/kustomer.js). */
+// The part of Kustomer's customer search the migration uses: "and" of { <field>: { equals } }
+// on customer_custom_<name>. Anything else is refused, as Kustomer would refuse an unknown field.
+function matchesSearch(c, criteria) {
+  return (criteria.and || []).every((cond) => {
+    const [field, op] = Object.entries(cond)[0] || [];
+    const m = /^customer_custom_(\w+)$/.exec(field || '');
+    if (!m || !op || !('equals' in op)) throw Object.assign(new Error(`Kustomer /v1/customers/search returned 400 (Bad Param: field ${field})`), { status: 400 });
+    return (c.attributes.custom || {})[m[1]] === op.equals;
+  });
+}
+
+/** A fake Kustomer client (same get(path, query) and search(path, body) as complaints/sources/kustomer.js). */
 export function createSyntheticKustomer(data, { hooks = {} } = {}) {
-  const calls = { get: 0 };
+  const calls = { get: 0, search: 0 };
   return {
     calls,
     data,
+    async search(pathOrLink, body = {}, query = {}) {
+      calls.search++;
+      const u = new URL(pathOrLink, 'https://api.kustomerapp.com');
+      const q = { ...Object.fromEntries(u.searchParams), ...query };
+      await hooks.beforeSearch?.(u.pathname, body);
+      if (u.pathname !== '/v1/customers/search') throw Object.assign(new Error(`Kustomer ${u.pathname} returned 404`), { status: 404 });
+      const found = data.customers.filter((c) => matchesSearch(c, body));
+      const out = page(found, q, '/v1/customers/search');
+      return { ...out, meta: { ...(out.meta || {}), total: found.length } };
+    },
     async get(pathOrLink, query = {}) {
       calls.get++;
       const u = new URL(pathOrLink, 'https://api.kustomerapp.com');

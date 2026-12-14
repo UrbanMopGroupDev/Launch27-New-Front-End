@@ -435,6 +435,7 @@ export interface KustomerOverview {
   dry_run: KustomerDryRun | null;
   imports: KustomerImport[];
   pinned_note_runs?: KustomerNoteRun[];
+  review_status_runs?: KustomerReviewRun[];
   cutovers?: KustomerCutoverRun[];
 }
 /** Who a Kustomer user or queue is here: matched by email or name, or picked by hand. */
@@ -519,6 +520,70 @@ export interface KustomerNoteRun {
   rolled_back_at: string | null;
   rolled_back_notes: number | null;
   kept_notes: number | null;
+  last_error: string | null;
+}
+/** Where asking a customer for a Google review stands (Kustomer's "Google Review" field). */
+export type ReviewStatus = 'emailed' | 'promised' | 'received' | 'do_not_contact';
+export const REVIEW_STATUS_LABEL: Record<ReviewStatus, string> = { emailed: "Couldn't reach, emailed", promised: 'Promised a review', received: 'Review received', do_not_contact: 'Do not contact' };
+export interface GoogleReviewStatus {
+  id: number;
+  customer_id: number | null;
+  contact_id: number | null;
+  status: ReviewStatus;
+  label: string;
+  note: string | null;
+  source: 'platform' | 'kustomer' | 'google';
+  kustomer_updated_at: string | null;
+  updated_at: string;
+  updated_by_name: string | null;
+}
+export type ReviewOwner = { customer?: number; contact?: number };
+export interface GoogleReviewPerson {
+  contact_id: number;
+  customer_id: number | null;
+  name: string | null;
+  conversation_id: number;
+  subject: string | null;
+  rated_at: string;
+  conversation_status: string;
+  status: ReviewStatus | null;
+  label: string;
+  note: string | null;
+  source: string | null;
+  status_updated_at: string | null;
+  updated_by_name: string | null;
+}
+export interface GoogleReviewList { days: number; show: string; counts: { none: number; emailed: number; promised: number; received: number; do_not_contact: number }; people: GoogleReviewPerson[] }
+/** What importing Kustomer's Google review statuses would do. */
+export interface KustomerReviewCounts {
+  source: string;
+  in_kustomer: number;
+  by_kustomer_status: Partial<Record<ReviewStatus, number>>;
+  customers: number;
+  to_set: number;
+  to_update: number;
+  unchanged: number;
+  /** Set here by someone: left as they are. */
+  kept: number;
+  cleaners: number;
+  /** Nobody here to put it on yet. */
+  waiting: number;
+  duplicates: number;
+  by_status: Record<ReviewStatus, number>;
+  by_match: Record<string, number>;
+  set?: number;
+}
+export interface KustomerReviewCheck extends KustomerReviewCounts { waiting_people: { kustomer_customer_id: string; name: string | null; status: ReviewStatus }[] }
+export interface KustomerReviewRun {
+  id: number;
+  status: 'running' | 'completed' | 'failed' | 'rolled_back';
+  counts: Partial<KustomerReviewCounts> | null;
+  created_by_name: string | null;
+  created_at: string;
+  finished_at: string | null;
+  rolled_back_at: string | null;
+  rolled_back_rows: number | null;
+  kept_rows: number | null;
   last_error: string | null;
 }
 /** A note kept on a customer's or cleaner's profile. Pinned ones show wherever that person does. */
@@ -684,6 +749,12 @@ export const inbox = {
   kustomerPinnedCheck: () => call<KustomerPinnedCheck>('POST', '/admin/kustomer/pinned-notes/check'),
   kustomerPinnedImport: () => call<KustomerNoteRun>('POST', '/admin/kustomer/pinned-notes/import'),
   kustomerPinnedRollback: (id: number) => call<KustomerNoteRun>('POST', `/admin/kustomer/pinned-notes/${id}/rollback`),
+  kustomerReviewCheck: () => call<KustomerReviewCheck>('POST', '/admin/kustomer/google-reviews/check'),
+  kustomerReviewImport: () => call<KustomerReviewRun>('POST', '/admin/kustomer/google-reviews/import'),
+  kustomerReviewRollback: (id: number) => call<KustomerReviewRun>('POST', `/admin/kustomer/google-reviews/${id}/rollback`),
+  reviewStatus: (who: ReviewOwner) => call<{ status: GoogleReviewStatus | null }>('GET', `/google-review-status${qs(who)}`),
+  setReviewStatus: (who: ReviewOwner, status: ReviewStatus | null, note?: string) => call<{ status: GoogleReviewStatus | null }>('PUT', '/google-review-status', { ...who, status, ...(note !== undefined ? { note } : {}) }),
+  reviewsToAsk: (params: { days?: number; show?: string }) => call<GoogleReviewList>('GET', `/google-review-status/to-ask${qs(params)}`),
   kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[]; keep_days: number | null }) => call<KustomerCutoverCheck | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/check', body),
   kustomerCutoverJob: () => call<{ job: KustomerCutoverJob | null; result: KustomerCutoverCheck | KustomerCutoverRun | null }>('GET', '/admin/kustomer/cutover/job'),
   kustomerCutoverMap: (body: { kind: 'user' | 'queue'; kustomer_id: string; portal_id: number | null }) => call<{ kind: string; kustomer_id: string; portal_id: number | null }>('POST', '/admin/kustomer/cutover/map', body),

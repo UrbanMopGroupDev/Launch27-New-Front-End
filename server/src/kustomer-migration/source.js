@@ -1,6 +1,7 @@
-// Reading Kustomer for the migration: GET requests only (through the complaint engine's
-// read-only client, which already retries 429s and 5xx with backoff), paced to a request rate
-// so the export never competes with day-to-day Kustomer use.
+// Reading Kustomer for the migration through the complaint engine's read-only client (it
+// already retries 429s and 5xx with backoff), paced to a request rate so the export never
+// competes with day-to-day Kustomer use. GET requests, plus Kustomer's customer search (a POST
+// that only reads; the client refuses any other POST).
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const enc = encodeURIComponent;
@@ -11,12 +12,20 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
   let nextAt = 0;
   let requests = 0;
 
-  async function get(pathOrLink, query) {
+  async function pace() {
     const wait = nextAt - now();
     if (wait > 0) await sleep(wait);
     nextAt = Math.max(now(), nextAt) + gap;
     requests++;
+  }
+  async function get(pathOrLink, query) {
+    await pace();
     return client.get(pathOrLink, query);
+  }
+  async function search(pathOrLink, body, query) {
+    if (typeof client.search !== 'function') throw Object.assign(new Error('This Kustomer connection cannot search'), { status: 501 });
+    await pace();
+    return client.search(pathOrLink, body, query);
   }
 
   /** Every record of a JSON:API list, following links.next. */
@@ -61,6 +70,24 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
     conversation: async (id) => (await get(`/v1/conversations/${enc(id)}`))?.data || null,
     users: () => all('/v1/users'),
     queues: () => all('/v1/routing/queues'),
+    /**
+     * Every customer a Kustomer customer search finds (whole records), following links.next with
+     * the same criteria. criteria: { and: [...], or: [...] } as Kustomer's saved searches hold it.
+     */
+    async searchCustomers(criteria) {
+      const body = { queryContext: 'customer', sort: [{ customer_created_at: 'asc' }], timeZone: 'America/Toronto', ...criteria };
+      const out = [];
+      let page = await search('/v1/customers/search', body, PAGE);
+      const total = page?.meta?.total ?? page?.meta?.totalCount ?? null;
+      for (let n = 1; n <= maxPages; n++) {
+        const data = Array.isArray(page?.data) ? page.data : [];
+        out.push(...data);
+        const next = page?.links?.next;
+        if (!next || !data.length) break;
+        page = await search(next, body);
+      }
+      return { records: out, total };
+    },
 
     /**
      * Which endpoints the export uses this key can read, tried on the first customer that has
@@ -97,6 +124,11 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
       for (const [name, path] of [['List users (cutover: who owns each open conversation)', '/v1/users'], ['List queues (cutover: which queue each open conversation is in)', '/v1/routing/queues']]) {
         const r = await check(name, () => get(path, { page: 1, pageSize: 5 }));
         rows.push({ ...r.row, optional: true, hint: r.row.ok ? null : 'Not needed for the export. Without it, owners and queues are picked by hand at the cutover.' });
+      }
+      // Only the Google review statuses step needs this (Kustomer's customer search).
+      {
+        const r = await check('Search customers (Google review statuses)', () => search('/v1/customers/search', { queryContext: 'customer', and: [{ customer_custom_googleReviewStr: { equals: 'Received Already' } }] }, { page: 1, pageSize: 1 }));
+        rows.push({ ...r.row, optional: true, hint: r.row.ok ? null : 'Needed only to bring over Google review statuses. A 403 means the key is missing the search role.' });
       }
       const meta = list.result?.meta || {};
       return {
