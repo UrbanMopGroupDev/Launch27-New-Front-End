@@ -124,6 +124,32 @@ Waiting conversations go out when:
 Manual queues are never pushed. A conversation someone put back with Unassign doesn't go
 straight back to them; the next free person gets it.
 
+## Take over and reassign
+
+Anyone active on the Residential team can move any open or snoozed conversation they can see,
+whoever owns it, as in Kustomer (`POST /api/conversations/:id/assign`; the owner-or-supervisor
+check is gone). A switched-off account (Support settings → Agents, Active off) gets 403.
+
+- **Take over** (conversation header, when someone else owns it): one click, it's yours.
+- **Reassign**: a searchable list of the Residential team, plus **Unassigned** (back to the
+  queue), with an optional reason or note.
+- **Select → Reassign** in the inbox list moves several at once
+  (`POST /api/conversations/bulk/assign`; ones that can't be moved are listed).
+- **Who is offered:** active people whose home business is Residential or both (`brand` on the
+  user; `ASSIGNABLE_SQL` in `server/src/inbox/service.js`). Commercial-only staff work on
+  Commercial's own platform, aren't listed and are refused by the server.
+- **Done conversations:** reopen first, then reassign.
+- **Restricted queues** (HR, Payroll) stay as they are: you can only move what you can see.
+- **Record:** the timeline says what happened ("Grace took over from Jesse", "Reassigned from
+  Jesse to Sam by Grace", "Returned to the queue from Jesse by Grace", plus the note), stamped
+  with the time. The event and the audit log (`conversation.assigned`) keep
+  `previous_assignee_id`, `new_assignee_id`, `changed_by` and the reason. No migration: both
+  tables already hold this.
+- **Who is told:** the new owner and the previous owner get an in-app notice (not the person who
+  made the change). No email or Slack.
+- **Routing:** a reassigned conversation keeps its new owner when the client writes again;
+  routing only picks an owner for conversations with none.
+
 ## Agents added ahead of sign-in
 
 People normally appear in Support settings after their first sign-in. Migration 0036 adds

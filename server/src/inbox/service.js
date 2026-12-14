@@ -868,20 +868,41 @@ export async function claim(q, user, convId) {
   return updated;
 }
 
+// Who a conversation can be handed to: active people who work Residential (home brand
+// Residential, or none = both). Commercial-only staff work on Commercial's own platform.
+export const ASSIGNABLE_SQL = "u.active IS NOT FALSE AND u.brand IS DISTINCT FROM 'commercial'";
+
+// Reassign, take over or return to the queue. Any active person may do it, whoever owns the
+// conversation now (as in Kustomer); open and snoozed conversations only (reopen a done one first).
 export async function assign(q, actor, convId, userId, reason = null) {
-  const target = userId ? await one(q, 'SELECT * FROM users WHERE id = $1', [userId]) : null;
+  const target = userId ? await one(q, `SELECT u.*, (${ASSIGNABLE_SQL}) AS assignable FROM users u WHERE u.id = $1`, [userId]) : null;
   if (userId && !target) throw new InboxError(404, 'User not found');
-  const before = await one(q, 'SELECT owner_id FROM conversations WHERE id = $1', [convId]);
+  if (target && !target.assignable) throw new InboxError(400, `${target.name || target.email} isn't on the Residential team, so they can't take Residential conversations`);
+  const before = await one(q, 'SELECT c.owner_id, c.status, u.name AS owner_name, u.email AS owner_email FROM conversations c LEFT JOIN users u ON u.id = c.owner_id WHERE c.id = $1 FOR UPDATE OF c', [convId]);
   if (!before) throw new InboxError(404, 'Conversation not found');
-  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [convId, userId || null]);
-  const who = target ? target.name || target.email : 'the queue';
-  await event(q, convId, `${target ? 'Assigned to' : 'Returned to'} ${who} by ${actor.name || actor.email}${reason ? ` (${reason})` : ''}`, { type: 'assigned', from: before.owner_id, to: userId || null, by: actor.id, reason }, actor.id);
-  if (target && target.id !== actor.id) await notify(q, target.id, 'assigned', convId, `${actor.name || actor.email} assigned you a conversation`);
-  await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from: before.owner_id, to: userId || null, reason });
+  if (!['open', 'snoozed'].includes(before.status)) throw new InboxError(409, 'This conversation is done. Reopen it first, then reassign it.');
+  const from = before.owner_id == null ? null : Number(before.owner_id);
+  const to = target ? Number(target.id) : null;
+  if (from === to) return one(q, 'SELECT * FROM conversations WHERE id = $1', [convId]);
+  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [convId, to]);
+  const name = (u) => u?.name || u?.email;
+  const actorName = name(actor);
+  const prevName = from ? before.owner_name || before.owner_email : null;
+  const targetName = name(target);
+  const note = reason ? ` (${reason})` : '';
+  let text;
+  if (to && to === Number(actor.id)) text = prevName ? `${actorName} took over from ${prevName}` : `Taken by ${actorName}`;
+  else if (to) text = !prevName ? `Assigned to ${targetName} by ${actorName}` : from === Number(actor.id) ? `Reassigned to ${targetName} by ${actorName}` : `Reassigned from ${prevName} to ${targetName} by ${actorName}`;
+  else text = prevName && from !== Number(actor.id) ? `Returned to the queue from ${prevName} by ${actorName}` : `Returned to the queue by ${actorName}`;
+  const detail = { previous_assignee_id: from, new_assignee_id: to, changed_by: Number(actor.id), reason: reason || null };
+  await event(q, convId, `${text}${note}`, { type: 'assigned', from, to, by: actor.id, reason, ...detail }, actor.id);
+  if (to && to !== Number(actor.id)) await notify(q, to, 'assigned', convId, prevName && from !== Number(actor.id) ? `${actorName} gave you a conversation from ${prevName}` : `${actorName} assigned you a conversation`);
+  if (from && from !== Number(actor.id)) await notify(q, from, 'assigned', convId, to === Number(actor.id) ? `${actorName} took over your conversation` : to ? `${actorName} moved your conversation to ${targetName}` : `${actorName} returned your conversation to the queue`);
+  await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from, to, reason, ...detail });
   // Unassigned: back in the queue for whoever is free next, but not straight back to the person it came from.
-  const result = target ? updated : await autoAssign(q, updated, { skip: before.owner_id });
+  const result = target ? updated : await autoAssign(q, updated, { skip: from });
   // Moving it off someone frees a place for them.
-  if (before.owner_id && Number(before.owner_id) !== Number(userId || 0)) await assignWaiting(q);
+  if (from) await assignWaiting(q);
   return result;
 }
 
