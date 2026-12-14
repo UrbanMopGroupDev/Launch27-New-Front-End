@@ -141,3 +141,6 @@ export const CALLER_BADGE: Record<CallerKind, string> = {
   unknown: 'Unknown caller',
   hidden: 'Hidden number',
 };
+
+// A contact with no name (or a placeholder such as "Unnamed") has no name to show.
+export const hasRealName = (name: string | null | undefined) => !!name && !/^\s*(unnamed( contact)?|unknown( caller)?|no name|customer)\s*$/i.test(name);

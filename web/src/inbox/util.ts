@@ -150,3 +150,14 @@ export const prefs = {
     }
   },
 };
+
+// "Monday, December 14, 2026 at 4:01 p.m.": a full date and time, for a tooltip.
+export function fullTime(iso?: string | null): string {
+  return iso ? new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, dateStyle: 'full', timeStyle: 'short' }) : '';
+}
+
+/** Who may change an internal note after it was added (the server checks the same): its author, supervisors and admins. */
+export function canEditNote(user: { id: number; role: string } | null | undefined, note: { author_id: number | null; kind: string }): boolean {
+  if (!user || note.kind !== 'note') return false;
+  return user.role === 'supervisor' || user.role === 'admin' || (note.author_id != null && Number(note.author_id) === Number(user.id));
+}

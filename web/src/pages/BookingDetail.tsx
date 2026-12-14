@@ -291,7 +291,7 @@ export function BookingDetailPage() {
                   <Icon name="sms" /> Text
                 </button>
               )}
-              <CallButton phone={b.phone} />
+              <CallButton phone={b.phone} to={{ name: b.user?.name, customerId: b.user?.id }} />
             </div>
             <CustomerTags customerId={b.user?.id} fallback={b.user?.tags_info} />
             {b.user?.id && <Link to={`/customers/${b.user.id}`} className="small">Open customer 360</Link>}

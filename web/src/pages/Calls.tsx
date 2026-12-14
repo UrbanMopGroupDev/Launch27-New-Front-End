@@ -157,7 +157,7 @@ export function CallsPage() {
                     <td>{when(g.latest.created_at)}<div className="muted small">{ago(g.latest.created_at)} ago</div></td>
                     <td>{g.tried ? 'Tried, no answer' : 'Not called back'}</td>
                     <td className="actions">
-                      <CallButton phone={theirNumber(g.latest)} label="Call back" />
+                      <CallButton phone={theirNumber(g.latest)} label="Call back" to={{ name: g.latest.contact_name, customerId: g.latest.l27_customer_id, teamId: g.latest.l27_team_id, contactId: g.latest.contact_id }} />
                       <Link to={`/inbox/${g.latest.conversation_id}`} className="button secondary-link">Conversation</Link>
                     </td>
                   </tr>
