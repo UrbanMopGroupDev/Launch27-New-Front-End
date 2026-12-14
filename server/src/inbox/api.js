@@ -14,6 +14,7 @@ import { json as toJson } from '../db/index.js';
 import { registerLateAlertRoutes } from '../alerts/late.js';
 import { lintRules, route } from './routing.js';
 import { DISPOSITIONS, OUR_IDENTITIES, UM } from './seed.js';
+import * as handoff from './handoff.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
 import * as svc from './service.js';
@@ -221,6 +222,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       queues: (await many(db, 'SELECT * FROM queues ORDER BY position')).filter((q) => visible.includes(Number(q.id))),
       sla_policies: await many(db, 'SELECT * FROM sla_policies ORDER BY first_response_minutes'),
       dispositions: DISPOSITIONS,
+      handoff_targets: Object.entries(handoff.HANDOFF_TARGETS).map(([key, t]) => ({ key, ...t })),
       canned: await many(db, 'SELECT * FROM canned_responses ORDER BY shortcut'),
       // Only addresses the email connector can really send from (all of ours when sandboxed).
       identities: { ...OUR_IDENTITIES, email: sendableIdentities(connectors, 'email') || OUR_IDENTITIES.email, sms: sendableIdentities(connectors, 'sms')?.length ? sendableIdentities(connectors, 'sms') : OUR_IDENTITIES.sms },
@@ -521,6 +523,20 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       }
     }
     res.json({ assigned, failed });
+  }));
+
+  // Hand off to another team on its own platform (Commercial): preview the email, then send it
+  // and close the conversation here.
+  r.post('/conversations/:id/handoff/preview', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    canReassign(req.user);
+    const { to, from, subject, body, team } = await handoff.buildHandoff(db, req.user, req.params.id, { target: req.body?.target, note: req.body?.note }, { connectors });
+    res.json({ to, from, subject, body, team });
+  }));
+  r.post('/conversations/:id/handoff', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    canReassign(req.user);
+    res.json(await db.tx((q) => handoff.handoff(q, req.user, req.params.id, { target: req.body?.target, note: req.body?.note }, { connectors })));
   }));
 
   r.post('/conversations/:id/claim', wrap(async (req, res) => {
