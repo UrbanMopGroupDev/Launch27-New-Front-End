@@ -534,9 +534,15 @@ input.qty { width: 64px; padding: 3px 6px; }
 .pn { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 .pn-card { padding: 14px 18px; }
 .grs { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
-.grs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .grs-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .grs-row select { max-width: 100%; }
+.grs.inline { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--text-2); }
+.grs.inline .grs-form { flex: 1 1 320px; }
+.grs-select { width: auto; padding: 3px 8px; font-size: 13px; border-radius: 999px; }
+.grs-select.promised { background-color: var(--warn-soft); color: var(--warn-ink); border-color: transparent; }
+.grs-select.received { background-color: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.grs-select.do_not_contact { background-color: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.grs-note-inline { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grs-form { display: flex; gap: 6px; align-items: center; }
 .grs-form input { flex: 1; min-width: 0; }
 .grs-note { margin: 0; white-space: pre-wrap; }

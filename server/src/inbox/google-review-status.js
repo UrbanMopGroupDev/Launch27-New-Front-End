@@ -171,7 +171,7 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
 
   /**
    * The Google reviews list: who to call. One row per person who rated a clean "It was great"
-   * in the last `days` days, newest first, with their phone, the clean and cleaner, and their
+   * in the last `days` days (30 unless asked otherwise), newest first, with their phone, the clean and cleaner, and their
    * status. Two sources, merged per person:
    *   - Launch27's ratings (happyRatings above): every happy rating, whoever handled the email;
    *   - conversations in the Google Reviews queue (the rating email), for a rating newer than
@@ -179,8 +179,8 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
    * show: 'open' (not asked yet: the default, who to call), 'asked' (emailed or promised: asked
    * once, not asked again), 'all', or one status.
    */
-  async function toAsk({ days = 120, show = 'open', limit = 500 } = {}) {
-    const d = Math.min(730, Math.max(1, Number(days) || 120));
+  async function toAsk({ days = 30, show = 'open', limit = 500 } = {}) {
+    const d = Math.min(730, Math.max(1, Number(days) || 30));
     const max = Math.min(2000, Math.max(1, Number(limit) || 500));
     const ratings = await happyRatings(now() - d * 86_400_000);
     const people = new Map();

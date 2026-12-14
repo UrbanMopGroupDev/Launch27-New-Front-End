@@ -7,7 +7,6 @@ import { inbox, REVIEW_STATUS_LABEL, type GoogleReviewStatus as Status, type Rev
 // platform only: nothing here goes to Launch27, Google or the customer.
 //   GET/PUT /api/google-review-status
 const ORDER: ReviewStatus[] = ['emailed', 'promised', 'received', 'do_not_contact'];
-const TONE: Record<ReviewStatus, string> = { emailed: 'chip', promised: 'chip warn', received: 'chip ok', do_not_contact: 'chip neg' };
 
 export function reviewByline(s: Status): string {
   const when = new Date(s.updated_at).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -16,7 +15,7 @@ export function reviewByline(s: Status): string {
   return s.updated_by_name ? `${s.updated_by_name} · ${when}` : when;
 }
 
-export function GoogleReviewStatus({ customerId, contactId, compact }: { customerId?: number | null; contactId?: number | null; compact?: boolean }) {
+export function GoogleReviewStatus({ customerId, contactId, compact, inline }: { customerId?: number | null; contactId?: number | null; compact?: boolean; inline?: boolean }) {
   const owner: ReviewOwner = customerId ? { customer: customerId } : contactId ? { contact: contactId } : {};
   const has = !!(customerId || contactId);
   const key = ['review-status', customerId ? `customer:${customerId}` : `contact:${contactId}`];
@@ -44,48 +43,73 @@ export function GoogleReviewStatus({ customerId, contactId, compact }: { custome
     }
   };
 
+  // One line on the Customer 360 header (inline), two in the inbox side rail (compact): the
+  // label and the status on one row, then who set it. The note opens in place.
+  const id = `grs-${key[1]}`;
+  const picker = (
+    <>
+      <label className="sr-only" htmlFor={id}>Google review status</label>
+      <select id={id} className={cur ? `grs-select ${cur.status}` : 'grs-select'} value={cur?.status || ''} disabled={busy || q.isLoading} onChange={(e) => save((e.target.value || null) as ReviewStatus | null)}>
+        <option value="">Not asked yet</option>
+        {ORDER.map((s) => (
+          <option key={s} value={s}>{REVIEW_STATUS_LABEL[s]}</option>
+        ))}
+      </select>
+    </>
+  );
+  const noteLink = cur && !noting && (
+    <button type="button" className="link small" disabled={busy} onClick={() => {
+        setNote(cur.note || '');
+        setNoting(true);
+      }}>
+      {cur.note ? 'Edit note' : 'Add note'}
+    </button>
+  );
+  const noteForm = noting && cur && (
+    <form
+      className="grs-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save(cur.status, note);
+      }}
+    >
+      <label className="sr-only" htmlFor={`grs-note-${key[1]}`}>Note</label>
+      <input id={`grs-note-${key[1]}`} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} placeholder="e.g. Left a voicemail, will try Friday" autoFocus />
+      <button type="submit" disabled={busy}>Save</button>
+      <button type="button" className="link small" disabled={busy} onClick={() => setNoting(false)}>Cancel</button>
+    </form>
+  );
+  const problems = (
+    <>
+      {q.isError && <span className="warn small">Couldn't load the Google review status.</span>}
+      {error && <span className="error small">{error}</span>}
+    </>
+  );
+
+  if (inline) {
+    return (
+      <div className="grs inline" aria-label="Google review">
+        <span className="id-line">⭐ Google review</span>
+        {picker}
+        {cur?.note && !noting && <span className="grs-note-inline small" title={cur.note}>“{cur.note}”</span>}
+        {cur && !noting && <span className="muted small">{reviewByline(cur)}</span>}
+        {noteLink}
+        {noteForm}
+        {problems}
+      </div>
+    );
+  }
   return (
     <div className={compact ? 'grs compact' : 'grs'} aria-label="Google review">
-      <div className="grs-head">
-        <span className="eyebrow">⭐ Google review</span>
-        {cur && <span className={TONE[cur.status]}>{cur.label}</span>}
-      </div>
-      {q.isError && <div className="warn small">Couldn't load the Google review status.</div>}
       <div className="grs-row">
-        <label className="sr-only" htmlFor={`grs-${key[1]}`}>Google review status</label>
-        <select id={`grs-${key[1]}`} value={cur?.status || ''} disabled={busy || q.isLoading} onChange={(e) => save((e.target.value || null) as ReviewStatus | null)}>
-          <option value="">Not asked yet</option>
-          {ORDER.map((s) => (
-            <option key={s} value={s}>{REVIEW_STATUS_LABEL[s]}</option>
-          ))}
-        </select>
-        {cur && !noting && (
-          <button type="button" className="link small" disabled={busy} onClick={() => {
-              setNote(cur.note || '');
-              setNoting(true);
-            }}>
-            {cur.note ? 'Edit note' : 'Add note'}
-          </button>
-        )}
+        <span className="eyebrow">⭐ Google review</span>
+        {picker}
+        {noteLink}
       </div>
-      {cur?.status === 'do_not_contact' && <div className="warn small">They asked not to be contacted about a review again.</div>}
       {cur?.note && !noting && <p className="grs-note small">{cur.note}</p>}
-      {noting && cur && (
-        <form
-          className="grs-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            save(cur.status, note);
-          }}
-        >
-          <label className="sr-only" htmlFor={`grs-note-${key[1]}`}>Note</label>
-          <input id={`grs-note-${key[1]}`} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} placeholder="e.g. Left a voicemail, will try Friday" autoFocus />
-          <button type="submit" disabled={busy}>Save</button>
-          <button type="button" className="link small" disabled={busy} onClick={() => setNoting(false)}>Cancel</button>
-        </form>
-      )}
+      {noteForm}
       {cur && <div className="muted small">{reviewByline(cur)}</div>}
-      {error && <div className="error small">{error}</div>}
+      {problems}
     </div>
   );
 }

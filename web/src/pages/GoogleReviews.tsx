@@ -28,7 +28,7 @@ const cleanDay = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(und
 export function GoogleReviewsPage() {
   const [params, setParams] = useSearchParams();
   const show = SHOWS.some((s) => s.id === params.get('show')) ? params.get('show')! : 'open';
-  const days = PERIODS.includes(Number(params.get('days'))) ? Number(params.get('days')) : 120;
+  const days = PERIODS.includes(Number(params.get('days'))) ? Number(params.get('days')) : 30;
   const qc = useQueryClient();
   const data = useQuery({ queryKey: ['reviews-to-ask', show, days], queryFn: () => inbox.reviewsToAsk({ show, days }), placeholderData: keepPreviousData, staleTime: 30_000 });
   const [busy, setBusy] = useState<string | null>(null);

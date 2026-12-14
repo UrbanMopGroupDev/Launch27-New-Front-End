@@ -201,6 +201,7 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
                 </span>
               )}
             </div>
+            <GoogleReviewStatus customerId={cid} inline />
           </div>
           {actions && <div className="c360-actions">{actions}</div>}
         </div>
@@ -223,9 +224,6 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
 
       <section className="card pn-card">
         <PinnedNotes customerId={cid} who={first(name)} />
-      </section>
-      <section className="card pn-card">
-        <GoogleReviewStatus customerId={cid} />
       </section>
 
       <div className="c360-cols">
