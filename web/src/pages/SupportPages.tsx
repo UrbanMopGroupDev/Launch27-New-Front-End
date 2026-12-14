@@ -9,6 +9,7 @@ import { CleanerProfile } from '../inbox/CleanerProfile';
 import { ApiError } from '../api';
 import { AddContact, contactLabel, deleteContactQuestion } from '../inbox/AddContact';
 import { CHANNEL_ICON, ROLE_LABEL, ago, displayIdentity, useInboxMe, useMeta } from '../inbox/util';
+import { dial } from '../inbox/dial';
 
 // ---------- Contact profile (full-page 360) ----------
 
@@ -349,7 +350,7 @@ export function DialButton({ contact }: { contact: Contact }) {
   const meta = useMeta();
   const phone = contact.identities.find((i) => i.kind === 'phone')?.value;
   if (!phone || !meta.data?.ringcentral || meta.data.ringcentral.record === false) return null;
-  return <button className="secondary" onClick={() => window.dispatchEvent(new CustomEvent('workspace:dial', { detail: phone }))}>☎ Call</button>;
+  return <button className="secondary" onClick={() => dial(phone, { name: contact.name, contactId: contact.id, customerId: contact.l27_customer_id, teamId: contact.l27_team_id })}>☎ Call</button>;
 }
 
 // Opens (or creates) the workspace contact for a Launch27 customer or cleaner.

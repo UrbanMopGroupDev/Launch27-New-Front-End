@@ -9,7 +9,8 @@ import { displayIdentity, useMeta } from './util';
 import { alertPermission, askForAlerts, callAlertText, flashTitle, showCallAlert } from './callAlerts';
 import { NewCaller } from './NewCaller';
 import { moveVisitLink } from '../components/BookingActions';
-import { badgeFor, blankCaller, hasUnsavedWork, identifyCaller, isHidden, pageFor, rememberChoice, type Caller } from './caller';
+import { badgeFor, blankCaller, hasRealName, hasUnsavedWork, identifyCaller, isHidden, pageFor, rememberChoice, type Caller } from './caller';
+import { DialMemory, WIDGET_SERVICE, calledPayload, contactMatches, last10, readDial, widgetContactId } from './dial';
 
 // RingCentral Embeddable: RingCentral's own softphone widget, loaded into the workspace.
 // Agents sign in with their RingCentral login inside the widget, and calls ring in the
@@ -21,10 +22,17 @@ import { badgeFor, blankCaller, hasUnsavedWork, identifyCaller, isHidden, pageFo
 //   - when answered: the caller's page opens (A-1 to A-5), in a new tab if the agent has
 //     unsaved typing (A-8); a number shared by several customers asks who it is (A-4, D-3)
 //   - when it ends: the call is logged on the right conversation (POST /api/calls)
+// Outbound calls placed from a page (Call on a customer, cleaner, booking...) carry who they are
+// to (dial.ts): the widget shows that name on the call, and the call is logged on that person's
+// timeline with their name. The widget asks the portal who a number is (its "contact match").
+// Transfers offer "Ask first" (RingCentral's warm transfer): talk to the person you are handing
+// the call to before it goes to them, then complete the transfer or go back to the caller.
 // It only loads when RINGCENTRAL_CLIENT_ID is set on the server (UrbanMop's registered app).
 // With real logins outside production (record: false) nothing is looked up or saved.
 
-const ADAPTER = 'https://apps.ringcentral.com/integration/ringcentral-embeddable/latest/adapter.js';
+const WIDGET_ORIGIN = 'https://apps.ringcentral.com';
+const MISS_TTL = 10 * 60_000; // a number nobody was found for is looked up again after this
+const ADAPTER = `${WIDGET_ORIGIN}/integration/ringcentral-embeddable/latest/adapter.js`;
 
 type RcCall = {
   telephonySessionId?: string;
@@ -62,6 +70,10 @@ export function RingCentralPhone() {
   const ringing = useRef(new Map<string, Caller | null>()); // call key -> caller (null while looking up)
   const answered = useRef(new Set<string>());
   const simulatedKeys = useRef(new Set<string>());
+  const dials = useRef(new DialMemory()); // calls placed from a page: who each number was for
+  const names = useRef(new Map<string, { id: string; name: string }>()); // last 10 digits -> who
+  const misses = useRef(new Map<string, number>()); // last 10 digits -> when a lookup found nobody
+  const registered = useRef(false);
   const stopAlert = useRef<() => void>(() => {});
   const cfg = meta.data?.ringcentral;
   const [askAlerts, setAskAlerts] = useState(() => {
@@ -96,7 +108,9 @@ export function RingCentralPhone() {
     // disableGlip / disableMeeting: the portal uses calls only. Our RingCentral app has no
     // Team Messaging or Video permissions, so leaving those features on makes the widget call
     // APIs that always fail (403), which RingCentral flags as a high error rate.
-    const params = new URLSearchParams({ clientId: cfg.clientId, defaultDirection: 'left', disableGlip: 'true', disableMeeting: 'true', ...(cfg.appServer ? { appServer: cfg.appServer } : {}) });
+    // enableWarmTransfer: Transfer offers "Ask first" (talk to the person first, then hand the
+    // call over) next to transferring straight away. RingCentral offers it on calls in the browser.
+    const params = new URLSearchParams({ clientId: cfg.clientId, defaultDirection: 'left', disableGlip: 'true', disableMeeting: 'true', enableWarmTransfer: 'true', ...(cfg.appServer ? { appServer: cfg.appServer } : {}) });
     s.src = `${ADAPTER}?${params}`;
     s.async = true;
     document.body.appendChild(s);
@@ -125,8 +139,56 @@ export function RingCentralPhone() {
       }
     };
 
-    const onEvent = async (data: { type?: string; call?: RcCall }) => {
+    const frame = () => document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')?.contentWindow || null;
+    const toWidget = (msg: unknown) => frame()?.postMessage(msg, '*');
+
+    // Who a number is, for the widget: a call placed from a page names its person; callers the
+    // card identified are remembered; otherwise the portal looks the number up (only where real
+    // calls are saved: real numbers are never sent to a test server).
+    const whoIs = (phone: string) => {
+      const d = dials.current.find(phone);
+      if (d?.name) return { id: widgetContactId(d), name: d.name };
+      return names.current.get(last10(phone)) || null;
+    };
+    const lookedUp = (phone: string) => names.current.has(last10(phone)) || (misses.current.get(last10(phone)) ?? 0) > Date.now() - MISS_TTL;
+    const lookUp = async (phone: string) => {
+      const k = last10(phone);
+      if (lookedUp(phone)) return;
+      misses.current.set(k, Date.now()); // also stops a second lookup while this one runs
+      const who = await inbox.lookup('phone', phone).catch(() => null);
+      const c = who?.contacts.find((x) => x.l27_team_id) || who?.contacts.find((x) => x.l27_customer_id) || who?.contacts[0] || null;
+      const name = (hasRealName(c?.name) ? c?.name : null) || who?.l27?.name || null;
+      if (!name) return;
+      names.current.set(k, { id: widgetContactId({ teamId: c?.l27_team_id || who?.l27?.l27_team_id, customerId: c?.l27_customer_id || who?.l27?.l27_customer_id, contactId: c?.id, phone }), name });
+      misses.current.delete(k);
+    };
+    const answerWidget = async (data: { requestId?: string; path?: string; body?: { phoneNumbers?: unknown } }) => {
+      if (data.path === '/contacts') {
+        // The portal's people aren't listed in the widget's Contacts; it only names numbers.
+        toWidget({ type: 'rc-post-message-response', responseId: data.requestId, response: { data: [], nextPage: null } });
+        return;
+      }
+      if (data.path !== '/contacts/match') return;
+      const asked = Array.isArray(data.body?.phoneNumbers) ? (data.body!.phoneNumbers as unknown[]).filter((p): p is string => typeof p === 'string') : [];
+      if (saving) {
+        const unknown = asked.filter((p) => !isHidden(p) && !whoIs(p) && !lookedUp(p)).slice(0, 8);
+        if (unknown.length) await Promise.race([Promise.all(unknown.map(lookUp)), new Promise((r) => setTimeout(r, 4000))]);
+      }
+      toWidget({ type: 'rc-post-message-response', responseId: data.requestId, response: { data: contactMatches(asked, whoIs) } });
+    };
+
+    const onEvent = async (data: { type?: string; call?: RcCall; requestId?: string; path?: string; loggedIn?: boolean; body?: { phoneNumbers?: unknown } }, fromWidget = false) => {
       if (!data || typeof data !== 'object' || !data.type?.startsWith('rc-')) return;
+      // The widget is ready (or signed in again): tell it the portal can name numbers.
+      if (fromWidget && (data.type === 'rc-adapter-pushAdapterState' ? !registered.current : data.type === 'rc-login-status-notify' && data.loggedIn)) {
+        registered.current = true;
+        toWidget({ type: 'rc-adapter-register-third-party-service', service: { name: WIDGET_SERVICE, contactsPath: '/contacts', contactMatchPath: '/contacts/match' } });
+        return;
+      }
+      if (data.type === 'rc-post-message-request') {
+        if (fromWidget) await answerWidget(data);
+        return;
+      }
       const call = data.call;
       const key = keyOf(call);
 
@@ -151,6 +213,7 @@ export function RingCentralPhone() {
         const caller = saving || call.simulated ? await identifyCaller(phone, !!call.simulated, saving || !!call.simulated).catch(() => blankCaller(phone)) : blankCaller(phone);
         if (!ringing.current.has(k)) return; // already over
         ringing.current.set(k, caller);
+        if (caller.name && caller.kind !== 'several' && !call.simulated) names.current.set(last10(phone), { id: widgetContactId({ teamId: caller.teamId, customerId: caller.customerId, contactId: caller.contactId, phone }), name: caller.name });
         setPop((p) => (p && p.key === k ? { ...p, caller, loading: false } : p));
         if (background) {
           closeAlert = showCallAlert(callAlertText(phone, caller.kind === 'several' ? null : caller.name, caller.kind), k, () => {
@@ -194,6 +257,13 @@ export function RingCentralPhone() {
           showMissed(null, 'Not saved on this test site.');
           return;
         }
+        // An outbound call placed from a page: who it was to (their timeline, their name).
+        const theirs = inbound ? phone : num(call.to, call.toNumber);
+        const placed = inbound ? null : dials.current.find(theirs);
+        if (placed) {
+          dials.current.forget(theirs);
+          if (placed.name) names.current.set(last10(theirs), { id: widgetContactId(placed), name: placed.name });
+        }
         const start = call.startTime ? Number(new Date(call.startTime)) : Date.now();
         const end = call.endTime || call.callEndTime ? Number(new Date((call.endTime || call.callEndTime)!)) : Date.now();
         const res = await inbox
@@ -207,6 +277,7 @@ export function RingCentralPhone() {
             duration_seconds: call.duration ?? Math.max(0, Math.round((end - start) / 1000)),
             result: wasAnswered ? 'answered' : inbound ? 'missed' : 'no_answer',
             recording_url: call.recording?.link || call.recording?.contentUri || null,
+            ...(placed ? { called: calledPayload(placed) } : {}),
           })
           .catch(() => null);
         showMissed(res?.conversationId ?? null, res?.hidden ? 'Hidden number: no way to call back.' : res?.conversationId ? null : 'Could not log this call.');
@@ -214,16 +285,18 @@ export function RingCentralPhone() {
       }
     };
     const onDial = (e: Event) => {
-      const phone = (e as CustomEvent<string>).detail;
-      const frame = document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame');
-      frame?.contentWindow?.postMessage({ type: 'rc-adapter-new-call', phoneNumber: phone, toCall: true }, '*');
+      const req = readDial((e as CustomEvent<unknown>).detail);
+      if (!req) return;
+      // Remembered before the call starts, so the widget's first question about the number gets the name.
+      dials.current.remember(req);
+      toWidget({ type: 'rc-adapter-new-call', phoneNumber: req.phone, toCall: true });
     };
     // Real calls come from the RingCentral widget as window messages. Test calls from the
     // Channel simulator come as a private event the widget never sees (it must not get
     // fake call messages).
     const onMessage = (e: MessageEvent) => {
       // Simulated calls only arrive through the private event below.
-      if (e.data && typeof e.data === 'object' && !(e.data as { call?: RcCall }).call?.simulated) void onEvent(e.data);
+      if (e.data && typeof e.data === 'object' && !(e.data as { call?: RcCall }).call?.simulated) void onEvent(e.data, (!!e.source && e.source === frame()) || e.origin === WIDGET_ORIGIN);
     };
     const onSimulated = (e: Event) => void onEvent({ ...(e as CustomEvent<{ type: string; call: RcCall }>).detail });
     window.addEventListener('message', onMessage);

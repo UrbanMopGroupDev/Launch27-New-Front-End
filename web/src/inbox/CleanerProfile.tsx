@@ -90,7 +90,7 @@ function InactiveProfile({ tid, contact, onText, onEmail, editContact, report }:
           </div>
           <div className="cp-actions">
             {onText && <button onClick={onText}>Text</button>}
-            <CallButton phone={phone} />
+            <CallButton phone={phone} to={{ name, teamId: tid, contactId: contact?.id ?? null }} />
             {onEmail && <button className="secondary" onClick={onEmail}>Email</button>}
             {r && <Link className="button secondary-link" to={`/reports/cleaners/${tid}`}>Report</Link>}
             {editContact && <button className="secondary" onClick={() => setEditing(!editing)} aria-expanded={editing}>Edit contact</button>}
@@ -156,7 +156,7 @@ export function CleanerProfile({ tid, contact, onText, onEmail, editContact }: {
           </div>
           <div className="cp-actions">
             {onText && <button onClick={onText}>Text</button>}
-            <CallButton phone={phone} />
+            <CallButton phone={phone} to={{ name: c.name, teamId: tid, contactId: contact?.id ?? null }} />
             {onEmail && <button className="secondary" onClick={onEmail}>Email</button>}
             <Link className="button secondary-link" to={`/schedule/cleaner/${c.id}`}>Plan</Link>
             <Link className="button secondary-link" to={`/reports/cleaners/${c.id}`}>Report</Link>

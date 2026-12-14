@@ -48,7 +48,7 @@ export function CustomerProfilePage() {
       <button type="button" className="secondary" onClick={() => start('email')} disabled={!contact.data || !email} title={contact.data && !email ? 'No email address on this customer in Launch27' : email ? `Email ${email}` : undefined}>
         <Icon name="email" /> Email
       </button>
-      <CallButton phone={phone || c?.phone} />
+      <CallButton phone={phone || c?.phone} to={{ name: c ? [c.first_name, c.last_name].filter(Boolean).join(' ') || c.company_name || contact.data?.name || null : contact.data?.name || null, customerId: cid, contactId: contact.data?.id ?? null }} />
       {canWrite && (
         <Link to={`/bookings/new?customer=${cid}`} className="button secondary-link">
           New booking

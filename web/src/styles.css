@@ -2751,3 +2751,10 @@ fieldset.ct-panels { border: 0; margin: 0; padding: 0; min-width: 0; }
 .move-ask .button.small, .call-pop .button.small { padding: 4px 10px; font-size: 12px; }
 .sc-compare-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
 .sc-page tr.selected td { background: var(--panel-2, rgba(0,0,0,0.04)); }
+
+/* Internal notes can be changed after they are added: Edit on the note, an editor in place. */
+.tl-msg.note .note-edited { font-weight: 400; color: #a16207; }
+.tl-msg.note .note-edit { margin-left: auto; font-weight: 600; color: #92400e; }
+.tl-msg.note.editing { border-style: solid; }
+.note-editor textarea { width: 100%; box-sizing: border-box; font: inherit; background: #fff; border: 1px solid #f0e2a0; border-radius: 8px; padding: 8px; color: var(--text); }
+.note-editor .actions { display: flex; gap: 8px; margin-top: 6px; }

@@ -180,7 +180,7 @@ export function QuoteDetailPage() {
             <div className="muted small">{q.email || '—'}</div>
             {q.phone && (
               <div className="visit-actions grid2" style={{ borderTop: 0, paddingTop: 0 }}>
-                <CallButton phone={q.phone} />
+                <CallButton phone={q.phone} to={{ name }} />
               </div>
             )}
           </section>
