@@ -43,8 +43,9 @@ Team members are not in the export by email, so they are set in Support settings
 or Teams. The migration moves members of the five old default teams to the team(s) working
 the same queues: Customer care → (8AM-6PM)Operations Team and Customer Success; Sales →
 Sales Team; Finance → Billing & Financial Operations and Payroll Team; People → HR Team;
-Management → Management Team. Kustomer's capacity per team (5, 7 or 20) has no equivalent:
-capacity here is per agent and channel (Agents tab, Routing policies).
+Management → Management Team. Kustomer's capacity per team (5, 7 or 20) has no exact
+equivalent: here each person has one limit for all channels together (default 7; see
+"Limit per person and refill" below).
 
 ## Rule order
 
@@ -99,6 +100,29 @@ These follow from Kustomer's order and may be worth changing in Support settings
   "new request", to Sales Queue.
 - **Payroll Queue Rule** sends any message mentioning "payroll" (outside info@) to the private
   Payroll Queue.
+
+## Limit per person and refill
+
+Each person holds at most a set number of **open** conversations at once, all channels
+together: an email, a text, a chat and a call each count one (1 email + 2 texts + 2 chats +
+2 calls = 7). Snoozed and done conversations don't count.
+
+- **Limit per person** (Support settings → Routing policies): the default, 7 (`default_limit`).
+- A person's own limit: Support settings → Agents, Limit column (blank uses the default).
+  Stored as `users.capacity.total`. The older per-channel numbers (`default_capacity`,
+  `users.capacity.email|sms|chat|voice`) stay saved but routing no longer reads them.
+
+Waiting conversations go out when:
+
+- a new one arrives, or someone switches to Available (as before);
+- **someone marks one done, snoozes it, or it is moved off them**: the next waiting one goes
+  out straight away (`assignWaiting` in `server/src/inbox/service.js`);
+- **every background tick** (`INBOX_WORKER_INTERVAL_MS`, 30 s): waiting conversations go to
+  anyone Available with room, most urgent first (priority, reply due, oldest), up to 100 a
+  tick. This covers raised limits and anything missed.
+
+Manual queues are never pushed. A conversation someone put back with Unassign doesn't go
+straight back to them; the next free person gets it.
 
 ## Agents added ahead of sign-in
 

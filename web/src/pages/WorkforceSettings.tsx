@@ -7,7 +7,6 @@ import { useMeta } from '../inbox/util';
 // capacity), teams, agent statuses (Available / Break / Lunch / Offline...), queues
 // (routing mode, reply target, hours, overflow), business hours and routing policies.
 
-const CH_LABEL = { email: 'Email', sms: 'Text', chat: 'Chat', voice: 'Calls' } as const;
 const KIND_LABEL: Record<StatusKind, string> = { available: 'Available: gets new work', away: 'Away: no new work', offline: 'Offline: work returns to queues' };
 
 function useWorkforce() {
@@ -60,7 +59,7 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
     <section className="card no-pad">
       <div className="ws-intro">
         <p className="muted small">
-          Who works the inbox, what they can do and how much they can take at once. People appear after they first sign in, or once they've been added for them. Capacity is the most open conversations per channel before routing skips them; blank uses the workspace default ({d.channels.map((c) => `${CH_LABEL[c]} ${d.settings.default_capacity[c] ?? '∞'}`).join(', ')}).
+          Who works the inbox, what they can do and how much they can take at once. People appear after they first sign in, or once they've been added for them. Limit is the most open conversations a person holds at once: emails, texts, chats and calls all count one each. When someone closes or snoozes one, the next waiting conversation goes to them. Blank uses the default ({d.settings.default_limit ?? 7}, under Routing policies).
         </p>
         <Status error={error} saved={saved} />
       </div>
@@ -71,9 +70,7 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
               <th>Person</th>
               <th>Role</th>
               <th>Teams</th>
-              {d.channels.map((c) => (
-                <th key={c} className="num small">{CH_LABEL[c]}</th>
-              ))}
+              <th className="num small" title="Most open conversations at once, all channels together">Limit</th>
               <th>Active</th>
             </tr>
           </thead>
@@ -108,28 +105,26 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
                       })}
                     </div>
                   </td>
-                  {d.channels.map((c) => (
-                    <td key={c} className="num">
-                      <input
-                        className="cap-input"
-                        type="number"
-                        min={0}
-                        max={99}
-                        disabled={!canEdit}
-                        aria-label={`${CH_LABEL[c]} capacity`}
-                        placeholder={String(d.settings.default_capacity[c] ?? '')}
-                        defaultValue={capacity[c] ?? ''}
-                        onBlur={(e) => {
-                          const v = e.target.value === '' ? undefined : Number(e.target.value);
-                          if (v === capacity[c]) return;
-                          const next = { ...capacity };
-                          if (v === undefined) delete next[c];
-                          else next[c] = v;
-                          run(() => inbox.updateUser(a.id, { capacity: next }));
-                        }}
-                      />
-                    </td>
-                  ))}
+                  <td className="num">
+                    <input
+                      className="cap-input"
+                      type="number"
+                      min={0}
+                      max={99}
+                      disabled={!canEdit}
+                      aria-label={`Limit for ${a.name || a.email}`}
+                      placeholder={String(d.settings.default_limit ?? 7)}
+                      defaultValue={capacity.total ?? ''}
+                      onBlur={(e) => {
+                        const v = e.target.value === '' ? undefined : Number(e.target.value);
+                        if (v === capacity.total) return;
+                        const next = { ...capacity };
+                        if (v === undefined) delete next.total;
+                        else next.total = v;
+                        run(() => inbox.updateUser(a.id, { capacity: next }));
+                      }}
+                    />
+                  </td>
                   <td>
                     <input type="checkbox" aria-label="Active" disabled={!isAdmin} checked={a.active} onChange={(e) => run(() => inbox.updateUser(a.id, { active: e.target.checked }))} />
                   </td>
@@ -575,16 +570,11 @@ export function PoliciesSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdm
       ))}
       <div className="policy-row">
         <div className="grow">
-          <div className="strong">Default capacity per agent</div>
-          <div className="muted small">Most open conversations at once per channel, unless an agent has their own (Agents tab). Routing skips agents who are full.</div>
+          <div className="strong">Limit per person</div>
+          <div className="muted small">Most open conversations one person holds at once. Emails, texts, chats and calls all count one each. A person can have their own limit (Agents tab). When someone closes or snoozes one, the next waiting conversation goes out.</div>
         </div>
-        <span className="cap-row">
-          {d.channels.map((c) => (
-            <label key={c} className="small">
-              {CH_LABEL[c]}
-              <input className="cap-input" type="number" min={0} max={99} disabled={!canEdit} value={v.default_capacity[c] ?? ''} onChange={(e) => set({ default_capacity: { ...v.default_capacity, [c]: Number(e.target.value) } })} />
-            </label>
-          ))}
+        <span className="nowrap">
+          <input className="cap-input" type="number" min={0} max={99} aria-label="Limit per person" disabled={!canEdit} value={Number(v.default_limit ?? 7)} onChange={(e) => set({ default_limit: Number(e.target.value) })} /> open
         </span>
       </div>
       <div className="policy-row">

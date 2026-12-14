@@ -375,7 +375,8 @@ export async function removeIdentity(q, actor, identityId) {
 // Push routing: give the conversation to the available queue member with the least open work.
 export async function autoAssign(q, conv, { skip = null } = {}) {
   if (!conv.queue_id || conv.owner_id || conv.status !== 'open') return conv;
-  // Queue routing mode (least busy / round robin / manual), agent status and per-channel capacity.
+  // Queue routing mode (least busy / round robin / manual), agent status and their limit
+  // (open conversations of every channel together).
   // skip: the person it was just taken from, so "Unassigned" doesn't hand it straight back.
   const [pick] = (await eligibleAgents(q, conv)).filter((u) => !skip || Number(u.id) !== Number(skip));
   if (!pick) return conv;
@@ -385,6 +386,28 @@ export async function autoAssign(q, conv, { skip = null } = {}) {
   await event(q, conv.id, `Assigned to ${pick.name || pick.email} (routing)`, { type: 'assigned', to: pick.id, by: 'routing' });
   await notify(q, pick.id, 'assigned', conv.id, `New ${conv.channel} conversation assigned to you`);
   return updated;
+}
+
+// Refill: give waiting (open, unassigned) conversations to people who have room, most urgent
+// first. Runs when someone closes, snoozes or hands back a conversation, and on every worker
+// tick. Returns how many were assigned. Manual queues are left alone. A conversation someone
+// put back with Unassign doesn't go straight back to them (same as Unassign itself).
+export async function assignWaiting(q, { limit = 100 } = {}) {
+  const anyone = await one(q, "SELECT 1 FROM users WHERE presence = 'available' AND active LIMIT 1");
+  if (!anyone) return 0;
+  const waiting = await many(
+    q,
+    `SELECT c.*, (SELECT CASE WHEN m.meta->>'to' IS NULL AND m.meta->>'by' ~ '^[0-9]+$' THEN m.meta->>'from' END
+                  FROM messages m WHERE m.conversation_id = c.id AND m.kind = 'event' AND m.meta->>'type' = 'assigned'
+                  ORDER BY m.id DESC LIMIT 1) AS returned_by
+     FROM conversations c JOIN queues qu ON qu.id = c.queue_id
+     WHERE c.owner_id IS NULL AND c.status = 'open' AND qu.routing_mode <> 'manual'
+     ORDER BY c.priority DESC, c.sla_due_at ASC NULLS LAST, c.created_at ASC LIMIT $1`,
+    [limit],
+  );
+  let n = 0;
+  for (const { returned_by: skip, ...c } of waiting) if ((await autoAssign(q, c, { skip: skip ? Number(skip) : null })).owner_id) n++;
+  return n;
 }
 
 // ---------- inbound ----------
@@ -815,6 +838,8 @@ export async function updateConversation(q, user, convId, patch) {
   if (label) await event(q, convId, `${label} by ${user.name || user.email}`, { type: 'updated', changes }, user.id);
   await audit(q, user.id, 'conversation.updated', 'conversation', convId, changes);
   if (changes.queue && !updated.owner_id) updated = await autoAssign(q, updated);
+  // Closing or snoozing frees a place: the next waiting conversation goes out now.
+  if (changes.status && conv.status === 'open' && conv.owner_id) await assignWaiting(q);
   return updated;
 }
 
@@ -854,7 +879,10 @@ export async function assign(q, actor, convId, userId, reason = null) {
   if (target && target.id !== actor.id) await notify(q, target.id, 'assigned', convId, `${actor.name || actor.email} assigned you a conversation`);
   await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from: before.owner_id, to: userId || null, reason });
   // Unassigned: back in the queue for whoever is free next, but not straight back to the person it came from.
-  return target ? updated : autoAssign(q, updated, { skip: before.owner_id });
+  const result = target ? updated : await autoAssign(q, updated, { skip: before.owner_id });
+  // Moving it off someone frees a place for them.
+  if (before.owner_id && Number(before.owner_id) !== Number(userId || 0)) await assignWaiting(q);
+  return result;
 }
 
 // Hand an agent's open and snoozed work back to the queues.
@@ -924,6 +952,6 @@ export async function tick(q, now = new Date()) {
     const targets = new Set([c.owner_id, ...(await supervisors(q)).map((s) => s.id)].filter(Boolean));
     for (const id of targets) await notify(q, id, 'sla_breach', c.id, 'A reply target was missed');
   }
-  const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors });
+  const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors, assignWaiting });
   return { woke: woke.length, warned: warn.length, breached: breached.length, ...wf };
 }
