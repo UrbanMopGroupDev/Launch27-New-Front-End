@@ -24,13 +24,13 @@ const SECTIONS: { title: string; items: { id: Tab; label: string; desc: string }
       { id: 'queues', label: 'Queues', desc: 'How each queue hands out work' },
       { id: 'sla', label: 'Reply targets', desc: 'How quickly we answer' },
       { id: 'hours', label: 'Business hours', desc: 'When reply clocks run' },
-      { id: 'policies', label: 'Routing policies', desc: 'Assigning, reopening, going offline' },
+      { id: 'policies', label: 'Routing policies', desc: 'Limit per person, assigning, reopening, going offline' },
     ],
   },
   {
     title: 'People',
     items: [
-      { id: 'agents', label: 'Agents', desc: 'Roles and how much each person takes' },
+      { id: 'agents', label: 'Agents', desc: "Roles and each person's limit" },
       { id: 'teams', label: 'Teams', desc: 'Who works which queues' },
       { id: 'statuses', label: 'Agent statuses', desc: 'Available, break, lunch…' },
     ],
@@ -291,7 +291,8 @@ function CannedEditor({ canEdit }: { canEdit: boolean }) {
 // ---------- Change history ----------
 
 const SETTING_LABEL: Record<string, string> = {
-  default_capacity: 'default capacity',
+  default_limit: 'limit per person',
+  default_capacity: 'default capacity (per channel, old)',
   offline_returns_work: 'going offline hands work back',
   auto_offline_idle_minutes: 'idle agents go offline',
   pull_waiting_on_available: 'becoming available picks up work',

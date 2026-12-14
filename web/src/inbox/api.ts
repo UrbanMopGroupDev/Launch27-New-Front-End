@@ -32,7 +32,8 @@ export interface AgentStatus {
   position?: number;
   in_use?: number;
 }
-export type Capacity = Partial<Record<'email' | 'sms' | 'chat' | 'voice', number>>;
+/** A person's own limits: `total` is open conversations of every channel together (what routing uses). */
+export type Capacity = Partial<Record<'total' | 'email' | 'sms' | 'chat' | 'voice', number>>;
 export interface Team {
   id?: number;
   name: string;
@@ -58,6 +59,9 @@ export interface Schedule {
   is_default: boolean;
 }
 export interface WorkspaceSettings {
+  /** Most open conversations one person holds at once, all channels together. */
+  default_limit: number;
+  /** Older per-channel limits; no longer used by routing. */
   default_capacity: Capacity;
   offline_returns_work: boolean;
   auto_offline_idle_minutes: number;

@@ -234,6 +234,9 @@ describe('inbox service', () => {
   });
 
   test('going offline hands work back to the queue', async () => {
+    // Earlier tests leave the agent holding open conversations; clear them so they have room
+    // under the limit (all channels together).
+    await db.query("UPDATE conversations SET status = 'done' WHERE owner_id = $1", [agent.id]);
     await db.tx((q) => svc.setPresence(q, agent, 'available'));
     const r = await ingest({ channel: 'email', from: 'off@example.com', to: UM.info, subject: 'Off', body: 'x', at: t0 });
     assert.equal(Number((await conv(r.conversationId)).owner_id), Number(agent.id));
