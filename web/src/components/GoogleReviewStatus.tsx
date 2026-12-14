@@ -43,13 +43,15 @@ export function GoogleReviewStatus({ customerId, contactId, compact, inline }: {
     }
   };
 
-  // One line on the Customer 360 header (inline), two in the inbox side rail (compact): the
-  // label and the status on one row, then who set it. The note opens in place.
+  // On the Customer 360 header (inline): the label, the status, the note and the note link on
+  // one line (a long note is cut short; it and who set it show on hover). On a phone the note
+  // wraps to a second line, with who set it. In the inbox side rail (compact): the label and
+  // the status on one row, then who set it. The note opens in place.
   const id = `grs-${key[1]}`;
   const picker = (
     <>
       <label className="sr-only" htmlFor={id}>Google review status</label>
-      <select id={id} className={cur ? `grs-select ${cur.status}` : 'grs-select'} value={cur?.status || ''} disabled={busy || q.isLoading} onChange={(e) => save((e.target.value || null) as ReviewStatus | null)}>
+      <select id={id} className={cur ? `grs-select ${cur.status}` : 'grs-select'} title={cur ? reviewByline(cur) : undefined} value={cur?.status || ''} disabled={busy || q.isLoading} onChange={(e) => save((e.target.value || null) as ReviewStatus | null)}>
         <option value="">Not asked yet</option>
         {ORDER.map((s) => (
           <option key={s} value={s}>{REVIEW_STATUS_LABEL[s]}</option>
@@ -91,9 +93,13 @@ export function GoogleReviewStatus({ customerId, contactId, compact, inline }: {
       <div className="grs inline" aria-label="Google review">
         <span className="id-line">⭐ Google review</span>
         {picker}
-        {cur?.note && !noting && <span className="grs-note-inline small" title={cur.note}>“{cur.note}”</span>}
-        {cur && !noting && <span className="muted small">{reviewByline(cur)}</span>}
-        {noteLink}
+        {cur && !noting && (
+          <span className="grs-meta small">
+            {cur.note && <span className="grs-note-inline" title={`${cur.note}\n${reviewByline(cur)}`}>“{cur.note}”</span>}
+            <span className="muted grs-by">{reviewByline(cur)}</span>
+            {noteLink}
+          </span>
+        )}
         {noteForm}
         {problems}
       </div>

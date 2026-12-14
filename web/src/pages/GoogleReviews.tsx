@@ -92,8 +92,7 @@ export function GoogleReviewsPage() {
       {data.error && <div className="error">{(data.error as Error).message}</div>}
       {data.data && !rows.length && <p className="muted">{show === 'open' ? 'Nobody left to ask in this period.' : 'Nobody here in this period.'}</p>}
       {rows.length > 0 && (
-        <div className="card no-pad">
-          <div className="table-wrap flat">
+        <div className="table-wrap cards-on-mobile gr-list">
             <table>
               <thead>
                 <tr>
@@ -109,7 +108,7 @@ export function GoogleReviewsPage() {
               <tbody>
                 {rows.map((p) => (
                   <tr key={rowKey(p)} className="static">
-                    <td>
+                    <td data-label="Customer">
                       <Link to={p.customer_id ? `/customers/${p.customer_id}` : `/contacts/${p.contact_id}`}>{p.name || 'Unnamed'}</Link>
                       {p.conversation_id && (
                         <div className="small">
@@ -117,11 +116,11 @@ export function GoogleReviewsPage() {
                         </div>
                       )}
                     </td>
-                    <td className="nowrap">
+                    <td className="nowrap" data-label="Phone">
                       {p.phone ? <a href={`tel:${p.phone.replace(/[^\d+]/g, '')}`}>{displayIdentity(p.phone)}</a> : <span className="muted small">No phone on file</span>}
                       {p.email && <div className="muted small">{p.email}</div>}
                     </td>
-                    <td className="small">
+                    <td className="small" data-label="Clean">
                       {p.service_date ? (
                         <>
                           {p.booking_id ? <Link to={`/bookings/${p.booking_id}`}>{cleanDay(p.service_date)}</Link> : cleanDay(p.service_date)}
@@ -133,8 +132,8 @@ export function GoogleReviewsPage() {
                         <span className="muted">From the rating email</span>
                       )}
                     </td>
-                    <td className="muted small">{ago(p.rated_at)}</td>
-                    <td>
+                    <td className="muted small" data-label="Rated">{ago(p.rated_at)}</td>
+                    <td data-label="Status">
                       <label className="sr-only" htmlFor={`gr-${rowKey(p)}`}>Google review status for {p.name || 'this customer'}</label>
                       <select id={`gr-${rowKey(p)}`} value={p.status || ''} disabled={busy === rowKey(p)} onChange={(e) => save(p, (e.target.value || null) as ReviewStatus | null)}>
                         <option value="">Not asked yet</option>
@@ -144,15 +143,14 @@ export function GoogleReviewsPage() {
                       </select>
                       {p.status && <span className={`${TONE[p.status]} grs-chip`}>{p.label}</span>}
                     </td>
-                    <td className="muted small">{p.note ? (p.note.length > 80 ? `${p.note.slice(0, 80)}…` : p.note) : ''}</td>
-                    <td className="muted small">
-                      {p.status_updated_at ? `${p.source === 'kustomer' && !p.updated_by_name ? 'From Kustomer' : p.updated_by_name || ''}${p.updated_by_name || p.source === 'kustomer' ? ' · ' : ''}${ago(p.status_updated_at)}` : '—'}
+                    <td className="muted small" data-label="Note">{p.note ? (p.note.length > 80 ? `${p.note.slice(0, 80)}…` : p.note) : ''}</td>
+                    <td className="muted small" data-label="Last change">
+                      {p.status_updated_at ? `${p.source === 'kustomer' && !p.updated_by_name ? 'From Kustomer' : p.updated_by_name || ''}${p.updated_by_name || p.source === 'kustomer' ? ' · ' : ''}${ago(p.status_updated_at)}` : null}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
         </div>
       )}
     </>
