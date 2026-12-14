@@ -165,15 +165,31 @@ export function createTwilioChannel({ db, client, smsConfig, identify, log = () 
 
   const verified = (req) => validTwilioSignature(smsConfig.authToken, `${base}${req.originalUrl}`, req.body || {}, req.get('x-twilio-signature'));
 
-  const toText = (m) => ({
-    key: String(m.MessageSid || m.sid),
-    id: String(m.MessageSid || m.sid),
-    from: m.From || m.from,
-    to: m.To || m.to,
-    body: m.Body ?? m.body ?? '',
-    at: m.date_created ? new Date(m.date_created).toISOString() : new Date(now()).toISOString(),
-    meta: { twilio_sid: String(m.MessageSid || m.sid), media: Number(m.NumMedia || m.num_media || 0) || undefined },
-  });
+  // Photos and files on a text (MMS). The webhook says what each one is (MediaContentType0,
+  // 1, ...); the missed-text check only says how many. The files stay in Twilio: the portal
+  // keeps the count and the types, and fetches a file when someone opens the conversation.
+  const toText = (m) => {
+    const count = Math.min(20, Number(m.NumMedia || m.num_media || 0) || 0);
+    const types = Array.from({ length: count }, (_, i) => String(m[`MediaContentType${i}`] || '').toLowerCase().slice(0, 100));
+    return {
+      key: String(m.MessageSid || m.sid),
+      id: String(m.MessageSid || m.sid),
+      from: m.From || m.from,
+      to: m.To || m.to,
+      body: m.Body ?? m.body ?? '',
+      at: m.date_created ? new Date(m.date_created).toISOString() : new Date(now()).toISOString(),
+      meta: { twilio_sid: String(m.MessageSid || m.sid), media: count || undefined, media_types: types.some(Boolean) ? types : undefined },
+    };
+  };
+
+  /** File n of a text, from Twilio: { data, content_type }. Throws { status: 404 } when it is gone. */
+  async function media(messageSid, n) {
+    const list = await client.mediaList(messageSid);
+    const item = list[n];
+    if (!item) throw Object.assign(new Error('Twilio no longer has this file'), { status: 404 });
+    const file = await client.media(messageSid, item.sid);
+    return { data: file.data, content_type: file.content_type || item.content_type || 'application/octet-stream' };
+  }
 
   async function handleWebhook(req, res) {
     if (!base || !verified(req)) return res.status(403).type('text/plain').send('Not allowed');
@@ -215,6 +231,7 @@ export function createTwilioChannel({ db, client, smsConfig, identify, log = () 
     provider: PROVIDER,
     numbers: allowed,
     connector,
+    media,
     handleWebhook,
     handleStatus,
     processEvents: queue.processEvents,

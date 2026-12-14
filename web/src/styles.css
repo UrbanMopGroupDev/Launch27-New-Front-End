@@ -2805,3 +2805,28 @@ body.ws-resizing iframe { pointer-events: none; }
 .tl-msg.note.editing { border-style: solid; }
 .note-editor textarea { width: 100%; box-sizing: border-box; font: inherit; background: #fff; border: 1px solid #f0e2a0; border-radius: 8px; padding: 8px; color: var(--text); }
 .note-editor .actions { display: flex; gap: 8px; margin-top: 6px; }
+
+/* Conversation header: edit the person's name, an internal subject on texts and calls */
+.conv-edit-name { margin-left: 4px; font-weight: 400; }
+.conv-name-edit, .conv-subject-edit { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 400; }
+.conv-name-edit input { font-size: 15px; padding: 4px 8px; width: 220px; max-width: 60vw; }
+.conv-subject-edit input { font-size: 13px; padding: 2px 6px; min-width: 240px; }
+.conv-name-edit button, .conv-subject-edit button { padding: 3px 10px; font-size: 13px; }
+
+/* Merge tickets */
+.merge-list { max-height: 260px; }
+.merge-item { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 6px 8px; margin: 0; border-radius: 6px; cursor: pointer; font-size: 13px; color: var(--text); }
+.merge-item input { flex: none; }
+.merge-item .status-pill, .merge-item .small { flex: none; }
+.merge-item:hover, .merge-item.picked { background: #f1f5fd; }
+.merge-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merge-panel .actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+
+/* Photos and files texted in (MMS) */
+.tl-media { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tl-photo img { display: block; max-width: 240px; max-height: 240px; border-radius: 8px; border: 1px solid var(--border); background: #f3f4f6; object-fit: cover; }
+.tl-file { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+
+/* Variables in the reply box */
+.composer-vars { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 2px 0; }
+.composer-vars code { font-size: 12px; }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { ago, canEditNote, fillTemplate, slaText, displayIdentity, firstName, dayBucket, rowTime, rowLines, exactTime, sinceISO } from './util';
+import { ago, canEditNote, fillTemplate, filledVariables, slaText, displayIdentity, firstName, dayBucket, rowTime, rowLines, exactTime, sinceISO, templateKey, templateVars, unfilledVariables } from './util';
 
 describe('workspace helpers', () => {
   const now = new Date('2026-11-02T15:00:00Z').getTime();
@@ -76,5 +76,35 @@ describe('editing internal notes', () => {
     expect(canEditNote({ id: 7, role: 'admin' }, { kind: 'note', author_id: null })).toBe(true);
     expect(canEditNote({ id: 7, role: 'admin' }, { kind: 'message', author_id: 7 })).toBe(false);
     expect(canEditNote(null, note)).toBe(false);
+  });
+});
+
+describe('personalization variables', () => {
+  const vars = templateVars({ contactName: 'Floyd Lobo [Team 3]', userName: 'Grace Hopper' });
+  test('reads the ways people write a variable', () => {
+    for (const w of ['first_name', 'firstName', 'customer.firstName', ' customer.firstName ', 'cleaner.first_name', 'contact.firstName']) expect(templateKey(w)).toBe('first_name');
+    expect(templateKey('customer.lastName')).toBe('last_name');
+    expect(templateKey('customer.name')).toBe('name');
+    expect(templateKey('agent.firstName')).toBe('my_first_name');
+    expect(templateKey('eta')).toBeNull();
+  });
+  test("fills Kustomer's wording and the portal's own with the recipient's name", () => {
+    expect(fillTemplate('Thank you, {{ customer.firstName }}.', vars)).toBe('Thank you, Floyd.');
+    expect(fillTemplate("Hi {{first_name}}, it's {{my_first_name}}.", vars)).toBe("Hi Floyd, it's Grace.");
+    expect(fillTemplate('{{customer.name}}', vars)).toBe('Floyd Lobo');
+  });
+  test('someone with no name on file is "there"', () => {
+    expect(firstName(null)).toBe('there');
+    expect(firstName({ name: 'Unnamed' })).toBe('there');
+    expect(firstName({ name: 'Ada Lovelace' })).toBe('Ada');
+    expect(fillTemplate('Hi {{ customer.firstName }},', templateVars({ contactName: null }))).toBe('Hi there,');
+  });
+  test('says what will be filled and what cannot be', () => {
+    const text = 'Hi {{ customer.firstName }}, ETA {{eta}}. {{ customer.firstName }}!';
+    expect(filledVariables(text, vars)).toEqual([{ written: '{{ customer.firstName }}', value: 'Floyd' }]);
+    expect(unfilledVariables(text, vars)).toEqual(['{{eta}}']);
+    expect(unfilledVariables('No variables here', vars)).toEqual([]);
+    // The sender has no name yet (signed in by email only): their own name can't be filled.
+    expect(unfilledVariables('From {{my_first_name}}', templateVars({ contactName: 'Ada', userName: 'grace@example.com' }))).toEqual(['{{my_first_name}}']);
   });
 });

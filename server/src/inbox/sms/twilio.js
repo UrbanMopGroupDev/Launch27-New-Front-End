@@ -108,6 +108,28 @@ export function createTwilioClient({ accountSid, authToken, apiKeySid = null, ap
     updateNumber: (sid, form) => call('POST', `${root}/IncomingPhoneNumbers/${encodeURIComponent(sid)}.json`, { form, maxRetries: 2 }),
     sendSms: ({ from, to, body, statusCallback }) => call('POST', `${root}/Messages.json`, { form: { From: from, To: to, Body: body, StatusCallback: statusCallback || undefined }, maxRetries: 2 }),
     message: (sid) => call('GET', `${root}/Messages/${encodeURIComponent(sid)}.json`),
+    /** The photos and files on a text (MMS): [{ sid, content_type }], in the order Twilio lists them. */
+    async mediaList(messageSid) {
+      const list = await pages(`${base}${root}/Messages/${encodeURIComponent(messageSid)}/Media.json?PageSize=50`, 'media_list', 50);
+      return list.map((m) => ({ sid: String(m.sid), content_type: String(m.content_type || '') })).sort((a, b) => a.sid.localeCompare(b.sid));
+    },
+    /**
+     * One photo or file from a text: { data: Buffer, content_type }. Twilio answers with a
+     * redirect to where the file is stored; fetch follows it (without our credentials).
+     */
+    async media(messageSid, mediaSid, { maxBytes = 25 * 1024 * 1024 } = {}) {
+      const url = `${base}${root}/Messages/${encodeURIComponent(messageSid)}/Media/${encodeURIComponent(mediaSid)}`;
+      let res;
+      try {
+        res = await fetchImpl(url, { headers: { authorization: auth }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      } catch (err) {
+        throw new TwilioError(0, `Could not reach Twilio: ${err.message}`);
+      }
+      if (!res.ok) throw new TwilioError(res.status, `Twilio ${res.status}: ${res.status === 404 ? 'the file is no longer kept' : 'could not get the file'}`);
+      const data = Buffer.from(await res.arrayBuffer());
+      if (data.length > maxBytes) throw new TwilioError(413, 'The file is too large to show here');
+      return { data, content_type: String(res.headers?.get?.('content-type') || '').split(';')[0].trim().toLowerCase() };
+    },
     /** Inbound texts to one of our numbers since a time (Twilio filters by day; we filter by time). */
     async inboundTo(to, since) {
       const day = new Date(since).toISOString().slice(0, 10);
