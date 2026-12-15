@@ -81,6 +81,12 @@ Each check logs, as counts only, why inbox mail did not become a ticket
 Attachments: names are shown on the message; the files stay in Gmail (we don't store files yet,
 see docs/architecture.md).
 
+**Photos open in a pop-up.** A photo on a received email (JPEG, PNG, GIF, WebP) shows "View": pressing
+it fetches the photo from Gmail and opens it over the Inbox, with Download and Close (Esc closes it).
+The Download link under the card saves it straight away. Other files (PDFs, documents, iPhone HEIC
+photos the browser can't show) download as before. Nothing is stored and nothing changes in Gmail
+(`PhotoPopup`, `previewType` in `web/src/inbox/ConversationView.tsx`).
+
 ## Environments
 
 | | Development / QA | Production |
