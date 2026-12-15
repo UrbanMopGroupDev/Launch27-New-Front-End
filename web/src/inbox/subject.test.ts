@@ -11,7 +11,7 @@ describe('email subjects in a thread', () => {
 
 describe('files listed on an email', () => {
   test('a live email lists each file by name and size', () => {
-    expect(listedFiles({ attachments: [{ filename: 'quote.pdf', type: 'application/pdf', size: 2048 }] })).toEqual([{ filename: 'quote.pdf', size: 2048, kept: true }]);
+    expect(listedFiles({ attachments: [{ filename: 'quote.pdf', type: 'application/pdf', size: 2048 }] })).toEqual([{ filename: 'quote.pdf', size: 2048, kept: true, type: 'application/pdf' }]);
     expect(fileKind('quote.pdf').label).toBe('PDF');
   });
 
