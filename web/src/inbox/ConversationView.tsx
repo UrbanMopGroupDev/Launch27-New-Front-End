@@ -1,9 +1,9 @@
 import { ComplaintButtons } from '../tracker/ConversationComplaint';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, drafts, fillTemplate, firstName, fullTime, slaText, useInboxMe, useMeta } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, drafts, fillTemplate, filledVariables, fullTime, slaText, templateVars, unfilledVariables, useInboxMe, useMeta } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
@@ -44,8 +44,15 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
   };
   const me = useInboxMe();
   const meta = useMeta();
-  const [panel, setPanel] = useState<null | 'done' | 'snooze' | 'assign'>(null);
+  const [panel, setPanel] = useState<null | 'done' | 'snooze' | 'assign' | 'merge'>(null);
   const [error, setError] = useState<string | null>(null);
+  // A link to a conversation that was merged into another one opens that one.
+  const navigate = useNavigate();
+  const location = useLocation();
+  const shownId = detail.data?.conversation.id;
+  useEffect(() => {
+    if (shownId && Number(shownId) !== Number(id) && location.pathname.endsWith(`/${id}`)) navigate(`${location.pathname.slice(0, -String(id).length)}${shownId}${location.search}`, { replace: true });
+  }, [shownId, id, location.pathname, location.search, navigate]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['inbox'] });
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
@@ -75,12 +82,14 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
               : <Link to={`/contacts/${d.contact.id}`}>Profile and bookings</Link>)}
           </div>
           <h2>
-            {d.contact?.name || displayIdentity(c.their_identity) || 'Unknown sender'}
+            <ContactName detail={d} onSaved={refresh} />
             {d.contact?.roles?.map((r) => <span key={r} className={`role-badge ${r}`}>{ROLE_LABEL[r]}</span>)}
           </h2>
           <div className="muted small">
             <Icon name={c.channel} size={13} /> {CHANNEL_LABEL[c.channel]} · {displayIdentity(c.their_identity)} → {displayIdentity(c.our_identity)} · #{c.id}
-            {c.subject && <> · <span className="clip">{c.subject}</span></>}
+            {c.channel === 'email'
+              ? c.subject && <> · <span className="clip">{c.subject}</span></>
+              : <> · <SubjectField subject={c.subject} busy={act.isPending} onSave={(subject) => act.mutate(() => inbox.patch(c.id, { subject }))} /></>}
           </div>
         </div>
         <div className="conv-state">
@@ -99,6 +108,7 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
           {!c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
           <button className="secondary" onClick={() => setPanel(panel === 'assign' ? null : 'assign')}>Assign</button>
           {c.status !== 'done' && <button className="secondary" onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')}>Snooze</button>}
+          {d.others.length > 0 && <button className="secondary" title="Bring this person's other conversations into this one" onClick={() => setPanel(panel === 'merge' ? null : 'merge')}>Merge</button>}
           <ComplaintButtons detail={d} />
           {c.status !== 'done' ? (
             <button onClick={() => setPanel(panel === 'done' ? null : 'done')}>Done</button>
@@ -112,6 +122,8 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
       {panel === 'done' && meta.data && <DonePanel initial={c.disposition || {}} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}
       {panel === 'assign' && <AssignPanel detail={d} onCancel={() => setPanel(null)} onAssign={(userId, reason) => act.mutate(() => inbox.assign(id, userId, reason))} onMove={(queueId) => act.mutate(() => inbox.patch(id, { queue_id: queueId }))} />}
+
+      {panel === 'merge' && <MergePanel detail={d} rows={d.others} more={false} onMore={() => {}} busy={act.isPending} onCancel={() => setPanel(null)} onMerge={(ids) => act.mutate(() => inbox.merge(c.id, ids))} />}
 
       {d.contact && (d.others.length > 0 || (history.data?.conversations || 0) > 1) && (
         <div className="tl-scope small">
@@ -252,8 +264,9 @@ function renderMessage(m: Message, showSubject = true) {
         return (
           <div key={m.id} className={`tl-msg ${m.direction}`}>
             {showSubject && m.subject && m.channel === 'email' && <div className="tl-subject">{m.subject}</div>}
-            <LongText text={m.body || ''} />
+            {(m.body || !smsMediaCount(m)) && <LongText text={m.body || ''} />}
             {m.channel === 'email' && <EmailExtras m={m} />}
+            {smsMediaCount(m) > 0 && <TextMedia m={m} />}
             <div className="tl-meta">
               {m.channel && <Icon name={m.channel} size={12} />} {m.channel ? CHANNEL_LABEL[m.channel] : ''} · {m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)} · {fmtTime(m.created_at)}
               {m.direction === 'out' && !!m.meta?.via && <span className="muted"> · sent from {String(m.meta.via)}</span>}
@@ -262,6 +275,50 @@ function renderMessage(m: Message, showSubject = true) {
             </div>
           </div>
         );
+}
+
+// Photos and files a person texted in (MMS). The portal keeps no copy: each one is fetched from
+// Twilio when the conversation is read. A picture shows in the thread (press it for full size);
+// anything else, or a picture the browser can't show (e.g. an iPhone HEIC), is a download.
+export const smsMediaCount = (m: Pick<Message, 'channel' | 'direction' | 'meta'>) => (m.channel === 'sms' && m.direction === 'in' ? Math.min(20, Number(m.meta?.media) || 0) : 0);
+export const smsMediaUrl = (messageId: number, n: number, download = false) => `/api/messages/${messageId}/media/${n}${download ? '?download=1' : ''}`;
+
+function TextMedia({ m }: { m: Message }) {
+  return (
+    <div className="tl-media">
+      {Array.from({ length: smsMediaCount(m) }, (_, n) => <TextMediaItem key={n} messageId={m.id} n={n} type={Array.isArray(m.meta?.media_types) ? m.meta.media_types[n] : undefined} />)}
+    </div>
+  );
+}
+
+function TextMediaItem({ messageId, n, type }: { messageId: number; n: number; type?: string }) {
+  // Tried as a picture unless the text said it is something else (a video, a contact card).
+  const [asFile, setAsFile] = useState(() => !!type && !/^image\/(jpe?g|png|gif|webp)$/i.test(type));
+  const [gone, setGone] = useState(false);
+  if (!asFile) {
+    return (
+      <a className="tl-photo" href={smsMediaUrl(messageId, n)} target="_blank" rel="noreferrer" title="Open full size">
+        <img src={smsMediaUrl(messageId, n)} alt={`Photo ${n + 1} sent by text`} loading="lazy" onError={() => setAsFile(true)} />
+      </a>
+    );
+  }
+  const what = type?.startsWith('video/') ? 'Video' : type?.startsWith('audio/') ? 'Audio' : type?.startsWith('image/') ? 'Photo' : 'File';
+  const check = async (e: React.MouseEvent) => {
+    // A file Twilio no longer has says so here instead of downloading an error page.
+    e.preventDefault();
+    const res = await fetch(smsMediaUrl(messageId, n, true), { credentials: 'same-origin' }).catch(() => null);
+    if (!res?.ok) return setGone(true);
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || `text-${messageId}-${n + 1}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  };
+  if (gone) return <span className="tl-file muted small">{what} {n + 1}: no longer kept by Twilio</span>;
+  return <a className="tl-file" href={smsMediaUrl(messageId, n, true)} onClick={check}><Icon name="download" size={14} /> {what} {n + 1}: download</a>;
 }
 
 // An internal note. Whoever wrote it, and supervisors and admins, can change it after it was
@@ -559,8 +616,15 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
     const q = slash[2].toLowerCase();
     return meta.data.canned.filter((x) => (!x.channels.length || x.channels.includes(channel)) && (x.shortcut.includes(q) || x.title.toLowerCase().includes(q))).slice(0, 6);
   }, [slash, meta.data, channel]);
+  const me = useInboxMe();
+  // Variables in the message ({{ customer.firstName }}, {{first_name}}...): what each will be
+  // sent as, and any the portal can't fill, which the server refuses to send.
+  const vars = useMemo(() => templateVars({ contactName: detail.contact?.name, userName: me.data?.name }), [detail.contact?.name, me.data?.name]);
+  const hasVars = mode === 'reply' && text.includes('{{');
+  const willFill = hasVars ? filledVariables(text, vars) : [];
+  const cantFill = hasVars ? unfilledVariables(text, vars) : [];
   const pick = (body: string) => {
-    const filled = fillTemplate(body, { first_name: firstName(detail.contact) });
+    const filled = fillTemplate(body, vars);
     setText((cur) => cur.replace(/(^|\s)\/\w*$/, `$1${filled}`));
     area.current?.focus();
   };
@@ -576,7 +640,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
         sendKey.current ||= crypto.randomUUID();
         const attachments = channel === 'email' && files.length ? await Promise.all(files.map(toAttachment)) : undefined;
         const copies = channel === 'email' ? cc.split(/[\s,;]+/).map((a) => a.trim()).filter(Boolean) : [];
-        await inbox.reply(c.id, { body: text, channel, to: target, from: sender, subject: channel === 'email' && subject ? subject : undefined, cc: copies.length ? copies : undefined, idempotency_key: sendKey.current, attachments });
+        await inbox.reply(c.id, { body: fillTemplate(text, vars), channel, to: target, from: sender, subject: channel === 'email' && subject ? subject : undefined, cc: copies.length ? copies : undefined, idempotency_key: sendKey.current, attachments });
         sendKey.current = null;
       }
       setText('');
@@ -655,7 +719,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
             if (pasted.length && !attachLocked && mode === 'reply') { e.preventDefault(); addFiles(pasted.map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ')}.png`, { type: f.type }) : f))); }
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && !busy && !optedOut && !emailLocked) send();
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && !busy && !optedOut && !emailLocked && !cantFill.length) send();
           }}
         />
         {!!canned.length && (
@@ -670,6 +734,8 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
       </div>
       {error && <div className="error small">{error}</div>}
       {optedOut && <div className="error small">This number replied STOP. Texts are blocked until they text START.</div>}
+      {willFill.length > 0 && !cantFill.length && <div className="muted small composer-vars">{willFill.map((v) => <span key={v.written}><code>{v.written}</code> will be sent as <b>{v.value || '(nothing)'}</b></span>)}</div>}
+      {cantFill.length > 0 && <div className="error small composer-vars">{cantFill.join(', ')} {cantFill.length === 1 ? "isn't a variable the portal can fill in" : "aren't variables the portal can fill in"}: replace {cantFill.length === 1 ? 'it' : 'them'} before sending. For the person's first name use <code>{'{{first_name}}'}</code> or <code>{'{{ customer.firstName }}'}</code>.</div>}
       <input ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
       {mode === 'reply' && files.length > 0 && (
         <div className="composer-files">
@@ -707,7 +773,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           )}
           {!text && <span className="composer-keys"> Type <span className="kbd">/</span> for saved replies · <span className="kbd">Ctrl</span>+<span className="kbd">Enter</span> to send</span>}
         </span>
-        <button disabled={busy || !text.trim() || !!optedOut || emailLocked || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
+        <button disabled={busy || !text.trim() || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
           {mode !== 'note' && <Icon name="send" />}
           {busy ? (mode === 'reply' && channel === 'email' && files.length ? `Sending ${files.length} file${files.length === 1 ? '' : 's'}…` : 'Saving…') : mode === 'note' ? 'Add note' : 'Send'}
         </button>
@@ -807,6 +873,111 @@ function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: Conversat
 // Which cleaner this conversation is about. Defaults from the linked booking; feeds the
 // complaints count on Cleaner reports when the conversation is a complaint.
 const stripCodes = (t: string) => t.replace(/^\s*(on\s*hold\s*)?(\s*\([^)]*\))*\s*/i, '').trim() || t;
+// The person's name on top of the conversation, with "Edit name" to correct or add it. It
+// changes the name on their contact in the portal (every conversation with them shows it); a
+// Launch27 customer's or cleaner's own record in Launch27 is not changed.
+function ContactName({ detail: d, onSaved }: { detail: ConversationDetail; onSaved: () => void }) {
+  const c = d.conversation;
+  // A call to a number whose contact has no name yet still says who was called.
+  const called = c.channel === 'voice' ? [...d.messages].reverse().find((m) => m.kind === 'call' && m.meta?.called_name)?.meta?.called_name : null;
+  const shown = d.contact?.name || called || displayIdentity(c.their_identity) || 'Unknown sender';
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: () => inbox.updateContact(d.contact!.id, { name: name.trim() }),
+    onSuccess: () => {
+      setEditing(false);
+      setError(null);
+      onSaved();
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+  if (!d.contact) return <>{shown}</>;
+  if (!editing) {
+    return (
+      <>
+        {shown}
+        <button type="button" className="link small conv-edit-name" title={d.contact.l27_customer_id || d.contact.l27_team_id ? 'Change the name shown in the portal. Their Launch27 record is not changed.' : 'Change the name on this contact'} onClick={() => { setName(d.contact?.name || (typeof called === 'string' ? called : '')); setError(null); setEditing(true); }}>
+          {d.contact.name ? 'Edit name' : 'Add name'}
+        </button>
+      </>
+    );
+  }
+  const ok = !!name.trim() && name.trim() !== (d.contact.name || '');
+  return (
+    <form className="conv-name-edit" onSubmit={(e) => { e.preventDefault(); if (ok && !save.isPending) save.mutate(); }}>
+      <input autoFocus aria-label="Name" value={name} maxLength={200} placeholder="First and last name" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); }} />
+      <button type="submit" disabled={!ok || save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</button>
+      <button type="button" className="link small" onClick={() => setEditing(false)}>Cancel</button>
+      {error && <span className="error small">{error}</span>}
+    </form>
+  );
+}
+
+// An internal subject on a text, call or chat conversation ("Key pickup for Dec 20"), so the
+// team can tell conversations apart on the list and on the person's timeline. Never sent.
+function SubjectField({ subject, busy, onSave }: { subject: string | null; busy: boolean; onSave: (subject: string | null) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  if (!editing) {
+    return (
+      <>
+        {subject && <span className="clip" title="Internal subject: only the team sees it">{subject}</span>}{' '}
+        <button type="button" className="link small" title="An internal subject line: only the team sees it, it is not sent" onClick={() => { setText(subject || ''); setEditing(true); }}>{subject ? 'Edit subject' : 'Add subject'}</button>
+      </>
+    );
+  }
+  const save = () => {
+    const next = text.replace(/\s+/g, ' ').trim() || null;
+    if (next !== (subject || null)) onSave(next);
+    setEditing(false);
+  };
+  return (
+    <form className="conv-subject-edit" onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <input autoFocus aria-label="Internal subject" value={text} maxLength={200} placeholder="Internal subject (not sent)" disabled={busy} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); }} />
+      <button type="submit" className="secondary" disabled={busy}>Save</button>
+      <button type="button" className="link small" onClick={() => setEditing(false)}>Cancel</button>
+    </form>
+  );
+}
+
+// Merge tickets: tick this person's other conversations to bring into the open one. Their
+// messages, notes and calls move here in time order; the merged conversations are closed.
+function MergePanel({ detail: d, rows, more, onMore, busy, onCancel, onMerge }: { detail: ConversationDetail; rows: ConversationDetail['others']; more: boolean; onMore: () => void; busy: boolean; onCancel: () => void; onMerge: (ids: number[]) => void }) {
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const toggle = (id: number) => { setConfirming(false); setPicked((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; }); };
+  const who = d.contact?.name || displayIdentity(d.conversation.their_identity) || 'this person';
+  // Open ones first: those are the duplicates people merge.
+  const list = [...rows].sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done') || +new Date(b.last_message_at) - +new Date(a.last_message_at));
+  return (
+    <div className="inline-panel merge-panel">
+      <div className="small muted">Merge into this conversation (#{d.conversation.id}). Pick {who}'s other conversations to bring in:</div>
+      <div className="assign-list merge-list">
+        {list.map((o) => (
+          <label key={o.id} className={`merge-item${picked.has(o.id) ? ' picked' : ''}`}>
+            <input type="checkbox" checked={picked.has(o.id)} disabled={busy || (!picked.has(o.id) && picked.size >= 20)} onChange={() => toggle(o.id)} />
+            <Icon name={o.channel} size={13} />
+            <span className="merge-what"><b>{o.subject || `${CHANNEL_LABEL[o.channel]} conversation`}</b>{o.last_preview && <span className="muted"> · {o.last_preview}</span>}</span>
+            <span className={`status-pill ${o.status}`}>{o.status}</span>
+            <span className="muted small">{ago(o.last_message_at)} · #{o.id}</span>
+          </label>
+        ))}
+        {!list.length && <div className="muted small">No other conversations with {who}.</div>}
+      </div>
+      {more && <button type="button" className="link small" onClick={onMore}>Show earlier conversations</button>}
+      {confirming && <div className="notice small">The messages, notes and calls of {picked.size === 1 ? 'that conversation' : `those ${picked.size} conversations`} move into this one and {picked.size === 1 ? 'it is' : 'they are'} closed. This can't be undone with a button.</div>}
+      <div className="actions">
+        {confirming
+          ? <button type="button" disabled={busy || !picked.size} onClick={() => onMerge([...picked])}>{busy ? 'Merging…' : `Yes, merge ${picked.size} into this one`}</button>
+          : <button type="button" disabled={busy || !picked.size} onClick={() => setConfirming(true)}>Merge {picked.size || ''} into this conversation</button>}
+        <button type="button" className="link" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function CleanerField({ detail, onSave }: { detail: ConversationDetail; onSave: (c: { cleaner_id: number | null; cleaner_name: string | null }) => void }) {
   const c = detail.conversation;
   const [editing, setEditing] = useState(false);

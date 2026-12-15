@@ -278,6 +278,14 @@ raw, so typed text can never run as a formula.
   unchanged and reads these rows like any other.
 - **The Google service account must be an Editor on the sheet** (it was a Viewer for the reader).
   If it isn't, Submit fails with a message saying so; nothing is worked around.
+- When Google refuses, the message passes on **Google's own reason** and what fixes it
+  (`sheetError` in `adjustments.js`, also used by the reader): the sheet isn't shared with the
+  service account; the **Google Sheets API is turned off** for the service account's Google Cloud
+  project (sharing the sheet again changes nothing: turn the API on in that project); the sheet id
+  in `PAY_ADJUSTMENTS_SHEET_ID` is not a sheet the account can open; the cells are protected; or
+  the tab name in `PAY_ADJUSTMENTS_RANGE` doesn't exist. Until Dec 14 2026 every 403 and 404 read
+  "share the sheet as Editor", including when the sheet was already shared. The daily read of the
+  sheet logs the same reasons (`pay adjustments sync failed`).
 - Only production writes to the sheet (`PAY_ADJUSTMENTS_SHEET_ID`, `GMAIL_SERVICE_ACCOUNT_JSON`).
   In dev and QA a submission is recorded and marked as a test; Google is never called.
 - No approval workflow: "Approved by" is a typed name, as in Kustomer.

@@ -7,6 +7,7 @@ import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindFor
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, sendOutbound } from './channels.js';
 import { attachmentName } from './email/mime.js';
 import { signatureHtml, signatureText, textToHtml } from './email/signature.js';
+import { fillTemplate, templateVars } from './templates.js';
 import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
 
 const DAY = 24 * 3600_000;
@@ -540,7 +541,7 @@ export async function ingestInbound(q, input, { lookup = null, now = new Date(),
             done_at = CASE WHEN $6 THEN now() ELSE done_at END,
             disposition = CASE WHEN $6 THEN $7::jsonb ELSE disposition END
      WHERE id = $1 RETURNING *`,
-    [conv.id, at, body.slice(0, 160), markDone ? null : awaiting, markDone ? null : due, markDone, json(action.disposition || (optChange === 'out' ? { audience: 'Customer', reason: 'Other', outcome: 'No action needed', note: 'Opted out of texts' } : null))],
+    [conv.id, at, body.trim() ? body.slice(0, 160) : mediaPreview(input.meta) || '', markDone ? null : awaiting, markDone ? null : due, markDone, json(action.disposition || (optChange === 'out' ? { audience: 'Customer', reason: 'Other', outcome: 'No action needed', note: 'Opted out of texts' } : null))],
   );
 
   // 6. Hand it to someone
@@ -551,7 +552,28 @@ export async function ingestInbound(q, input, { lookup = null, now = new Date(),
   return { conversationId: conv.id, messageId: msg.id, isNew, reopened, contactId: contact?.id ?? null };
 }
 
-async function findThread(q, { channel, from, to, contactId, threadKey, references = [] }) {
+// A text that is only a photo or a file has no words for the card on the list.
+export function mediaPreview(meta) {
+  const n = Number(meta?.media) || 0;
+  if (!n) return null;
+  const types = Array.isArray(meta.media_types) ? meta.media_types.filter(Boolean) : [];
+  const what = types.length && types.every((t) => String(t).startsWith('image/')) ? 'photo' : types.length && types.every((t) => String(t).startsWith('video/')) ? 'video' : types.length ? 'file' : 'photo or file';
+  return n === 1 ? `Sent a ${what}` : `Sent ${n} ${what === 'photo or file' ? 'photos or files' : `${what}s`}`;
+}
+
+// A conversation that was merged into another one stands for that one: a reply in its email
+// thread, or a text on its number, lands in the conversation it was merged into.
+export async function followMerge(q, conv) {
+  let c = conv;
+  for (let i = 0; c?.merged_into_id && i < 10; i++) c = (await one(q, 'SELECT * FROM conversations WHERE id = $1', [c.merged_into_id])) || null;
+  return c?.merged_into_id ? null : c;
+}
+
+async function findThread(q, input) {
+  return followMerge(q, await findThreadRow(q, input));
+}
+
+async function findThreadRow(q, { channel, from, to, contactId, threadKey, references = [] }) {
   if (channel === 'email' && threadKey) {
     const t = await one(q, "SELECT * FROM conversations WHERE channel = 'email' AND thread_key = $1 ORDER BY id DESC LIMIT 1", [threadKey]);
     if (t) return t;
@@ -620,6 +642,31 @@ async function calledContact(q, phone, called, { actorId = null } = {}) {
   return c;
 }
 
+/**
+ * A contact the portal has for a number but never named or linked (saved from an earlier call
+ * or text), once Launch27 says who the number is (lookup, exactly one person): it becomes that
+ * person's contact, with their name. If that person already has a contact, the two become one.
+ * Left alone when the contact has a name or a Launch27 link, is marked spam or a wrong number,
+ * or an agent took the number off that person.
+ */
+async function nameFromL27(q, contact, phone, lookup, { actorId = null } = {}) {
+  const col = lookup?.l27_team_id ? 'l27_team_id' : lookup?.l27_customer_id ? 'l27_customer_id' : null;
+  if (!col || !contact || realName(contact.name) || contact.l27_customer_id != null || contact.l27_team_id != null || contact.caller_flag) return contact;
+  const theirs = await one(q, `SELECT * FROM contacts WHERE ${col} = $1 AND id <> $2`, [lookup[col], contact.id]);
+  if (theirs) {
+    if ((await wasRemoved(q, theirs.id, 'phone', phone)) || !canMerge(theirs, contact)) return contact;
+    return mergeContacts(q, theirs.id, contact.id, { actorId, reason: `same phone number as Launch27 ${col === 'l27_team_id' ? 'cleaner' : 'customer'} #${lookup[col]}` });
+  }
+  const linked = await one(
+    q,
+    `UPDATE contacts SET ${col} = $2, roles = $3::jsonb, name = COALESCE($4, name), updated_at = now() WHERE id = $1 RETURNING *`,
+    [contact.id, lookup[col], json([...new Set([...(contact.roles || []), ...(lookup.roles || [])])]), realName(lookup.name)],
+  );
+  await audit(q, actorId, 'contact.linked', 'contact', contact.id, { [col]: Number(lookup[col]), by: 'outbound call' });
+  await reclaimHistory(q, linked);
+  return linked;
+}
+
 // call: { call_id, direction, from, to, started_at, duration_seconds, result, recording_url, our_number }
 // called: who an outbound call was placed to from a page in the portal (see calledContact).
 export async function logCall(q, user, call, { lookup = null, now = new Date(), called = null } = {}) {
@@ -651,7 +698,8 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
   // Outbound: attach to the person's open conversation, or start a voice conversation owned by the caller.
   const phone = normalizePhone(theirs);
   if (!phone) throw new InboxError(400, `Can't read the number called: ${theirs}`);
-  const contact = (await calledContact(q, phone, called, { actorId: user?.id ?? null })) || (await contactForIdentity(q, 'phone', phone, { lookup }));
+  let contact = (await calledContact(q, phone, called, { actorId: user?.id ?? null })) || (await contactForIdentity(q, 'phone', phone, { lookup }));
+  contact = await nameFromL27(q, contact, phone, lookup, { actorId: user?.id ?? null });
   const name = realName(contact.name) || realName(called?.name) || realName(lookup?.name);
   const summary = callSummary(direction, call, name);
   let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
@@ -718,6 +766,14 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
   if (!body?.trim()) throw new InboxError(400, 'Write a message first');
   const ch = channel || conv.channel;
   if (ch === 'voice') throw new InboxError(400, 'Use the phone to call; replies go by email or text');
+  // {{ customer.firstName }} and the like become this recipient's own details (templates.js).
+  // Anything left in {{ }} would reach them as typed, so the message is held back instead.
+  if (body.includes('{{')) {
+    const person = conv.contact_id ? await one(q, 'SELECT name FROM contacts WHERE id = $1', [conv.contact_id]) : null;
+    const filled = fillTemplate(body, templateVars({ contactName: person?.name, userName: user.name }));
+    if (filled.unknown.length) throw new InboxError(400, `Not sent: ${filled.unknown.join(', ')} ${filled.unknown.length === 1 ? "isn't a variable the portal can fill in" : "aren't variables the portal can fill in"}. Replace ${filled.unknown.length === 1 ? 'it' : 'them'} with the real words, or use {{first_name}} for the person's first name.`);
+    body = filled.text;
+  }
   if (ch === 'email' && !EMAIL_SENDING_ENABLED) throw new InboxError(403, EMAIL_READ_ONLY_MESSAGE);
   const files = readAttachments(attachments, ch);
   const ccList = ch === 'email' && Array.isArray(cc) ? cc.map((a) => String(a || '').trim()).filter(Boolean) : [];
@@ -911,6 +967,7 @@ export async function updateConversation(q, user, convId, patch) {
 
 function describeChanges(c) {
   const parts = [];
+  if (c.subject) parts.push(c.subject[1] ? `Subject set to "${c.subject[1]}"` : 'Subject removed');
   if (c.status) parts.push(c.status[1] === 'done' ? `Marked done (${c.disposition?.reason || 'disposition set'})` : c.status[1] === 'snoozed' ? 'Snoozed' : 'Reopened');
   if (c.queue) parts.push('Moved to another queue');
   if (c.priority) parts.push(`Priority set to ${c.priority[1]}`);
@@ -919,6 +976,96 @@ function describeChanges(c) {
   if (c.complaint) parts.push('Complaint updated');
   if (c.cleaner !== undefined) parts.push(c.cleaner ? `Cleaner set to ${c.cleaner}` : 'Cleaner cleared');
   return parts.join('; ');
+}
+
+export const MERGE_MAX = 20;
+const CHANNEL_WORD = { email: 'email', sms: 'text', voice: 'call', chat: 'chat' };
+
+/**
+ * Merge tickets: the conversations in mergeIds become part of keepId. They must be with the
+ * same person (the same contact, or, with no contact, the same address or number). Their
+ * messages, notes and calls move into the kept conversation, in time order with its own; each
+ * merged conversation is closed and points at the kept one (merged_into_id), so old links,
+ * complaints and email threads still lead there. The kept conversation is open again if any of
+ * them was open, keeps the earliest reply-by time, and takes a subject, booking or cleaner it
+ * didn't have. Not undone by a button: the timeline says what was merged, by whom.
+ */
+export async function mergeConversations(q, user, keepId, mergeIds) {
+  const keepN = Number(keepId);
+  const ids = [...new Set((Array.isArray(mergeIds) ? mergeIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n !== keepN))];
+  if (!ids.length) throw new InboxError(400, 'Pick at least one other conversation to merge in');
+  if (ids.length > MERGE_MAX) throw new InboxError(400, `Merge at most ${MERGE_MAX} conversations at a time`);
+  const rows = await many(q, 'SELECT * FROM conversations WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE', [[keepN, ...ids]]);
+  const keep = rows.find((c) => Number(c.id) === keepN);
+  const drops = ids.map((id) => rows.find((c) => Number(c.id) === id));
+  if (!keep || drops.some((d) => !d)) throw new InboxError(404, 'Conversation not found');
+  if (keep.merged_into_id) throw new InboxError(409, 'This conversation was already merged into another one');
+  for (const d of drops) {
+    if (d.merged_into_id) throw new InboxError(409, `Conversation #${d.id} was already merged into another one`);
+    const samePerson = keep.contact_id != null ? String(d.contact_id ?? '') === String(keep.contact_id) : d.contact_id == null && !!keep.their_identity && d.their_identity === keep.their_identity;
+    if (!samePerson) throw new InboxError(409, 'These conversations are with different people, so they stay separate. Put them on the same contact first, then merge.');
+  }
+  const by = user.name || user.email;
+  const label = (c) => `${c.subject ? `"${String(c.subject).slice(0, 120)}"` : `the ${CHANNEL_WORD[c.channel] || c.channel} conversation`} (#${c.id})`;
+  let moved = 0;
+  for (const d of drops) {
+    const n = (
+      await q.query(
+        `UPDATE messages SET conversation_id = $1, meta = CASE WHEN meta ? 'merged_from' THEN meta ELSE meta || jsonb_build_object('merged_from', $2::bigint) END
+         WHERE conversation_id = $2`,
+        [keepN, d.id],
+      )
+    ).rowCount;
+    moved += n || 0;
+    await q.query('UPDATE notifications SET conversation_id = $1 WHERE conversation_id = $2', [keepN, d.id]);
+    await q.query(
+      `UPDATE conversations SET status = 'done', done_at = COALESCE(done_at, now()), merged_into_id = $2, merged_at = now(), snooze_until = NULL,
+              sla_due_at = NULL, awaiting_reply_since = NULL, draft = NULL, draft_at = NULL, last_preview = $3, updated_at = now()
+       WHERE id = $1`,
+      [d.id, keepN, `Merged into conversation #${keepN}`],
+    );
+    await event(q, d.id, `Merged into conversation #${keepN} by ${by}`, { type: 'merged_into', into: keepN }, user.id);
+    await event(q, keepN, `${by} merged ${label(d)} into this conversation`, { type: 'merged', from: Number(d.id), channel: d.channel, subject: d.subject || null }, user.id);
+  }
+  const all = [keep, ...drops];
+  const live = all.filter((c) => c.status !== 'done');
+  const earliest = (col) => live.map((c) => c[col]).filter(Boolean).map((v) => new Date(v)).sort((a, b) => a - b)[0] || null;
+  const newest = all.slice().sort((a, b) => new Date(b.last_message_at) - new Date(a.last_message_at))[0];
+  const first = (col) => all.map((c) => c[col]).find((v) => v != null) ?? null;
+  const status = all.some((c) => c.status === 'open') ? 'open' : keep.status === 'done' && live.length ? 'snoozed' : keep.status;
+  const snooze = status === 'snoozed' ? keep.snooze_until || earliest('snooze_until') : null;
+  const withCleaner = all.find((c) => c.cleaner_id != null);
+  const updated = await one(
+    q,
+    `UPDATE conversations SET status = $2, done_at = CASE WHEN $2 = 'done' THEN done_at ELSE NULL END, snooze_until = $3,
+            reopened_count = reopened_count + CASE WHEN status = 'done' AND $2 <> 'done' THEN 1 ELSE 0 END,
+            last_message_at = $4, last_preview = $5, awaiting_reply_since = $6, sla_due_at = $7, sla_breached_at = COALESCE(sla_breached_at, $8),
+            subject = $9, l27_booking_id = $10, cleaner_id = $11, cleaner_name = $12, complaint = COALESCE(complaint, $13::jsonb),
+            first_response_at = COALESCE(first_response_at, $14), updated_at = now()
+     WHERE id = $1 RETURNING *`,
+    [
+      keepN,
+      status,
+      snooze,
+      newest.last_message_at,
+      newest.last_preview,
+      status === 'done' ? null : earliest('awaiting_reply_since'),
+      status === 'done' ? null : earliest('sla_due_at'),
+      earliest('sla_breached_at'),
+      first('subject'),
+      first('l27_booking_id'),
+      withCleaner?.cleaner_id ?? null,
+      withCleaner?.cleaner_name ?? null,
+      first('complaint') == null ? null : json(first('complaint')),
+      first('first_response_at'),
+    ],
+  );
+  // A complaint the kept conversation took from a merged one is counted once (Cleaner reports
+  // count conversations with a complaint): it now lives on the kept conversation only.
+  const donor = keep.complaint == null ? drops.find((d) => d.complaint != null) : null;
+  if (donor) await q.query('UPDATE conversations SET complaint = NULL WHERE id = $1', [donor.id]);
+  await audit(q, user.id, 'conversation.merged', 'conversation', keepN, { merged: drops.map((d) => ({ id: Number(d.id), channel: d.channel, subject: d.subject, status: d.status, owner_id: d.owner_id == null ? null : Number(d.owner_id) })), messages_moved: moved });
+  return updated;
 }
 
 export async function claim(q, user, convId) {

@@ -72,6 +72,27 @@ export function sheetCells(f) {
   };
 }
 
+/**
+ * What went wrong, from Google's own answer, and what fixes it. A 403 or 404 used to always
+ * read "share the sheet", which sent people to re-share a sheet that was already shared when
+ * the real cause was the Sheets API being off, a wrong sheet id, or a protected range.
+ * access: what the sheet needs to be shared as ('Editor' to add rows, 'Viewer' to read).
+ */
+export function sheetError(status, data = {}, { email, access = 'Editor' } = {}) {
+  const e = data?.error || {};
+  const said = String(e.message || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const reasons = [e.status, ...(Array.isArray(e.details) ? e.details.map((d) => d?.reason) : []), ...(Array.isArray(e.errors) ? e.errors.map((d) => d?.reason) : [])].filter(Boolean).join(' ');
+  const tail = said ? ` Google said: "${said}"` : '';
+  if (status === 403 && (/SERVICE_DISABLED|accessNotConfigured/i.test(reasons) || /has not been used in project|is disabled|Enable it by visiting/i.test(said))) {
+    return `Google Sheets is turned off for the Google Cloud project behind ${email}. Turn on the "Google Sheets API" for that project in the Google Cloud console (APIs & Services), wait a few minutes, and submit again. Sharing the sheet is not the problem.${tail}`;
+  }
+  if (status === 403 && /protected/i.test(said)) return `The sheet is shared, but the cells are protected. In the sheet, add ${email} to the people who may edit the protected range (Data > Protect sheets and ranges).${tail}`;
+  if (status === 403) return `Google refused (403). Share the pay adjustments sheet with ${email} as ${access}. If it already is, the cells may be protected, or the Google Workspace admin may block sharing with outside accounts.${tail}`;
+  if (status === 404) return `Google can't find the pay adjustments sheet (404). The sheet id saved in the portal's settings (PAY_ADJUSTMENTS_SHEET_ID) is not the id of a sheet ${email} can open: check that it matches the sheet's address and that the sheet is shared with ${email} as ${access}.${tail}`;
+  if (status === 400 && /Unable to parse range/i.test(said)) return `The sheet has no tab with the name the portal is set to use (PAY_ADJUSTMENTS_RANGE). Check the tab's name.${tail}`;
+  return `Google Sheets ${status}: ${said || 'request failed'}`;
+}
+
 export function createSheetWriter({ serviceAccount, fetchImpl = fetch, now = () => Date.now() }) {
   let cached = null;
   let chain = Promise.resolve();
@@ -89,8 +110,7 @@ export function createSheetWriter({ serviceAccount, fetchImpl = fetch, now = () 
   async function call(method, url, body) {
     const res = await fetchImpl(url, { method, headers: { authorization: `Bearer ${await token()}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(60_000) });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 403 || res.status === 404) throw fail(502, `Google refused: share the pay adjustments sheet with ${serviceAccount.client_email} as Editor`);
-    if (!res.ok) throw fail(502, `Google Sheets ${res.status}: ${data.error?.message || 'request failed'}`);
+    if (!res.ok) throw fail(502, sheetError(res.status, data, { email: serviceAccount.client_email, access: 'Editor' }));
     return data;
   }
   // The next row is the one after the last row with a cleaner's name in column A. (Not the

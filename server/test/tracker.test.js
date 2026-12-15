@@ -8,7 +8,7 @@ import { createMockLaunch27 } from '../src/mock/launch27.js';
 import { loadConfig } from '../src/config.js';
 import { cleanerIndex, cleanerTitle, createTracker, fromKustomer, torontoDay } from '../src/tracker/service.js';
 import { FIELDS, VIEWS, cleanValue } from '../src/tracker/fields.js';
-import { ADJUSTMENT_CATEGORIES, cleanAdjustment, createAdjustments, sheetCells, sheetSerial } from '../src/tracker/adjustments.js';
+import { ADJUSTMENT_CATEGORIES, cleanAdjustment, createAdjustments, sheetCells, sheetError, sheetSerial } from '../src/tracker/adjustments.js';
 import { parseAdjustmentRows } from '../src/reports/adjustments.js';
 import { CREDIT_EXPIRY_DAYS, creditStatus, normalizeDecision } from '../src/tracker/decisions.js';
 
@@ -480,7 +480,7 @@ describe('Cleaner Adjustment form', () => {
         }
         const u = new URL(url);
         sent.push({ method: init.method, path: decodeURIComponent(u.pathname), body: init.body ? JSON.parse(init.body) : null });
-        if (refuse) return ok({ error: { message: 'The caller does not have permission' } }, 403);
+        if (refuse) return ok({ error: refuse.error }, refuse.status);
         if (init.method === 'GET') return ok({ values: [["Cleaner's Name"], ['Amy'], [], ['Chelsea']] });
         return ok({ totalUpdatedCells: 10 });
       };
@@ -494,10 +494,22 @@ describe('Cleaner Adjustment form', () => {
       assert.deepEqual(sent[1].body.data.map((d) => d.range), ['Sheet1!A5:H5', 'Sheet1!K5:L5']);
       assert.equal(sent[1].body.data[0].values[0].length, 8);
 
-      refuse = true;
-      await assert.rejects(prod.submit(user, form), /as Editor/);
+      // Google's own reason is passed on, with what fixes it: a sheet that isn't shared...
+      refuse = { status: 403, error: { message: 'The caller does not have permission', status: 'PERMISSION_DENIED' } };
+      await assert.rejects(prod.submit(user, form), /as Editor.*The caller does not have permission/);
+      // ...is not the same as the Sheets API being off for the service account's project
+      // (sharing the sheet again would change nothing), a wrong sheet id, or protected cells.
+      refuse = { status: 403, error: { message: 'Google Sheets API has not been used in project 123 before or it is disabled. Enable it by visiting https://console.developers.google.com/', status: 'PERMISSION_DENIED', details: [{ reason: 'SERVICE_DISABLED' }] } };
+      await assert.rejects(prod.submit(user, form), (err) => /Google Sheets is turned off/.test(err.message) && /Sharing the sheet is not the problem/.test(err.message) && err.status === 502);
+      refuse = { status: 404, error: { message: 'Requested entity was not found.', status: 'NOT_FOUND' } };
+      await assert.rejects(prod.submit(user, form), /can't find the pay adjustments sheet.*PAY_ADJUSTMENTS_SHEET_ID/);
+      refuse = { status: 403, error: { message: 'You are trying to edit a protected cell or object.' } };
+      await assert.rejects(prod.submit(user, form), /cells are protected/);
+      assert.equal(sheetError(500, { error: { message: 'Internal error' } }, { email: 'a@b' }), 'Google Sheets 500: Internal error');
+      assert.match(sheetError(403, {}, { email: 'a@b', access: 'Viewer' }), /with a@b as Viewer/);
       const log = (await db.query('SELECT outcome, sheet_row, error, fields FROM pay_adjustment_submissions ORDER BY id')).rows;
-      assert.deepEqual(log.map((l) => [l.outcome, l.sheet_row]), [['sent', 5], ['failed', null]]);
+      assert.deepEqual(log.map((l) => [l.outcome, l.sheet_row]), [['sent', 5], ['failed', null], ['failed', null], ['failed', null], ['failed', null]]);
+      assert.match(log[2].error, /turned off/, 'the trail keeps the real reason');
       assert.equal(log[0].fields.cleaner_name, 'Chelsea Loyer');
 
       // Outside production nothing is sent, even with the sheet and the account configured.
