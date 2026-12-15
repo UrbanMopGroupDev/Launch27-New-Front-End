@@ -50,6 +50,17 @@ cleaner and by person:
 | Customer Name | Contact, and through it the Launch27 customer (search by name, email or phone) | `contact_id`, `l27_customer_id` |
 | Case Opened By, CS Agent, Case Closed By, Manager Approval | Staff login | `<field>_user_id` |
 
+**Several cleaners on one complaint** (migration `0067_complaint_cleaners.sql`). Cleaner Name
+takes more than one cleaner, for a clean two or more were sent to: pick each from the list (on
+the complaint, and in **New complaint**), remove one with its ×; 6 at most. `cleaners` (jsonb)
+holds the list as `[{ id, name }]` when there are several; Cleaner Name is then every name
+joined with ", " (so the list, search and sort keep working) and `cleaner_id` the first linked
+one. One cleaner is stored as before. The API takes `cleaners: [{ id }]` (or `{ name }` for a
+name nobody linked) on create, change and bulk change, and still takes a single `cleaner_id`.
+The customer card's cleaner pattern counts such a complaint once for each of its cleaners.
+Cleaner reports and raise readiness are not changed by this: they count the complaint marked
+on a conversation, which has one cleaner.
+
 The name stays beside each id. Case Opened By is the login that makes the complaint; when the
 status becomes Closed, Case Closed By and Closed Date fill in (once; reclosing keeps the first).
 A name from Kustomer is matched when exactly one login (by name or email) or one Launch27 cleaner

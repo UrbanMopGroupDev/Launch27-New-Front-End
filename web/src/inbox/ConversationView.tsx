@@ -333,6 +333,7 @@ function renderMessage(m: Message, showSubject = true) {
                 {m.to_addr && <span className="tl-to">to {displayIdentity(m.to_addr)}</span>}
                 <span className="tl-time">{fmtTime(m.created_at)}</span>
                 <FullEmail m={m} />
+                <ForwardEmail m={m} />
               </div>
             )}
             {showSubject && m.subject && m.channel === 'email' && <div className="tl-subject">{m.subject}</div>}
@@ -619,6 +620,105 @@ function FullEmail({ m }: { m: Message }) {
               <div className="pre">{d.text}</div>
               <EmailFiles m={m} />
             </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// "Forward": send this one email on to someone else (sales@, a colleague), with a note on top.
+// What is shown under "This will be sent" is exactly what goes out. The conversation stays as
+// it is; a line on its timeline says who forwarded it to whom.
+function ForwardEmail({ m }: { m: Message }) {
+  const queryClient = useQueryClient();
+  const meta = useMeta();
+  const [open, setOpen] = useState(false);
+  const [to, setTo] = useState('');
+  const [note, setNote] = useState('');
+  const [asked, setAsked] = useState({ to: '', note: '' });
+  const [done, setDone] = useState<string | null>(null);
+  const key = useRef('');
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [open]);
+  // The preview follows what is typed, a moment after typing stops.
+  useEffect(() => {
+    const t = setTimeout(() => setAsked({ to: to.trim(), note: note.trim() }), 400);
+    return () => clearTimeout(t);
+  }, [to, note]);
+  const ready = /\S+@\S+\.\S+/.test(asked.to);
+  const preview = useQuery({ queryKey: ['inbox', 'forward-preview', m.id, asked.to, asked.note], queryFn: () => inbox.forwardPreview(m.id, asked.to, asked.note), enabled: open && ready, retry: false });
+  const send = useMutation({
+    mutationFn: () => inbox.forward(m.id, { to: to.trim(), note: note.trim() || undefined, idempotency_key: key.current }),
+    onSuccess: (r) => {
+      setDone(`Forwarded to ${r.forward.to.join(', ')}${r.forward.state === 'sandbox' ? ' (test environment: recorded, not sent)' : ''}.${r.forward.files_left.length ? ` Not included: ${r.forward.files_left.join(', ')}.` : ''}`);
+      queryClient.invalidateQueries({ queryKey: ['inbox'] });
+    },
+  });
+  const start = () => {
+    key.current = crypto.randomUUID();
+    setTo('');
+    setNote('');
+    setDone(null);
+    send.reset();
+    setOpen(true);
+  };
+  const shortcuts = meta.data?.forward_to || [];
+  const current = to.trim() === asked.to && note.trim() === asked.note;
+  const sandbox = meta.data?.channels?.email?.state === 'sandbox';
+  const add = (address: string) => setTo((cur) => (cur.toLowerCase().includes(address.toLowerCase()) ? cur : cur.trim() ? `${cur.trim().replace(/[,;]$/, '')}, ${address}` : address));
+  return (
+    <>
+      <button type="button" className="link small tl-full" title="Send this email on to someone else, for example sales@urbanmop.ca" onClick={start}>Forward</button>
+      {open && (
+        <div className="modal-backdrop" onClick={() => setOpen(false)}>
+          <div className="card modal full-email forward-email" role="dialog" aria-modal="true" aria-label="Forward this email" onClick={(e) => e.stopPropagation()}>
+            <div className="full-email-head">
+              <span className="eyebrow">Forward this email</span>
+              <button type="button" className="full-email-close" aria-label="Close" title="Close" onClick={() => setOpen(false)}><Icon name="close" size={16} /></button>
+            </div>
+            {done ? (
+              <div className="full-email-body">
+                <div className="notice small">{done} The conversation's timeline says so too.</div>
+                <div className="actions"><button type="button" onClick={() => setOpen(false)}>Close</button></div>
+              </div>
+            ) : (
+              <div className="full-email-body">
+                <label className="forward-field">
+                  <span>Forward to</span>
+                  <input type="text" inputMode="email" autoFocus placeholder="sales@urbanmop.ca" value={to} onChange={(e) => setTo(e.target.value)} />
+                </label>
+                {shortcuts.length > 0 && (
+                  <div className="forward-shortcuts small">
+                    {shortcuts.map((s) => <button key={s.to} type="button" className="secondary" onClick={() => add(s.to)}>{s.label}: {s.to}</button>)}
+                    <span className="muted">Several addresses: separate them with commas.</span>
+                  </div>
+                )}
+                <label className="forward-field">
+                  <span>Note on top (optional)</span>
+                  <textarea rows={2} maxLength={2000} placeholder="Why you're sending it, or what you need from them" value={note} onChange={(e) => setNote(e.target.value)} />
+                </label>
+                {ready && preview.error && <div className="error small">{(preview.error as Error).message}</div>}
+                {ready && preview.data && (
+                  <div className="forward-preview">
+                    <div className="small muted">This will be sent{preview.data.from ? ` from ${preview.data.from}` : ''} to {preview.data.to.join(', ')}:</div>
+                    <div className="small"><b>{preview.data.subject}</b></div>
+                    <div className="pre small">{preview.data.body}</div>
+                    {preview.data.files.length > 0 && <div className="small muted">Files on this email, sent along when they can still be read from the mailbox: {preview.data.files.map((f) => f.filename).join(', ')}</div>}
+                  </div>
+                )}
+                {sandbox && <div className="small muted">Test environment: the forward is recorded here, not sent.</div>}
+                {send.error && <div className="error small">{(send.error as Error).message}</div>}
+                <div className="actions">
+                  <button type="button" disabled={!ready || !current || !preview.data || send.isPending} onClick={() => send.mutate()}>{send.isPending ? 'Forwarding…' : 'Forward'}</button>
+                  <button type="button" className="link" onClick={() => setOpen(false)}>Cancel</button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
