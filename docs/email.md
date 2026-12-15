@@ -41,7 +41,7 @@ production (its own notifications); that is outside this setting.
 | Part | Code | What it does |
 | --- | --- | --- |
 | Sending (**off**) | `server/src/inbox/email/gmail.js` | `createGmailConnector`: sends a plain-text email through the Gmail API from the chosen address. Replies stay in the customer's thread: same Gmail thread, plus `In-Reply-To` / `References` headers so other mail apps thread it too |
-| Receiving | `server/src/inbox/email/sync.js` | Every minute (`EMAIL_POLL_INTERVAL_MS`), reads new INBOX mail from each mailbox using Gmail's history id, and calls `ingestInbound()`: the same matching, threading, routing and SLA code the simulator uses |
+| Receiving | `server/src/inbox/email/sync.js` | Every minute (`EMAIL_POLL_INTERVAL_MS`), reads new INBOX mail from each mailbox using Gmail's history id (mail that arrives in the inbox, and mail moved into it: Not spam, Move to Inbox), and calls `ingestInbound()`: the same matching, threading, routing and SLA code the simulator uses |
 | Reading mail | `server/src/inbox/email/mime.js` | Picks the text part (or converts HTML), cuts quoted history ("On … wrote:"), keeps Cc and attachment names |
 | Health | Support settings → Channels, `GET /api/channels` | Connected / sandbox / not connected, and per mailbox: last check, last success, emails read, last error |
 
@@ -62,6 +62,21 @@ Not changed in Gmail: nothing is deleted, labelled or marked as read, so the tea
 using Gmail alongside the inbox during the switch. Mail from our own addresses, drafts, spam
 and trash is skipped. Bounces and auto-replies are kept so an agent sees a reply didn't land.
 Each email is stored once, by its Message-ID, even if it went to two of our addresses.
+
+**Mail rescued from spam.** Mail Gmail puts in spam is not read while it is there. Marking it
+**Not spam** (or Move to Inbox) in Gmail moves it to the inbox, and the next check reads it like new
+mail, with its photos and files; it is stored once even if it is moved again. Mail received more
+than 14 days ago and moved back to the inbox is left alone, so tidying old mail doesn't open
+tickets. Before this, mail moved into the inbox was never read; after the change each mailbox reads
+the last 7 days of its inbox once to bring in what was missed (`email_inbox_rescan_v1:<mailbox>` in
+`workspace_settings`).
+
+**Forwarding is not the way to rescue an email.** An email forwarded from info@ to info@ is from our
+own address and is skipped; one forwarded from a person's own address becomes a ticket with that
+person, not the customer. Use Not spam instead.
+
+Each check logs, as counts only, why inbox mail did not become a ticket
+(`email not turned into a ticket`: sent by us, not inbox mail, old mail moved to the inbox).
 
 Attachments: names are shown on the message; the files stay in Gmail (we don't store files yet,
 see docs/architecture.md).
