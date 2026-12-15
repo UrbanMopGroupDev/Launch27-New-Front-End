@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, displayIdentity, exactTime, fullTime, drafts, fillTemplate, firstName, slaText, useInboxMe, useMeta } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, canEditNote, displayIdentity, exactTime, fullTime, drafts, fillTemplate, firstName, slaText, useInboxMe, useMeta } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
@@ -298,14 +298,7 @@ function renderMessage(m: Message, showSubject = true) {
             </div>
           );
         }
-        if (m.kind === 'note') {
-          return (
-            <div key={m.id} className="tl-msg note">
-              <div className="tl-meta"><Icon name="note" size={13} /> Internal note · {m.author_name} · {fmtTime(m.created_at)}</div>
-              <LongText text={m.body || ''} />
-            </div>
-          );
-        }
+        if (m.kind === 'note') return <NoteMessage key={m.id} m={m} />;
         if (m.kind === 'call') {
           return (
             <div key={m.id} className="tl-call">
@@ -341,6 +334,83 @@ function renderMessage(m: Message, showSubject = true) {
             </div>
           </div>
         );
+}
+
+// An internal note. Whoever wrote it, and supervisors and admins, can change it after it was
+// added (Edit, then Save; Esc cancels, Ctrl+Enter saves). A changed note says so: who and when.
+function NoteMessage({ m }: { m: Message }) {
+  const me = useInboxMe();
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(m.body || '');
+  const [error, setError] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: () => inbox.editNote(m.conversation_id, m.id, text),
+    onSuccess: (saved) => {
+      setEditing(false);
+      setError(null);
+      setText(saved.body || '');
+      queryClient.invalidateQueries({ queryKey: ['inbox', 'conversation', m.conversation_id] });
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+  const canEdit = canEditNote(me.data, m);
+  const editedAt = m.meta?.edited_at ? String(m.meta.edited_at) : null;
+  const editedBy = m.meta?.edited_by_name ? String(m.meta.edited_by_name) : null;
+  const start = () => {
+    setText(m.body || '');
+    setError(null);
+    setEditing(true);
+  };
+  const cancel = () => {
+    setEditing(false);
+    setError(null);
+  };
+  const changed = text.trim() !== '' && text !== (m.body || '');
+  return (
+    <div className={`tl-msg note${editing ? ' editing' : ''}`}>
+      <div className="tl-meta">
+        <Icon name="note" size={13} /> Internal note · {m.author_name || (m.meta?.source === 'kustomer' ? 'From Kustomer' : 'Team')} · {fmtTime(m.created_at)}
+        {editedAt && (
+          <span className="note-edited" title={`Edited${editedBy ? ` by ${editedBy}` : ''} · ${fullTime(editedAt)}`}>
+            · edited{editedBy && editedBy !== m.author_name ? ` by ${editedBy}` : ''}
+          </span>
+        )}
+        {canEdit && !editing && (
+          <button type="button" className="link small note-edit" onClick={start} aria-label="Edit this note">
+            Edit
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <div className="note-editor">
+          <textarea
+            className="full"
+            rows={Math.min(12, Math.max(3, text.split('\n').length + 1))}
+            value={text}
+            autoFocus
+            aria-label="Edit internal note"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') cancel();
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && changed && !save.isPending) save.mutate();
+            }}
+          />
+          {error && <div className="error small">{error}</div>}
+          <div className="actions">
+            <button type="button" className="note-btn" disabled={!changed || save.isPending} onClick={() => save.mutate()}>
+              {save.isPending ? 'Saving…' : 'Save'}
+            </button>
+            <button type="button" className="secondary" disabled={save.isPending} onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <LongText text={m.body || ''} />
+      )}
+    </div>
+  );
 }
 
 // Email details under a message: who else was copied, attachment names, the quoted history.

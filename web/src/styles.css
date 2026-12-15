@@ -2799,6 +2799,13 @@ body.ws-resizing iframe { pointer-events: none; }
 @media (max-width: 760px) { .ws-resizer { display: none; } }
 .km-days { width: 76px; margin: 0 4px; }
 
+/* Internal notes can be changed after they are added: Edit on the note, an editor in place. */
+.tl-msg.note .note-edited { font-weight: 400; color: #a16207; }
+.tl-msg.note .note-edit { margin-left: auto; font-weight: 600; color: #92400e; }
+.tl-msg.note.editing { border-style: solid; }
+.note-editor textarea { width: 100%; box-sizing: border-box; font: inherit; background: #fff; border: 1px solid #f0e2a0; border-radius: 8px; padding: 8px; color: var(--text); }
+.note-editor .actions { display: flex; gap: 8px; margin-top: 6px; }
+
 /* Hand off to another team (Reassign panel) */
 .handoff { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border, #e3e7ef); border-radius: 8px; margin: 4px 0; }
 .handoff-preview pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #f7f8fb; padding: 8px; border-radius: 6px; margin: 6px 0 0; }

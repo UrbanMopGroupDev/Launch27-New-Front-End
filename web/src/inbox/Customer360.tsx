@@ -118,7 +118,7 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
           </div>
           {(contact.identities.find((i) => i.kind === 'phone')?.value || c?.phone) && (
             <div className="rail-actions">
-              <CallButton phone={contact.identities.find((i) => i.kind === 'phone')?.value || c?.phone} />
+              <CallButton phone={contact.identities.find((i) => i.kind === 'phone')?.value || c?.phone} to={{ name, customerId: cid, contactId: contact.id }} />
             </div>
           )}
           {!loading && (

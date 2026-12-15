@@ -467,6 +467,12 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.status(201).json(await db.tx((q) => svc.addNote(q, req.user, req.params.id, req.body?.body)));
   }));
 
+  // Change an internal note after it was added (its author, a supervisor or an admin).
+  r.patch('/conversations/:id/notes/:noteId', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    res.json(await db.tx((q) => svc.editNote(q, req.user, req.params.id, req.params.noteId, req.body?.body)));
+  }));
+
   // System lines for things done elsewhere, e.g. "Rescheduled booking #123 to Thu 1pm".
   r.post('/conversations/:id/events', wrap(async (req, res) => {
     await loadConversation(req, req.params.id);
@@ -1391,10 +1397,31 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const theirs = normalizePhone(call.direction === 'outbound' || call.direction === 'out' ? call.to : call.from);
     // A hidden or blocked number can't be matched or called back: nothing to log it against.
     if (!theirs) return res.status(202).json({ saved: false, hidden: true });
+    const called = await calledFrom(req, call);
     const known = await svc.contactsByIdentity(db, 'phone', theirs);
-    const lookup = !known.length ? await l27.identify(req.bearer, 'phone', theirs) : null;
-    res.status(201).json(await db.tx((q) => svc.logCall(q, req.user, call, { lookup })));
+    const lookup = !known.length && !called?.l27_customer_id && !called?.l27_team_id ? await l27.identify(req.bearer, 'phone', theirs) : null;
+    res.status(201).json(await db.tx((q) => svc.logCall(q, req.user, call, { lookup, called })));
   }));
+
+  // An outbound call placed from a page in the portal (Call on a customer, cleaner or contact)
+  // says who it was for: called = { l27_customer_id | l27_team_id | contact_id, name }. Someone
+  // with no contact yet gets one from their Launch27 record, so the call lands on their timeline.
+  const posInt = (v) => {
+    const n = Number(v);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  };
+  async function calledFrom(req, call) {
+    const c = call?.called;
+    if (!c || typeof c !== 'object' || !(call.direction === 'outbound' || call.direction === 'out')) return null;
+    const out = { l27_customer_id: posInt(c.l27_customer_id), l27_team_id: posInt(c.l27_team_id), contact_id: posInt(c.contact_id), name: typeof c.name === 'string' ? c.name.trim().slice(0, 200) || null : null, info: null };
+    if (!out.l27_customer_id && !out.l27_team_id && !out.contact_id && !out.name) return null;
+    const col = out.l27_team_id ? 'l27_team_id' : out.l27_customer_id ? 'l27_customer_id' : null;
+    if (col && !(await one(db, `SELECT 1 FROM contacts WHERE ${col} = $1`, [out[col]]))) {
+      out.info = await (col === 'l27_team_id' ? l27.team(req.bearer, out[col]) : l27.customer(req.bearer, out[col])).catch(() => null);
+      if (!out.info) out[col] = null; // not found in Launch27: file it by the number instead
+    }
+    return out;
+  }
 
   // Shared numbers: the customer last picked for this number (pre-selected next time).
   const callsSaved = () => !(config.ringcentralClientId && config.ringcentralRecord === false);

@@ -114,7 +114,7 @@ function WorkCard({ row: r, segment }: { row: SegmentRow; segment: SegmentId }) 
         </p>
       )}
       <div className="seg-work-actions">
-        <CallButton phone={r.phone} className="primary" />
+        <CallButton phone={r.phone} className="primary" to={{ name: r.name, customerId: r.customer_id }} />
         <Link className="button secondary-link" to={`/bookings/new?customer=${r.customer_id}`}>Book next visit</Link>
         <button className="secondary" onClick={() => setLogging(!logging)} aria-expanded={logging}>Log outcome</button>
         <button className="link" disabled={log.isPending} onClick={() => log.mutate({ outcome: 'snoozed', snooze_days: 7 })}>Snooze 7 days</button>

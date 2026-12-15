@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { ago, fillTemplate, slaText, displayIdentity, firstName, dayBucket, rowTime, rowLines, exactTime, sinceISO } from './util';
+import { ago, canEditNote, fillTemplate, slaText, displayIdentity, firstName, dayBucket, rowTime, rowLines, exactTime, sinceISO } from './util';
 
 describe('workspace helpers', () => {
   const now = new Date('2026-11-02T15:00:00Z').getTime();
@@ -58,5 +58,23 @@ describe('workspace helpers', () => {
   test('since today starts at local midnight', () => {
     expect(sinceISO('today', now)).toBe('2026-11-02T05:00:00.000Z');
     expect(sinceISO('', now)).toBeUndefined();
+  });
+});
+
+describe('editing internal notes', () => {
+  const note = { kind: 'note', author_id: 7 };
+  test('the author can change their own note', () => {
+    expect(canEditNote({ id: 7, role: 'agent' }, note)).toBe(true);
+  });
+  test("an agent cannot change a teammate's note; supervisors and admins can", () => {
+    expect(canEditNote({ id: 8, role: 'agent' }, note)).toBe(false);
+    expect(canEditNote({ id: 8, role: 'supervisor' }, note)).toBe(true);
+    expect(canEditNote({ id: 8, role: 'admin' }, note)).toBe(true);
+  });
+  test('notes with no author (from Kustomer) only by supervisors and admins; never a message', () => {
+    expect(canEditNote({ id: 7, role: 'agent' }, { kind: 'note', author_id: null })).toBe(false);
+    expect(canEditNote({ id: 7, role: 'admin' }, { kind: 'note', author_id: null })).toBe(true);
+    expect(canEditNote({ id: 7, role: 'admin' }, { kind: 'message', author_id: 7 })).toBe(false);
+    expect(canEditNote(null, note)).toBe(false);
   });
 });
