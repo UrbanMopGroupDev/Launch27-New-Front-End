@@ -2854,3 +2854,14 @@ body.ws-resizing iframe { pointer-events: none; }
 /* Variables in the reply box */
 .composer-vars { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 2px 0; }
 .composer-vars code { font-size: 12px; }
+
+/* A photo on an email, opened over the Inbox */
+.photo-popup-backdrop { z-index: 70; background: rgba(0,0,0,.7); }
+.photo-popup { width: auto; max-width: min(1100px, 96vw); max-height: 94vh; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+.photo-popup-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.photo-popup-head .clip { flex: 1; min-width: 0; font-weight: 600; }
+.photo-popup img { display: block; max-width: 100%; max-height: calc(94vh - 70px); object-fit: contain; margin: 0 auto; border-radius: 6px; background: #f3f4f6; }
+@media (max-width: 760px) {
+  .photo-popup-backdrop { place-items: center; padding: 8px; }
+  .photo-popup { width: 100%; border-radius: 10px; }
+}

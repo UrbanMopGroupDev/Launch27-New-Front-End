@@ -495,13 +495,23 @@ export const fileKind = (name: string) => {
 // The files listed on an email. A live email lists each file's name and size. History imported
 // from Kustomer lists only Kustomer's id for each file (the file was not copied), so those get
 // a plain name and never a download. Whatever is stored, this returns something safe to draw.
-export function listedFiles(meta: Message['meta'] | null | undefined): { filename: string; size: number; kept: boolean }[] {
+export function listedFiles(meta: Message['meta'] | null | undefined): { filename: string; size: number; kept: boolean; type?: string }[] {
   const list = Array.isArray(meta?.attachments) ? (meta.attachments as unknown[]) : [];
   return list.map((f, i) => {
     const o = f && typeof f === 'object' ? (f as Record<string, unknown>) : null;
     const name = o && typeof (o.filename ?? o.name) === 'string' ? String(o.filename ?? o.name).trim() : '';
-    return { filename: name || `Attachment ${i + 1}`, size: Number(o?.size) || 0, kept: !!name };
+    return { filename: name || `Attachment ${i + 1}`, size: Number(o?.size) || 0, kept: !!name, ...(typeof o?.type === 'string' ? { type: o.type.toLowerCase() } : {}) };
   });
+}
+
+// A picture the browser can show (by its type, else its name): these open in a pop-up. Others
+// (an iPhone HEIC, a PDF, a document) stay downloads.
+const PREVIEW_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+export function previewType(file: { filename: string; type?: string }): string | null {
+  const t = (file.type || '').toLowerCase();
+  if (Object.values(PREVIEW_TYPES).includes(t)) return t;
+  if (t && t !== 'application/octet-stream') return null;
+  return PREVIEW_TYPES[/\.([a-z0-9]+)$/i.exec(file.filename)?.[1]?.toLowerCase() || ''] || null;
 }
 
 // A file shown as a small card: what kind it is (or a thumbnail), its name and size.
@@ -519,23 +529,57 @@ function FileCard({ name, size, thumb, note, action }: { name: string; size: num
   );
 }
 
-// One file on an email in the timeline. Pressing it fetches the file from the mailbox and saves it.
-function FileChip({ messageId, index, file, canGet }: { messageId: number; index: number; file: { filename: string; size: number }; canGet: boolean }) {
+const saveBlob = (url: string, filename: string) => {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+};
+
+// A photo on an email, shown over the Inbox: Download saves the same copy, Close or Esc shuts it.
+function PhotoPopup({ url, filename, onClose }: { url: string; filename: string; onClose: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop photo-popup-backdrop" onClick={onClose}>
+      <div className="card photo-popup" role="dialog" aria-modal="true" aria-label={filename} onClick={(e) => e.stopPropagation()}>
+        <div className="photo-popup-head">
+          <span className="clip" title={filename}>{filename}</span>
+          <button type="button" className="secondary" onClick={() => saveBlob(url, filename)}>Download</button>
+          <button type="button" className="secondary" onClick={onClose}>Close</button>
+        </div>
+        <img src={url} alt={filename} />
+      </div>
+    </div>
+  );
+}
+
+// One file on an email in the timeline. Pressing it fetches the file from the mailbox: a photo
+// opens in a pop-up, anything else is saved.
+function FileChip({ messageId, index, file, canGet }: { messageId: number; index: number; file: { filename: string; size: number; type?: string }; canGet: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const get = async () => {
+  const [shown, setShown] = useState<string | null>(null); // the photo's object URL while the pop-up is open
+  const photo = previewType(file);
+  useEffect(() => () => { if (shown) URL.revokeObjectURL(shown); }, [shown]);
+  const get = async (download = !photo) => {
     setBusy(true);
     setError(null);
     try {
       const res = await fetch(`/api/messages/${messageId}/attachments/${index}`, { credentials: 'same-origin' });
       if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.error || `Could not get the file (${res.status})`);
-      const url = URL.createObjectURL(await res.blob());
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const blob = await res.blob();
+      if (!download && photo) {
+        setShown(URL.createObjectURL(new Blob([blob], { type: photo })));
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      saveBlob(url, file.filename);
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (err) {
       setError((err as Error).message);
@@ -546,10 +590,12 @@ function FileChip({ messageId, index, file, canGet }: { messageId: number; index
   if (!canGet) return <span className="file-card-wrap off" title="Recorded on a test message; there is no file to download"><FileCard name={file.filename} size={file.size} note={`${fileSize(file.size)} · test message, no file kept`} /></span>;
   return (
     <span className="file-card-wrap">
-      <button type="button" className="file-card-btn" disabled={busy} onClick={get} aria-label={`Download ${file.filename}`}>
-        <FileCard name={file.filename} size={file.size} note={busy ? 'Downloading…' : error ? null : `${fileSize(file.size)} · Download`} action={<span className="file-act" aria-hidden="true"><Icon name="download" size={16} /></span>} />
+      <button type="button" className="file-card-btn" disabled={busy} onClick={() => get()} aria-label={`${photo ? 'View' : 'Download'} ${file.filename}`}>
+        <FileCard name={file.filename} size={file.size} note={busy ? (photo ? 'Opening…' : 'Downloading…') : error ? null : `${fileSize(file.size)} · ${photo ? 'View' : 'Download'}`} action={<span className="file-act" aria-hidden="true"><Icon name={photo ? 'search' : 'download'} size={16} /></span>} />
       </button>
-      {error && <span className="error small file-error">{error} <button type="button" className="link small" onClick={get}>Try again</button></span>}
+      {photo && !busy && <button type="button" className="link small" onClick={() => get(true)} aria-label={`Download ${file.filename}`}>Download</button>}
+      {error && <span className="error small file-error">{error} <button type="button" className="link small" onClick={() => get()}>Try again</button></span>}
+      {shown && <PhotoPopup url={shown} filename={file.filename} onClose={() => setShown(null)} />}
     </span>
   );
 }
