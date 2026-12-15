@@ -173,6 +173,9 @@ const trackerTeams = async () => {
   return bearer ? migrationL27.teams(bearer) : null;
 };
 const adjustments = createAdjustments({ db, config, fetchImpl, log });
+// Production: try the pay adjustments sheet once at start-up, so a problem only an admin can fix
+// (the Google Sheets API off, the sheet not shared) is in the deploy log and on the form at once.
+adjustments.check().catch(() => {});
 const app = createApp(config, { db, sessions, fetchImpl, log, jobs, connectors, qa: { store: qaStore, sender: qaSender }, segments, schedule, reports, lateAlerts, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker, adjustments });
 if (config.sampleData && config.l27Mode === 'mock') {
   await loadSampleInbox(db, { fetchImpl, baseUrl: config.l27BaseUrl, log: (level, msg, fields) => log[level](msg, fields) }).catch((err) => log.error('sample inbox failed', { error: err.message }));

@@ -246,3 +246,132 @@ export function canEditNote(user: { id: number; role: string } | null | undefine
   if (!user || note.kind !== 'note') return false;
   return user.role === 'supervisor' || user.role === 'admin' || (note.author_id != null && Number(note.author_id) === Number(user.id));
 }
+
+// Notification emails (Launch27 and other booking systems) are laid out with tables and spacer
+// rows; as text they arrive with runs of empty lines, lines of spaces and invisible characters,
+// which filled the thread with blank space. Shown here without them: one empty line between
+// paragraphs at most. (The server tidies new emails the same way; this covers ones already in.)
+const INVISIBLE = /[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u206a-\u206f\u3164\ufeff\uffa0]|\u034f|\u17b4|\u17b5/g;
+export function tidyEmailText(text: string | null | undefined): string {
+  return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/&(zwnj|zwj|shy|#8203|#847|#x200b|#x200c|#xad);/gi, '')
+    .replace(INVISIBLE, '')
+    .replace(/[ \t\u00a0]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// The Done pop-up's who / reason / outcome, remembered on this computer per person, so closing
+// one cleaner availability change after another doesn't mean picking the same three each time.
+// Notes and cancellation reasons are never carried over: they belong to one ticket.
+export interface LastDisposition { audience?: string; reason?: string; outcome?: string }
+export const REPEAT_REASONS = ['Cleaner availability'];
+export const lastDisposition = {
+  get(userId: number | undefined): LastDisposition | null {
+    if (!userId) return null;
+    try {
+      const v = JSON.parse(localStorage.getItem(`inbox:lastDisposition:${userId}`) || 'null');
+      return v && typeof v === 'object' ? { audience: v.audience || undefined, reason: v.reason || undefined, outcome: v.outcome || undefined } : null;
+    } catch {
+      return null;
+    }
+  },
+  set(userId: number | undefined, d: LastDisposition) {
+    if (!userId) return;
+    try {
+      localStorage.setItem(`inbox:lastDisposition:${userId}`, JSON.stringify({ audience: d.audience, reason: d.reason, outcome: d.outcome }));
+    } catch {
+      /* not remembered */
+    }
+  },
+};
+/**
+ * What the Done pop-up starts with for a ticket. Fresh every time (who guessed from the person),
+ * except straight after a repeated kind of close, such as a cleaner availability change: then
+ * the last who / reason / outcome are filled in, when they fit this person.
+ */
+export function startingDisposition(roles: string[], last: LastDisposition | null): { audience?: string; reason?: string; outcome?: string; carried: boolean } {
+  const guess = roles.includes('cleaner') ? 'Cleaner' : roles.includes('applicant') ? 'Applicant' : roles.includes('customer') ? 'Customer' : undefined;
+  const fits = !!last?.reason && REPEAT_REASONS.includes(last.reason) && (!guess || !last.audience || last.audience === guess);
+  if (fits) return { audience: last!.audience || guess, reason: last!.reason, outcome: last!.outcome, carried: true };
+  return { audience: guess, carried: false };
+}
+
+
+// Email formatting in the reply box. The box stays plain text; the toolbar writes the marks the
+// server turns into a formatted email (server/src/inbox/email/format.js): **bold**, *italic*,
+// [text](address), "- " bullets and "1. " numbered lines. Returns the new text and selection.
+export type EmailFormat = 'bold' | 'italic' | 'bullets' | 'numbers' | 'link';
+export function formatSelection(text: string, start: number, end: number, kind: EmailFormat, href?: string): { text: string; start: number; end: number } {
+  const before = text.slice(0, start);
+  const picked = text.slice(start, end);
+  const after = text.slice(end);
+  if (kind === 'bold' || kind === 'italic') {
+    const mark = kind === 'bold' ? '**' : '*';
+    // Pressed again on text already marked: the marks come off.
+    if (before.endsWith(mark) && after.startsWith(mark) && !(kind === 'italic' && (before.endsWith('**') || after.startsWith('**')))) {
+      return { text: before.slice(0, -mark.length) + picked + after.slice(mark.length), start: start - mark.length, end: end - mark.length };
+    }
+    // Spaces picked up by a double-click stay outside the marks.
+    const lead = /^\s*/.exec(picked)![0];
+    const trail = /\s*$/.exec(picked.slice(lead.length))![0];
+    const core = picked.slice(lead.length, picked.length - trail.length);
+    const word = core || (kind === 'bold' ? 'bold text' : 'italic text');
+    const s = before.length + lead.length + mark.length;
+    return { text: `${before}${lead}${mark}${word}${mark}${trail}${after}`, start: s, end: s + word.length };
+  }
+  if (kind === 'link') {
+    if (!href) return { text, start, end };
+    const label = picked.trim() || href.replace(/^(https?:\/\/|mailto:|tel:)/, '');
+    const out = `[${label}](${href})`;
+    return { text: before + out + after, start: start + out.length, end: start + out.length };
+  }
+  // Lists work on whole lines: every line the selection touches.
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+  const nl = text.indexOf('\n', Math.max(end - (end > start && text[end - 1] === '\n' ? 1 : 0), start));
+  const lineEnd = nl === -1 ? text.length : nl;
+  const lines = text.slice(lineStart, lineEnd).split('\n');
+  const BULLET = /^\s*[-*•]\s+/;
+  const NUMBER = /^\s*\d{1,3}[.)]\s+/;
+  const re = kind === 'bullets' ? BULLET : NUMBER;
+  const all = lines.filter((l) => l.trim()).every((l) => re.test(l)) && lines.some((l) => l.trim());
+  let n = 0;
+  const next = lines.map((l) => {
+    const bare = l.replace(BULLET, '').replace(NUMBER, '');
+    if (all) return bare; // pressed again: the list comes off
+    if (!l.trim() && lines.length > 1) return l;
+    n += 1;
+    return kind === 'bullets' ? `- ${bare}` : `${n}. ${bare}`;
+  });
+  const block = next.join('\n');
+  return { text: text.slice(0, lineStart) + block + text.slice(lineEnd), start: lineStart + block.length, end: lineStart + block.length };
+}
+
+/** A link typed into the email toolbar, as an address the server keeps as a link (else null). */
+export function linkAddress(typed: string): string | null {
+  const s = typed.trim();
+  if (/^(https?:\/\/|mailto:|tel:)\S+$/i.test(s)) return s;
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return `mailto:${s}`;
+  if (/^\+?[\d\s().-]{7,}$/.test(s)) return `tel:${s.replace(/[^\d+]/g, '')}`;
+  if (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(s)) return `https://${s}`;
+  return null;
+}
+
+// Pictures on an internal note: the kinds the server takes (it checks the bytes too), up to 6 of 5 MB.
+export const NOTE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+export const NOTE_IMAGES_MAX = 6;
+export const NOTE_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Which of these files can go on a note (already holding `have`), and what to say about the rest. */
+export function pickNoteImages(files: File[], have: number): { images: File[]; note: string | null } {
+  const stamp = () => new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ');
+  const left: string[] = [];
+  const images: File[] = [];
+  for (const f of files) {
+    if (!NOTE_IMAGE_TYPES.includes(f.type)) left.push(`${f.name} isn't a picture (PNG, JPEG, GIF or WebP)`);
+    else if (f.size > NOTE_IMAGE_BYTES) left.push(`${f.name} is over 5 MB`);
+    else if (have + images.length >= NOTE_IMAGES_MAX) left.push(`a note holds up to ${NOTE_IMAGES_MAX} pictures`);
+    else images.push(f.name === 'image.png' ? new File([f], `Screenshot ${stamp()}.png`, { type: f.type }) : f);
+  }
+  return { images, note: left.length ? `Not added: ${[...new Set(left)].join('; ')}.` : null };
+}

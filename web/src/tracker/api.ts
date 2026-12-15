@@ -158,7 +158,9 @@ export interface HighComplainer {
   retention: CustomerProfile['retention'];
 }
 
-export interface AdjustmentMeta { categories: string[]; net_impacts: string[]; reason_max: number; sheet_url: string | null; mode: 'live' | 'sandbox' | 'not_set_up' }
+/** What an admin changes when the sheet refuses for a reason outside the portal (from Google's answer). */
+export interface SheetFix { kind: 'enable_api' | 'protected' | 'share' | 'sheet_id' | 'range'; api?: string; service?: string; project?: string | null; account?: string; url?: string; access?: string }
+export interface AdjustmentMeta { categories: string[]; net_impacts: string[]; reason_max: number; sheet_url: string | null; mode: 'live' | 'sandbox' | 'not_set_up'; problem?: { message: string; fix: SheetFix; at: string } | null }
 export interface AdjustmentForm {
   cleaner_name: string; amount: string; category: string; reason: string; customer_name: string; net_impact: string;
   submitted_by: string; approved_by: string; customer_address: string; service_date: string;

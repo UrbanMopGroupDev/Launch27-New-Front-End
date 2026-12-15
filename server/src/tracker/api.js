@@ -10,7 +10,8 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
       try {
         await fn(req, res);
       } catch (err) {
-        if (err.status) return res.status(err.status).json({ error: err.message });
+        // fix: what an admin changes when the cause is outside the portal (e.g. the Sheets API off).
+        if (err.status) return res.status(err.status).json({ error: err.message, ...(err.fix ? { fix: err.fix } : {}) });
         throw err;
       }
     });
