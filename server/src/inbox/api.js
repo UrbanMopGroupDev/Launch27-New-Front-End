@@ -18,6 +18,7 @@ import * as handoff from './handoff.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
 import * as svc from './service.js';
+import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
 
@@ -98,9 +99,16 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   const canSee = async (user, conv) => !conv.queue_id || conv.owner_id === user.id || (await visibleQueueIds(user)).includes(Number(conv.queue_id));
 
-  async function loadConversation(req, id) {
-    const conv = await one(db, 'SELECT * FROM conversations WHERE id = $1', [id]);
+  // follow: a conversation that was merged into another one opens that one (old links, alerts
+  // and complaints keep working). Without it, a merged conversation can't be worked on.
+  async function loadConversation(req, id, { follow = false } = {}) {
+    let conv = await one(db, 'SELECT * FROM conversations WHERE id = $1', [id]);
     if (!conv) throw new svc.InboxError(404, 'Conversation not found');
+    if (conv.merged_into_id) {
+      const into = await svc.followMerge(db, conv);
+      if (!follow || !into) throw new svc.InboxError(409, `This conversation was merged into conversation #${into?.id ?? conv.merged_into_id}. Open that one.`, { merged_into: Number(into?.id ?? conv.merged_into_id) });
+      conv = into;
+    }
     if (!(await canSee(req.user, conv))) throw new svc.InboxError(403, 'This conversation is in a restricted queue');
     return conv;
   }
@@ -233,6 +241,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       holidays: await many(db, "SELECT to_char(day,'YYYY-MM-DD') AS day, name FROM holidays ORDER BY day"),
       // How the first text in a conversation starts (Support settings > Channels); '' is off.
       sms_opener: (await getSettings(db)).sms_opener || '',
+      // Forward (on an email): addresses offered with one click; any other can be typed.
+      forward_to: FORWARD_SHORTCUTS,
     });
   }));
 
@@ -248,7 +258,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   // A conversation an agent started ("New conversation") is work only once something is in
   // it: a message, a note, a call or a saved draft. Until then it is left out of the work
   // lists and counts, so opening the composer and leaving needs no "Done".
-  const HAS_CONTENT = "NOT (c.routed_by = 'Started by agent' AND c.draft IS NULL AND NOT EXISTS (SELECT 1 FROM messages mm WHERE mm.conversation_id = c.id AND mm.kind IN ('message', 'note', 'call')))";
+  const HAS_CONTENT = "NOT (c.routed_by = 'Started by agent' AND c.draft IS NULL AND NOT EXISTS (SELECT 1 FROM messages mm WHERE mm.conversation_id = c.id AND mm.kind IN ('message', 'note', 'call'))) AND c.merged_into_id IS NULL";
 
   r.get('/conversations', wrap(async (req, res) => {
     const { view = 'mine', status = 'open', channel, role, q: text, contact_id, booking_id, limit = 100, sort = 'newest', since } = req.query;
@@ -328,14 +338,14 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   // ---------- one conversation ----------
 
   r.get('/conversations/:id', wrap(async (req, res) => {
-    const conv = await loadConversation(req, req.params.id);
+    const conv = await loadConversation(req, req.params.id, { follow: true });
     const visible = await visibleQueueIds(req.user);
     const [messages, contact, identities, others, queue, owner, policy] = await Promise.all([
       many(db, 'SELECT m.*, u.name AS author_name FROM messages m LEFT JOIN users u ON u.id = m.author_id WHERE m.conversation_id = $1 ORDER BY m.created_at, m.id', [conv.id]),
       conv.contact_id ? one(db, 'SELECT * FROM contacts WHERE id = $1', [conv.contact_id]) : null,
       conv.contact_id ? many(db, 'SELECT * FROM contact_identities WHERE contact_id = $1 ORDER BY kind, id', [conv.contact_id]) : [],
       // Their other conversations, only the ones this user may see.
-      conv.contact_id ? many(db, 'SELECT id, channel, status, subject, last_preview, last_message_at, l27_booking_id FROM conversations WHERE contact_id = $1 AND id <> $2 AND (queue_id IS NULL OR queue_id = ANY($3::bigint[]) OR owner_id = $4) ORDER BY last_message_at DESC LIMIT 30', [conv.contact_id, conv.id, visible, req.user.id]) : [],
+      conv.contact_id ? many(db, 'SELECT id, channel, status, subject, last_preview, last_message_at, l27_booking_id FROM conversations WHERE contact_id = $1 AND id <> $2 AND merged_into_id IS NULL AND (queue_id IS NULL OR queue_id = ANY($3::bigint[]) OR owner_id = $4) ORDER BY last_message_at DESC LIMIT 30', [conv.contact_id, conv.id, visible, req.user.id]) : [],
       conv.queue_id ? one(db, 'SELECT * FROM queues WHERE id = $1', [conv.queue_id]) : null,
       conv.owner_id ? one(db, 'SELECT id, name, email, presence FROM users WHERE id = $1', [conv.owner_id]) : null,
       conv.sla_policy_id ? one(db, 'SELECT * FROM sla_policies WHERE id = $1', [conv.sla_policy_id]) : null,
@@ -387,6 +397,55 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       'Content-Length': String(file.data.length),
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'private, no-store',
+    });
+    res.send(file.data);
+  }));
+
+  // Forward one email to someone else (e.g. sales@): the preview is exactly what would go out;
+  // sending adds a line to the conversation's timeline and changes nothing else.
+  const emailToForward = async (req) => {
+    const m = await one(db, "SELECT id, conversation_id FROM messages WHERE id = $1 AND kind = 'message' AND channel = 'email'", [req.params.id]);
+    if (!m) throw new svc.InboxError(404, 'Email not found');
+    await loadConversation(req, m.conversation_id);
+    return m;
+  };
+  r.post('/messages/:id/forward/preview', wrap(async (req, res) => {
+    const m = await emailToForward(req);
+    const mail = await buildForward(db, req.user, m.id, req.body || {}, { connectors });
+    res.json({ to: mail.to, from: mail.from, subject: mail.subject, body: mail.body, files: mail.files });
+  }));
+  r.post('/messages/:id/forward', wrap(async (req, res) => {
+    const m = await emailToForward(req);
+    res.status(201).json(await db.tx((q) => forwardEmail(q, req.user, m.id, req.body || {}, { connectors })));
+  }));
+
+  // A photo or file a person texted in (MMS), fetched from Twilio when asked for (the portal
+  // keeps no copy). Pictures are shown in the conversation; anything else is a download.
+  const INLINE_IMAGE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+  r.get('/messages/:id/media/:n', wrap(async (req, res) => {
+    const m = await one(db, "SELECT id, meta, conversation_id FROM messages WHERE id = $1 AND channel = 'sms'", [req.params.id]);
+    const n = Number(req.params.n);
+    if (!m || !Number.isInteger(n) || n < 0 || n >= (Number(m.meta?.media) || 0)) throw new svc.InboxError(404, 'File not found');
+    await loadConversation(req, m.conversation_id);
+    const provider = Object.hasOwn(smsProviders, m.meta.provider || '') ? smsProviders[m.meta.provider] : null;
+    if (!m.meta.twilio_sid || typeof provider?.media !== 'function') throw new svc.InboxError(409, 'This file was not kept: it is on a test message, or texting is not connected here.');
+    let file;
+    try {
+      file = await provider.media(String(m.meta.twilio_sid), n);
+    } catch (err) {
+      if (err.status === 404) throw new svc.InboxError(404, 'Twilio no longer has this photo or file.');
+      throw new svc.InboxError(502, `Could not get the file from Twilio: ${err.message}`);
+    }
+    const type = String(file.content_type || '').toLowerCase();
+    const inline = INLINE_IMAGE.has(type) && req.query.download !== '1';
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/heic': 'heic', 'video/mp4': 'mp4', 'video/3gpp': '3gp', 'video/quicktime': 'mov', 'audio/mpeg': 'mp3', 'audio/amr': 'amr', 'application/pdf': 'pdf', 'text/vcard': 'vcf', 'text/x-vcard': 'vcf' }[type] || 'bin';
+    res.set({
+      'Content-Type': inline ? type : 'application/octet-stream',
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="text-${m.id}-${n + 1}.${ext}"`,
+      'Content-Length': String(file.data.length),
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cache-Control': 'private, max-age=3600',
     });
     res.send(file.data);
   }));
@@ -506,6 +565,12 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       const c = await cleanerForBooking(body.l27_booking_id || body.complaint?.booking_id || conv.l27_booking_id);
       if (c) Object.assign(body, { cleaner_id: c.id, cleaner_name: c.name });
     }
+    // An internal subject on a text, call or chat conversation, for the team to tell them apart.
+    // It is never sent to the person. An email conversation's subject is its email's subject line.
+    if (body.subject !== undefined) {
+      body.subject = String(body.subject ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) || null;
+      if (conv.channel === 'email' && body.subject !== conv.subject) throw new svc.InboxError(400, "An email conversation's subject is the subject line of its email, so it can't be changed here.");
+    }
     res.json(await db.tx((q) => svc.updateConversation(q, req.user, req.params.id, body)));
   }));
 
@@ -543,6 +608,15 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     await loadConversation(req, req.params.id);
     canReassign(req.user);
     res.json(await db.tx((q) => handoff.handoff(q, req.user, req.params.id, { target: req.body?.target, note: req.body?.note }, { connectors })));
+  }));
+
+  // Merge tickets: the conversations in ids become part of this one (same person only). Anyone
+  // who can see all of them may merge them.
+  r.post('/conversations/:id/merge', wrap(async (req, res) => {
+    const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    const keep = await loadConversation(req, req.params.id);
+    for (const id of ids) await loadConversation(req, id);
+    res.json(await db.tx((q) => svc.mergeConversations(q, req.user, keep.id, ids)));
   }));
 
   r.post('/conversations/:id/claim', wrap(async (req, res) => {
@@ -706,7 +780,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const visible = await visibleQueueIds(req.user);
     const [identities, conversations] = await Promise.all([
       many(db, 'SELECT * FROM contact_identities WHERE contact_id = $1 ORDER BY kind, id', [contact.id]),
-      many(db, `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.l27_booking_id, c.queue_id, c.owner_id, c.disposition, c.complaint FROM conversations c WHERE c.contact_id = $1 AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT} ORDER BY c.last_message_at DESC LIMIT 100`, [contact.id, visible, req.user.id]),
+      many(db, `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.l27_booking_id, c.queue_id, c.owner_id, c.disposition, c.complaint FROM conversations c WHERE c.contact_id = $1 AND c.merged_into_id IS NULL AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT} ORDER BY c.last_message_at DESC LIMIT 100`, [contact.id, visible, req.user.id]),
     ]);
     res.json({ ...contact, identities, conversations });
   }));
@@ -1399,7 +1473,13 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     if (!theirs) return res.status(202).json({ saved: false, hidden: true });
     const called = await calledFrom(req, call);
     const known = await svc.contactsByIdentity(db, 'phone', theirs);
-    const lookup = !known.length && !called?.l27_customer_id && !called?.l27_team_id ? await l27.identify(req.bearer, 'phone', theirs) : null;
+    // Launch27 is asked who the number is when the portal doesn't know it, and also when it
+    // knows the number but not the name (a contact saved from an earlier call or text, never
+    // named or linked): the call then shows the client's name, and their contact gets it.
+    const outbound = call.direction === 'outbound' || call.direction === 'out';
+    const pagePerson = called?.l27_customer_id || called?.l27_team_id;
+    const nameless = outbound && known.length === 1 && !svc.realName(known[0].name) && !known[0].l27_customer_id && !known[0].l27_team_id && !known[0].caller_flag && !(known[0].roles || []).includes('system');
+    const lookup = pagePerson ? null : !known.length ? await l27.identify(req.bearer, 'phone', theirs) : nameless ? await lookupL27(req.bearer, 'phone', theirs, known).catch(() => null) : null;
     res.status(201).json(await db.tx((q) => svc.logCall(q, req.user, call, { lookup, called })));
   }));
 

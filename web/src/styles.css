@@ -1844,6 +1844,14 @@ a.rep-factor:hover b { text-decoration: underline; }
 .cp-card { display: flex; flex-direction: column; gap: 10px; border-radius: 16px; }
 .cp-card h2 { margin: 0; font-size: 16px; }
 .cp-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.cp-home-address { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 14px; }
+.cp-home-distance { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.cp-home-distance label { margin: 0; }
+.cp-home-distance input { width: 100%; }
+.cp-home-results, .cp-home-trip { display: flex; flex-direction: column; gap: 4px; }
+.cp-home-result { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.cp-home-result:hover { border-color: var(--accent); }
+.cp-home-km { font-size: 15px; }
 .cp-today { border-color: #9fd6e1; }
 .cp-day { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .cp-visit { display: grid; grid-template-columns: 72px 18px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 0; border-bottom: 1px solid #eef1f4; }
@@ -2564,7 +2572,14 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-title-input:hover, .ct-title-input:focus { border-color: var(--border); background: var(--panel); }
 .ct-meta { margin-bottom: 12px; line-height: 1.9; }
 .ct-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px; align-items: start; }
-.ct-panel label { margin-bottom: 10px; }
+.ct-panel label, .ct-panel .field-like { margin-bottom: 10px; }
+/* A field with several controls of its own (so it can't be a <label>), laid out like one. */
+.field-like { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.cleaner-picker { display: flex; flex-direction: column; gap: 4px; }
+.cleaner-picker .chips { gap: 4px; }
+.cleaner-picker .chip { margin: 0; font-size: 12px; white-space: normal; color: var(--text); }
+.cleaner-picker .chip-x { font-size: 14px; line-height: 1; color: var(--muted); padding: 0 2px; }
+.cleaner-picker .chip-x:hover { color: var(--danger); }
 .ct-panel input, .ct-panel select, .ct-panel textarea, .ct-comments textarea, .ct-adjust-body input, .ct-adjust-body select, .ct-adjust-body textarea { width: 100%; }
 .ct-comment { border-top: 1px solid var(--border); padding: 8px 0; }
 .ct-comment-body { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -2770,6 +2785,15 @@ a.rep-factor:hover b { text-decoration: underline; }
 .full-email-body .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .full-email-body .notice { margin-bottom: 12px; }
 .full-email-body .email-files { margin-top: 14px; }
+/* Forward this email: who to, a note, and exactly what will be sent. */
+.forward-email .full-email-body { display: flex; flex-direction: column; gap: 10px; }
+.forward-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
+.forward-field input, .forward-field textarea { font-weight: 400; }
+.forward-shortcuts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.forward-shortcuts button { min-height: 0; padding: 4px 10px; font-size: 12.5px; }
+.forward-preview { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: #fafbfc; }
+.forward-preview .pre { max-height: 260px; overflow-y: auto; }
+.tl-full + .tl-full { margin-left: 10px; }
 .person-name { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--text); display: inline-flex; align-items: baseline; gap: 8px; }
 .person-name-input { font-weight: 600; padding: 3px 6px; min-height: 0; width: min(240px, 100%); }
 .tl-msg.email .tl-meta:empty { display: none; }
@@ -2805,6 +2829,31 @@ body.ws-resizing iframe { pointer-events: none; }
 .tl-msg.note.editing { border-style: solid; }
 .note-editor textarea { width: 100%; box-sizing: border-box; font: inherit; background: #fff; border: 1px solid #f0e2a0; border-radius: 8px; padding: 8px; color: var(--text); }
 .note-editor .actions { display: flex; gap: 8px; margin-top: 6px; }
+
+/* Conversation header: edit the person's name, an internal subject on texts and calls */
+.conv-edit-name { margin-left: 4px; font-weight: 400; }
+.conv-name-edit, .conv-subject-edit { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 400; }
+.conv-name-edit input { font-size: 15px; padding: 4px 8px; width: 220px; max-width: 60vw; }
+.conv-subject-edit input { font-size: 13px; padding: 2px 6px; min-width: 240px; }
+.conv-name-edit button, .conv-subject-edit button { padding: 3px 10px; font-size: 13px; }
+
+/* Merge tickets */
+.merge-list { max-height: 260px; }
+.merge-item { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 6px 8px; margin: 0; border-radius: 6px; cursor: pointer; font-size: 13px; color: var(--text); }
+.merge-item input { flex: none; }
+.merge-item .status-pill, .merge-item .small { flex: none; }
+.merge-item:hover, .merge-item.picked { background: #f1f5fd; }
+.merge-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merge-panel .actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+
+/* Photos and files texted in (MMS) */
+.tl-media { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tl-photo img { display: block; max-width: 240px; max-height: 240px; border-radius: 8px; border: 1px solid var(--border); background: #f3f4f6; object-fit: cover; }
+.tl-file { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+
+/* Variables in the reply box */
+.composer-vars { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 2px 0; }
+.composer-vars code { font-size: 12px; }
 
 /* Hand off to another team (Reassign panel) */
 .handoff { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border, #e3e7ef); border-radius: 8px; margin: 4px 0; }

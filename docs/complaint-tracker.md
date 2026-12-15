@@ -50,6 +50,17 @@ cleaner and by person:
 | Customer Name | Contact, and through it the Launch27 customer (search by name, email or phone) | `contact_id`, `l27_customer_id` |
 | Case Opened By, CS Agent, Case Closed By, Manager Approval | Staff login | `<field>_user_id` |
 
+**Several cleaners on one complaint** (migration `0067_complaint_cleaners.sql`). Cleaner Name
+takes more than one cleaner, for a clean two or more were sent to: pick each from the list (on
+the complaint, and in **New complaint**), remove one with its ×; 6 at most. `cleaners` (jsonb)
+holds the list as `[{ id, name }]` when there are several; Cleaner Name is then every name
+joined with ", " (so the list, search and sort keep working) and `cleaner_id` the first linked
+one. One cleaner is stored as before. The API takes `cleaners: [{ id }]` (or `{ name }` for a
+name nobody linked) on create, change and bulk change, and still takes a single `cleaner_id`.
+The customer card's cleaner pattern counts such a complaint once for each of its cleaners.
+Cleaner reports and raise readiness are not changed by this: they count the complaint marked
+on a conversation, which has one cleaner.
+
 The name stays beside each id. Case Opened By is the login that makes the complaint; when the
 status becomes Closed, Case Closed By and Closed Date fill in (once; reclosing keeps the first).
 A name from Kustomer is matched when exactly one login (by name or email) or one Launch27 cleaner
@@ -181,6 +192,14 @@ raw, so typed text can never run as a formula.
   unchanged and reads these rows like any other.
 - **The Google service account must be an Editor on the sheet** (it was a Viewer for the reader).
   If it isn't, Submit fails with a message saying so; nothing is worked around.
+- When Google refuses, the message passes on **Google's own reason** and what fixes it
+  (`sheetError` in `adjustments.js`, also used by the reader): the sheet isn't shared with the
+  service account; the **Google Sheets API is turned off** for the service account's Google Cloud
+  project (sharing the sheet again changes nothing: turn the API on in that project); the sheet id
+  in `PAY_ADJUSTMENTS_SHEET_ID` is not a sheet the account can open; the cells are protected; or
+  the tab name in `PAY_ADJUSTMENTS_RANGE` doesn't exist. Until Dec 14 2026 every 403 and 404 read
+  "share the sheet as Editor", including when the sheet was already shared. The daily read of the
+  sheet logs the same reasons (`pay adjustments sync failed`).
 - Only production writes to the sheet (`PAY_ADJUSTMENTS_SHEET_ID`, `GMAIL_SERVICE_ACCOUNT_JSON`).
   In dev and QA a submission is recorded and marked as a test; Google is never called.
 - No approval workflow: "Approved by" is a typed name, as in Kustomer.

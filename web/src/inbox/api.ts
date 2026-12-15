@@ -234,7 +234,7 @@ export interface Message {
   author_id: number | null;
   author_name: string | null;
   delivery_state: string | null;
-  meta: Record<string, unknown> & { note?: string; result?: string; duration_seconds?: number; recording_url?: string; type?: string; via?: string; gmail_id?: string; mailbox?: string; cc?: string[]; attachments?: { filename: string; type?: string; size: number }[]; edited_at?: string; edited_by_name?: string | null; called_name?: string | null };
+  meta: Record<string, unknown> & { note?: string; result?: string; duration_seconds?: number; recording_url?: string; type?: string; via?: string; gmail_id?: string; mailbox?: string; cc?: string[]; attachments?: { filename: string; type?: string; size: number }[]; edited_at?: string; edited_by_name?: string | null; called_name?: string | null; media?: number; media_types?: string[]; merged_from?: number };
   created_at: string;
 }
 
@@ -668,6 +668,14 @@ export interface ChannelStatus {
   sms: { state: ChannelState; provider: string | null; providers: SmsProviderStatus[]; problems?: { provider: 'twilio' | null; problem: string }[] };
 }
 
+export interface ForwardPreview {
+  to: string[];
+  from: string | null;
+  subject: string;
+  body: string;
+  files: { filename: string; type: string | null; size: number }[];
+}
+
 export interface Meta {
   queues: Queue[];
   sla_policies: SlaPolicy[];
@@ -683,6 +691,8 @@ export interface Meta {
   holidays: { day: string; name: string }[];
   /** How the first text in a conversation starts; '' is off. */
   sms_opener?: string;
+  /** Forward (on an email): addresses offered with one click. */
+  forward_to?: { label: string; to: string }[];
 }
 
 export interface Counts {
@@ -804,13 +814,18 @@ export const inbox = {
   editNote: (id: number, noteId: number, body: string) => call<Message>('PATCH', `/conversations/${id}/notes/${noteId}`, { body }),
   saveDraft: (id: number, text: string) => call<{ ok: true }>('PUT', `/conversations/${id}/draft`, { text }),
   bulkDone: (ids: number[], disposition?: Disposition) => call<{ done: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/done', { ids, disposition }),
+  /** Forward one email to other addresses: the preview is exactly what would be sent. */
+  forwardPreview: (messageId: number, to: string, note?: string) => call<ForwardPreview>('POST', `/messages/${messageId}/forward/preview`, { to, note }),
+  forward: (messageId: number, body: { to: string; note?: string; idempotency_key?: string }) => call<{ event: Message; forward: { to: string[]; state: string; files_sent: string[]; files_left: string[] } }>('POST', `/messages/${messageId}/forward`, body),
   personHistory: (id: number) => call<{ messages: Message[]; conversations: number }>('GET', `/conversations/${id}/history`),
   suggested: () => call<{ recent: SuggestedContact[]; frequent: SuggestedContact[] }>('GET', '/contacts/suggested'),
   addEvent: (id: number, text: string, meta: Record<string, unknown> = {}) => call<Message>('POST', `/conversations/${id}/events`, { text, meta }),
-  patch: (id: number, patch: Partial<{ status: Status; snooze_until: string; disposition: Disposition; queue_id: number; priority: number; l27_booking_id: number | null; complaint: Complaint | null; subject: string; cleaner_id: number | null; cleaner_name: string | null; contact_id: number }>) => call<Conversation>('PATCH', `/conversations/${id}`, patch),
+  patch: (id: number, patch: Partial<{ status: Status; snooze_until: string; disposition: Disposition; queue_id: number; priority: number; l27_booking_id: number | null; complaint: Complaint | null; subject: string | null; cleaner_id: number | null; cleaner_name: string | null; contact_id: number }>) => call<Conversation>('PATCH', `/conversations/${id}`, patch),
   bulkAssign: (ids: number[], userId: number | null, reason?: string) => call<{ assigned: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/assign', { ids, user_id: userId, reason }),
   handoffPreview: (id: number, target: string, note?: string) => call<{ to: string; from: string | null; subject: string; body: string; team: string }>('POST', `/conversations/${id}/handoff/preview`, { target, note }),
   handoff: (id: number, target: string, note?: string) => call<Conversation & { handoff: { team: string; to: string; state: string } }>('POST', `/conversations/${id}/handoff`, { target, note }),
+  /** Merge tickets: the conversations in ids become part of conversation id (same person only). */
+  merge: (id: number, ids: number[]) => call<Conversation>('POST', `/conversations/${id}/merge`, { ids }),
   claim: (id: number) => call<Conversation>('POST', `/conversations/${id}/claim`),
   assign: (id: number, userId: number | null, reason?: string) => call<Conversation>('POST', `/conversations/${id}/assign`, { user_id: userId, reason }),
   start: (body: { contact_id: number; channel: 'email' | 'sms'; to?: string; from?: string; subject?: string; body?: string; l27_booking_id?: number }) => call<Conversation>('POST', '/conversations', body),

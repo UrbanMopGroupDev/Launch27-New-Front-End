@@ -3,6 +3,7 @@
 // reliability and Google review numbers from here. The sheet is shared (Viewer) with the app's
 // Google service account; nothing is ever written to it.
 import { createSign } from 'node:crypto';
+import { sheetError } from '../tracker/adjustments.js';
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
@@ -25,8 +26,7 @@ export function createSheetReader({ serviceAccount, fetchImpl = fetch, now = () 
     async values(sheetId, range) {
       const res = await fetchImpl(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}`, { headers: { authorization: `Bearer ${await token()}`, accept: 'application/json' }, signal: AbortSignal.timeout(60_000) });
       const body = await res.json().catch(() => ({}));
-      if (res.status === 403 || res.status === 404) throw new Error(`The sheet isn't shared with ${serviceAccount.client_email} (share it as Viewer), or the Google Sheets API is off for that Google project`);
-      if (!res.ok) throw new Error(`Google Sheets ${res.status}: ${body.error?.message || 'request failed'}`);
+      if (!res.ok) throw new Error(sheetError(res.status, body, { email: serviceAccount.client_email, access: 'Viewer' }));
       return body.values || [];
     },
   };
