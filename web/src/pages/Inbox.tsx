@@ -159,8 +159,29 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
     },
     onError: (err) => setBulkMsg((err as Error).message),
   });
-  const toggle = (id: number) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const stopSelecting = () => { setSelecting(false); setPicked(new Set()); setClosing(false); };
+  // Merge: the ticked conversations of one person become one. The one with the newest message
+  // is kept and the others move into it (the server refuses conversations of different people).
+  const [merging, setMerging] = useState(false);
+  const mergeKeep = () => (list.data || []).filter((c) => picked.has(c.id)).sort((a, b) => +new Date(b.last_message_at) - +new Date(a.last_message_at))[0];
+  const bulkMerge = useMutation({
+    mutationFn: () => {
+      const keep = mergeKeep();
+      if (!keep) throw new Error('Pick the conversations to merge from the list shown');
+      return inbox.merge(keep.id, [...picked].filter((id) => id !== keep.id));
+    },
+    onSuccess: (kept) => {
+      setBulkMsg(`${picked.size} conversations merged into one.`);
+      setPicked(new Set());
+      setMerging(false);
+      setSelecting(false);
+      queryClient.invalidateQueries({ queryKey: ['inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['tracker'] });
+      navigate(rowHref(kept.id));
+    },
+    onError: (err) => setBulkMsg((err as Error).message),
+  });
+  const toggle = (id: number) => { setMerging(false); setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; }); };
+  const stopSelecting = () => { setSelecting(false); setPicked(new Set()); setClosing(false); setMerging(false); };
   const setSort = (v: Sort) => { setSortState(v); prefs.set('sort', v); };
   const setSince = (v: Since) => { setSinceState(v); prefs.set('since', v); };
   // Re-computed each minute so "today" rolls over without a reload.
@@ -270,8 +291,18 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
               <input type="checkbox" aria-label="Select all shown" checked={!!list.data?.length && list.data.every((c) => picked.has(c.id))} onChange={(e) => setPicked(e.target.checked ? new Set(list.data?.filter((c) => c.status !== 'done').map((c) => c.id)) : new Set())} />
               <span>{picked.size} selected</span>
             </label>
-            <button type="button" disabled={!picked.size || bulk.isPending} onClick={() => setClosing(true)}>Mark done</button>
+            <button type="button" disabled={!picked.size || bulk.isPending} onClick={() => { setMerging(false); setClosing(true); }}>Mark done</button>
+            <button type="button" className="secondary" disabled={picked.size < 2 || picked.size > 21 || bulkMerge.isPending} title="Make one conversation out of several with the same person" onClick={() => { setClosing(false); setBulkMsg(null); setMerging(!merging); }}>Merge</button>
           </div>
+          {merging && (
+            <div className="inline-panel">
+              <div className="small">Merge these {picked.size} conversations into one? They must be with the same person. The one with the newest message{mergeKeep() ? ` (${mergeKeep()!.contact_name || displayIdentity(mergeKeep()!.their_identity)}, #${mergeKeep()!.id})` : ''} is kept; the messages, notes and calls of the others move into it and they are closed. This can't be undone with a button.</div>
+              <div className="actions">
+                <button type="button" disabled={bulkMerge.isPending} onClick={() => bulkMerge.mutate()}>{bulkMerge.isPending ? 'Merging…' : 'Yes, merge them'}</button>
+                <button type="button" className="link" onClick={() => setMerging(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
           {closing && meta.data && (
             <DonePanel initial={{}} roles={[]} meta={meta.data.dispositions} busy={bulk.isPending} onCancel={() => setClosing(false)} onSave={(d) => bulk.mutate(d)} />
           )}

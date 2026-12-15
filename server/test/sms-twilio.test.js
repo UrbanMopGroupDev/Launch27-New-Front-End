@@ -25,7 +25,7 @@ const JANE = '+16135550122';
 const CASEY = '+16135550111';
 
 function fakeTwilio() {
-  const s = { accountStatus: 'active', sends: [], sendPlan: [], statuses: new Map(), inbox: [], seq: 1, gets: 0, updates: [] };
+  const s = { accountStatus: 'active', sends: [], sendPlan: [], statuses: new Map(), inbox: [], seq: 1, gets: 0, updates: [], media: new Map() };
   s.numbers = [
     { sid: 'PN_hiring', phone_number: HIRING, capabilities: { sms: true, voice: true }, sms_url: `${BASE}/webhooks/twilio/sms`, sms_method: 'POST', sms_application_sid: '' },
     { sid: 'PN_t2', phone_number: T2, capabilities: { sms: true }, sms_url: 'https://kustomer.example/twilio', sms_method: 'POST', sms_application_sid: '' },
@@ -67,6 +67,14 @@ function fakeTwilio() {
       const day = u.searchParams.get('DateSent>');
       assert.ok(day, 'filters by date');
       return json({ messages: s.inbox.filter((m) => m.to === to), next_page_uri: null });
+    }
+    // Photos and files on a text (MMS): the list, then each file's bytes.
+    const mediaList = new RegExp(`^${root}/Messages/(SM\\w+)/Media\\.json$`).exec(u.pathname);
+    if (mediaList) return json({ media_list: (s.media.get(mediaList[1]) || []).map((m) => ({ sid: m.sid, content_type: m.content_type })), next_page_uri: null });
+    const mediaFile = new RegExp(`^${root}/Messages/(SM\\w+)/Media/(ME\\w+)$`).exec(u.pathname);
+    if (mediaFile) {
+      const f = (s.media.get(mediaFile[1]) || []).find((m) => m.sid === mediaFile[2]);
+      return f ? new Response(f.data, { status: 200, headers: { 'content-type': f.content_type } }) : json({ code: 20404, message: 'Not found' }, 404);
     }
     const one = new RegExp(`^${root}/Messages/(SM\\w+)\\.json$`).exec(u.pathname);
     if (one) return s.statuses.has(one[1]) ? json({ sid: one[1], status: s.statuses.get(one[1]), error_code: s.statuses.get(one[1]) === 'undelivered' ? 30003 : null }) : json({ code: 20404, message: 'Not found' }, 404);
@@ -308,6 +316,53 @@ describe('Twilio SMS', () => {
     const unknown = await convFor('+16135550888', HIRING);
     assert.equal(unknown.needs_match, false);
     assert.ok(unknown.contact_id);
+  });
+
+  test('photos sent by text (MMS) are shown: fetched from Twilio when the conversation is read', async () => {
+    const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    // A photo with no words, by the webhook: Twilio says how many files and what each one is.
+    const p = incoming(CASEY, HIRING, '', { NumMedia: '2', MediaUrl0: 'https://api.twilio.com/x/Media/ME1', MediaContentType0: 'image/png', MediaUrl1: 'https://api.twilio.com/x/Media/ME2', MediaContentType1: 'text/vcard' });
+    tw.media.set(p.MessageSid, [{ sid: 'ME0001', content_type: 'image/png', data: PNG }, { sid: 'ME0002', content_type: 'text/vcard', data: Buffer.from('BEGIN:VCARD') }]);
+    assert.equal((await twilioPost('/webhooks/twilio/sms', p)).status, 200);
+    await twilio.processEvents();
+    const c = await convFor(CASEY, HIRING);
+    const msg = (await db.query('SELECT * FROM messages WHERE external_id = $1', [`twilio:sms:${p.MessageSid}`])).rows[0];
+    assert.equal(msg.meta.media, 2);
+    assert.deepEqual(msg.meta.media_types, ['image/png', 'text/vcard']);
+    assert.equal(c.last_preview, 'Sent 2 files', 'a text with no words still says something on the list');
+    // The picture is served to show in the thread; anything else only as a download.
+    const get = (path) => fetch(`${base}${path}`, { headers: { cookie: admin } });
+    const photo = await get(`/api/messages/${msg.id}/media/0`);
+    assert.equal(photo.status, 200);
+    assert.equal(photo.headers.get('content-type'), 'image/png');
+    assert.match(photo.headers.get('content-disposition'), /^inline/);
+    assert.equal(photo.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()), PNG);
+    const card = await get(`/api/messages/${msg.id}/media/1`);
+    assert.equal(card.headers.get('content-type'), 'application/octet-stream');
+    assert.match(card.headers.get('content-disposition'), /^attachment; filename="text-\d+-2\.vcf"/);
+    assert.match((await get(`/api/messages/${msg.id}/media/0?download=1`)).headers.get('content-disposition'), /^attachment/);
+    // Only files the text has; only for people signed in; a file Twilio dropped says so.
+    assert.equal((await get(`/api/messages/${msg.id}/media/2`)).status, 404);
+    assert.equal((await fetch(`${base}/api/messages/${msg.id}/media/0`)).status, 401);
+    tw.media.delete(p.MessageSid);
+    const gone = await get(`/api/messages/${msg.id}/media/0`);
+    assert.equal(gone.status, 404);
+    assert.match((await gone.json()).error, /no longer has/);
+    // A photo found by the missed-text check (Twilio's list only says how many) shows too.
+    tw.inbox.push({ sid: 'SMphoto1', from: '+16135550890', to: HIRING, body: '', num_media: '1', direction: 'inbound', date_created: new Date().toUTCString() });
+    tw.media.set('SMphoto1', [{ sid: 'ME0009', content_type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff]) }]);
+    await twilio.reconcile();
+    await twilio.processEvents();
+    const late = (await db.query("SELECT * FROM messages WHERE external_id = 'twilio:sms:SMphoto1'")).rows[0];
+    assert.equal(late.meta.media, 1);
+    assert.equal((await convFor('+16135550890', HIRING)).last_preview, 'Sent a photo or file');
+    const jpg = await get(`/api/messages/${late.id}/media/0`);
+    assert.equal(jpg.status, 200);
+    assert.equal(jpg.headers.get('content-type'), 'image/jpeg');
+    // A text with no photo has nothing to fetch.
+    const plain = (await db.query("SELECT id FROM messages WHERE body = 'Can I pick up more shifts?'")).rows[0];
+    assert.equal((await get(`/api/messages/${plain.id}/media/0`)).status, 404);
   });
 
   test("admins move the numbers' incoming texts to the portal, and can hand them back exactly", async () => {
