@@ -680,6 +680,8 @@ export interface Meta {
   queues: Queue[];
   sla_policies: SlaPolicy[];
   dispositions: { audience: string[]; reason: string[]; outcome: string[]; cancellationReasons: string[] };
+  /** Teams on their own platform a conversation can be handed off to (emailed, then done here). */
+  handoff_targets?: { key: string; label: string; to: string }[];
   canned: Canned[];
   identities: { email: string[]; sms: string[] };
   connected_channels: Channel[];
@@ -822,6 +824,8 @@ export const inbox = {
   addEvent: (id: number, text: string, meta: Record<string, unknown> = {}) => call<Message>('POST', `/conversations/${id}/events`, { text, meta }),
   patch: (id: number, patch: Partial<{ status: Status; snooze_until: string; disposition: Disposition; queue_id: number; priority: number; l27_booking_id: number | null; complaint: Complaint | null; subject: string | null; cleaner_id: number | null; cleaner_name: string | null; contact_id: number }>) => call<Conversation>('PATCH', `/conversations/${id}`, patch),
   bulkAssign: (ids: number[], userId: number | null, reason?: string) => call<{ assigned: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/assign', { ids, user_id: userId, reason }),
+  handoffPreview: (id: number, target: string, note?: string) => call<{ to: string; from: string | null; subject: string; body: string; team: string }>('POST', `/conversations/${id}/handoff/preview`, { target, note }),
+  handoff: (id: number, target: string, note?: string) => call<Conversation & { handoff: { team: string; to: string; state: string } }>('POST', `/conversations/${id}/handoff`, { target, note }),
   /** Merge tickets: the conversations in ids become part of conversation id (same person only). */
   merge: (id: number, ids: number[]) => call<Conversation>('POST', `/conversations/${id}/merge`, { ids }),
   claim: (id: number) => call<Conversation>('POST', `/conversations/${id}/claim`),
