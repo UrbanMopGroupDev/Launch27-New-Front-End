@@ -46,12 +46,73 @@ function fmtDur(mins: number) {
 }
 
 export function firstName(contact?: Pick<Contact, 'name'> | null) {
-  return (contact?.name || '').trim().split(/\s+/)[0] || 'there';
+  return templateVars({ contactName: contact?.name }).first_name || 'there';
 }
 
-// Fill {{placeholders}} in a canned reply. Unknown ones stay visible so the agent sees them.
+// ---------- personalization variables ----------
+// "Hi {{ customer.firstName }}," becomes "Hi Ada," for the person the message goes to, customer
+// or cleaner. The wording follows what the team already writes (Kustomer's
+// {{ customer.firstName }}) and the portal's own {{first_name}}; spaces, capitals, dots and
+// underscores don't matter. The server fills them again when the message is sent and refuses to
+// send anything still in {{ }} (server/src/inbox/templates.js has the same rules).
+const THEIRS = ['customer', 'cleaner', 'contact', 'recipient', 'client', 'person', 'team'];
+const MINE = ['my', 'me', 'agent', 'user', 'currentuser', 'sender', 'author'];
+const FIELD: Record<string, string> = { firstname: 'first_name', first: 'first_name', lastname: 'last_name', last: 'last_name', name: 'name', fullname: 'name', displayname: 'name' };
+
+/** The portal's name for a variable as written ("customer.firstName" -> "first_name"), or null. */
+export function templateKey(raw: string): string | null {
+  const k = String(raw || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (FIELD[k]) return FIELD[k];
+  for (const p of MINE) if (k.startsWith(p) && FIELD[k.slice(p.length)]) return `my_${FIELD[k.slice(p.length)]}`;
+  for (const p of THEIRS) if (k.startsWith(p) && FIELD[k.slice(p.length)]) return FIELD[k.slice(p.length)];
+  return null;
+}
+
+const PLACEHOLDER = /\{\{\s*([^{}]*?)\s*\}\}/g;
+// "Ada Lovelace [Team 4]" and "Ada (mornings only)" are still Ada Lovelace.
+const cleanName = (name?: string | null) => String(name || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+const NOT_A_NAME = /^(unnamed( contact)?|unknown( caller)?|no name|customer|cleaner)$/i;
+const isName = (n: string) => !!n && !NOT_A_NAME.test(n) && !/^[\d\s()+.-]+$/.test(n) && !n.includes('@');
+
+/** The values for one recipient and one sender. A person with no name on file is "there". */
+export function templateVars({ contactName, userName }: { contactName?: string | null; userName?: string | null } = {}): Record<string, string | undefined> {
+  const theirs = cleanName(contactName);
+  const mine = cleanName(userName);
+  const parts = isName(theirs) ? theirs.split(' ') : [];
+  const myParts = isName(mine) ? mine.split(' ') : [];
+  return {
+    first_name: parts[0] || 'there',
+    last_name: parts.length > 1 ? parts.slice(1).join(' ') : '',
+    name: parts.join(' ') || 'there',
+    my_first_name: myParts[0] || undefined,
+    my_last_name: myParts.length > 1 ? myParts.slice(1).join(' ') : undefined,
+    my_name: myParts.join(' ') || undefined,
+  };
+}
+
+// Fill {{variables}} in a message or a canned reply. Ones the portal doesn't know (or has
+// nothing for) stay visible so the agent sees them and replaces them.
 export function fillTemplate(body: string, vars: Record<string, string | undefined>) {
-  return body.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, key) => vars[key] ?? m);
+  return body.replace(PLACEHOLDER, (m, raw: string) => {
+    const key = templateKey(raw);
+    return (key ? vars[key] : undefined) ?? vars[raw] ?? m;
+  });
+}
+
+/** What the message would still have in {{ }} after filling: the server won't send these. */
+export function unfilledVariables(body: string, vars: Record<string, string | undefined>): string[] {
+  return [...new Set(fillTemplate(body, vars).match(PLACEHOLDER) || [])];
+}
+
+/** The variables in a message that will be filled, with what each becomes: for the hint under the reply box. */
+export function filledVariables(body: string, vars: Record<string, string | undefined>): { written: string; value: string }[] {
+  const out: { written: string; value: string }[] = [];
+  for (const m of body.matchAll(PLACEHOLDER)) {
+    const key = templateKey(m[1]);
+    const value = key ? vars[key] : undefined;
+    if (value != null && !out.some((o) => o.written === m[0])) out.push({ written: m[0], value });
+  }
+  return out;
 }
 
 // What the server accepts (normalize.js): an email address; a North American number with its
