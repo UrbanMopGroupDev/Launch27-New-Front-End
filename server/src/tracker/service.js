@@ -24,8 +24,13 @@ export function torontoDay(value) {
 
 // Every column the API returns, with dates as YYYY-MM-DD text and numbers as numbers.
 const FIELD_SQL = FIELDS.map((f) => (f.type === 'date' ? `r.${f.key}::text AS ${f.key}` : f.type === 'number' ? `r.${f.key}::float8 AS ${f.key}` : `r.${f.key}`)).join(', ');
+// Every cleaner on a complaint. The list is stored only when several were picked; otherwise it
+// is the one cleaner in cleaner_id / cleaner_name.
+export const CLEANERS_SQL = `CASE WHEN jsonb_array_length(r.cleaners) > 0 THEN r.cleaners
+    WHEN r.cleaner_name IS NOT NULL THEN jsonb_build_array(jsonb_build_object('id', r.cleaner_id, 'name', r.cleaner_name))
+    ELSE '[]'::jsonb END`;
 const BASE_SQL = `r.id, r.source, r.source_id, r.title, r.state, r.snooze_until, r.conversation_id, r.contact_id, r.l27_customer_id, r.l27_booking_id,
-  r.cleaner_id, ${USER_LINKS.map((l) => `r.${l.id}`).join(', ')}, r.assigned_user_id, r.created_by, r.created_at, r.updated_at, ${FIELD_SQL},
+  r.cleaner_id, ${CLEANERS_SQL} AS cleaners, ${USER_LINKS.map((l) => `r.${l.id}`).join(', ')}, r.assigned_user_id, r.created_by, r.created_at, r.updated_at, ${FIELD_SQL},
   COALESCE(u.name, u.email) AS assigned_user,
   (SELECT count(*)::int FROM complaint_record_comments cm WHERE cm.record_id = r.id) AS comment_count`;
 
@@ -97,6 +102,37 @@ export const cleanerTitle = (t) => {
   return stripped || title || [t?.first_name, t?.last_name].filter(Boolean).join(' ').trim() || null;
 };
 const nameKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+export const MAX_CLEANERS = 6;
+/**
+ * The cleaners picked for a complaint -> the three columns that hold them. Each is
+ * { id, name } (a Launch27 cleaner) or { name } (a name typed, not linked). Repeats are dropped.
+ */
+export function cleanerColumns(list) {
+  const bad = (msg) => Object.assign(new Error(`Cleaner: ${msg}`), { status: 400 });
+  if (!Array.isArray(list)) throw bad('send a list');
+  const seen = new Set();
+  const out = [];
+  for (const c of list) {
+    const name = String(c?.name ?? '').trim();
+    const raw = c?.id;
+    const id = raw === null || raw === undefined || raw === '' ? null : Number(raw);
+    if (id !== null && (!Number.isInteger(id) || id <= 0)) throw bad('not a valid id');
+    if (!name) throw bad('name missing');
+    if (name.length > 80) throw bad('name too long');
+    const key = id ? `id:${id}` : `n:${nameKey(name)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id, name });
+  }
+  if (out.length > MAX_CLEANERS) throw bad(`${MAX_CLEANERS} at most on one complaint`);
+  return {
+    // One cleaner is kept the way it always was; the list is only stored for several.
+    cleaners: JSON.stringify(out.length > 1 ? out : []),
+    cleaner_name: out.length ? out.map((c) => c.name).join(', ') : null,
+    cleaner_id: out.find((c) => c.id)?.id ?? null,
+  };
+}
 
 /** Launch27 cleaners -> Map(name key -> { id, name }), only names that belong to one cleaner. */
 export function cleanerIndex(teams) {
@@ -226,7 +262,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       if (existing) return { ...(await get(Number(existing.id))), existing: true };
     }
     const values = fieldValues(body);
-    if (body.cleaner_id != null && values.cleaner_name) values.cleaner_id = idOrNull(body.cleaner_id, 'Cleaner');
+    if (body.cleaners !== undefined && body.cleaners !== null) Object.assign(values, cleanerColumns(body.cleaners));
+    else if (body.cleaner_id != null && values.cleaner_name) values.cleaner_id = idOrNull(body.cleaner_id, 'Cleaner');
     let contactId = body.contact_id == null ? null : idOrNull(body.contact_id, 'Contact');
     let l27Customer = body.l27_customer_id == null ? null : idOrNull(body.l27_customer_id, 'Customer');
     let l27Booking = body.l27_booking_id == null ? null : idOrNull(body.l27_booking_id, 'Booking');
@@ -256,7 +293,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     const title = String(body.title || '').trim().slice(0, 500) || `Complaint for ${values.customer_name || 'a client'}`;
     const cols = ['title', 'conversation_id', 'contact_id', 'l27_customer_id', 'l27_booking_id', 'created_by', ...Object.keys(values)];
     const params = [title, convId, contactId, l27Customer, l27Booking, user.id, ...Object.values(values)];
-    const row = await one(db, `INSERT INTO complaint_records (${cols.join(', ')}, edited_at) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}, now()) RETURNING id`, params);
+    const row = await one(db, `INSERT INTO complaint_records (${cols.join(', ')}, edited_at) VALUES (${cols.map((c, i) => `$${i + 1}${c === 'cleaners' ? '::jsonb' : ''}`).join(', ')}, now()) RETURNING id`, params);
     await audit(db, user.id, 'complaint.created', 'complaint_record', row.id, { conversation_id: convId });
     return { ...(await get(Number(row.id))), existing: false };
   }
@@ -279,11 +316,14 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     }
     // A name typed over a linked one is no longer that record.
     for (const f of FIELDS) if (f.id && body[f.key] !== undefined && body[f.id] === undefined) set[f.id] = null;
-    if (body.cleaner_id !== undefined) {
+    if (body.cleaners !== undefined && body.cleaners !== null) Object.assign(set, cleanerColumns(body.cleaners));
+    else if (body.cleaner_id !== undefined) {
       set.cleaner_id = idOrNull(body.cleaner_id, 'Cleaner');
       if (set.cleaner_id && !set.cleaner_name) throw fail(400, 'Cleaner: name missing');
       if (!set.cleaner_id && body.cleaner_name === undefined) set.cleaner_name = null;
     }
+    // One cleaner picked or typed the old way replaces a list of several.
+    if (set.cleaners === undefined && (set.cleaner_id !== undefined || set.cleaner_name !== undefined)) set.cleaners = '[]';
     for (const l of USER_LINKS) if (body[l.id] !== undefined) set[l.id] = idOrNull(body[l.id], l.key);
     if (body.contact_id !== undefined) set.contact_id = idOrNull(body.contact_id, 'Customer');
     if (body.assigned_user_id !== undefined) set.assigned_user_id = body.assigned_user_id === 'me' ? Number(user.id) : idOrNull(body.assigned_user_id, 'Assigned user');
@@ -330,7 +370,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     }
     const keys = Object.keys(values);
     if (!keys.length) return;
-    await q.query(`UPDATE complaint_records SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, edited_at = now(), updated_at = now() WHERE id = $1`, [id, ...keys.map((k) => values[k])]);
+    await q.query(`UPDATE complaint_records SET ${keys.map((k, i) => `${k} = $${i + 2}${k === 'cleaners' ? '::jsonb' : ''}`).join(', ')}, edited_at = now(), updated_at = now() WHERE id = $1`, [id, ...keys.map((k) => values[k])]);
     await audit(q, user.id, 'complaint.updated', 'complaint_record', id, { fields: keys });
     if (values.assigned_user_id && Number(values.assigned_user_id) !== Number(before.assigned_user_id) && Number(values.assigned_user_id) !== Number(user.id)) {
       await q.query("INSERT INTO notifications (user_id, kind, complaint_record_id, text) VALUES ($1, 'assigned', $2, $3)", [values.assigned_user_id, id, `${user.name || user.email} assigned you a complaint`]);
@@ -536,13 +576,13 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   }
 
   async function customerProfile(id) {
-    const r = await one(db, "SELECT id, customer_name, contact_id, l27_customer_id, cleaner_id, cleaner_name, source_meta->>'customer' AS kc FROM complaint_records WHERE id = $1", [id]);
+    const r = await one(db, `SELECT r.id, r.customer_name, r.contact_id, r.l27_customer_id, r.cleaner_id, r.cleaner_name, ${CLEANERS_SQL} AS cleaners, r.source_meta->>'customer' AS kc FROM complaint_records r WHERE r.id = $1`, [id]);
     if (!r) return null;
     const fullName = r.customer_name && nameKey(r.customer_name).includes(' ') ? r.customer_name : null;
     const rows = await many(
       db,
       `SELECT r.id, r.title, r.status, r.complaint_type, r.complaint_notes, r.complaint_created_on::text AS complaint_created_on, r.created_at,
-              r.cleaner_id, r.cleaner_name, r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client,
+              r.cleaner_id, r.cleaner_name, ${CLEANERS_SQL} AS cleaners, r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client,
               r.frequency, r.conversation_id, r.l27_customer_id, cv.channel AS channel
          FROM complaint_records r LEFT JOIN conversations cv ON cv.id = r.conversation_id
         WHERE r.id = $1
@@ -566,7 +606,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   // Launch27 customer, same full name), the same way the Customer card finds them. Customers
   // with 2+ complaints in 12 months are scored like the card; High and Complains often are kept.
   const CUSTOMER_SQL = `SELECT r.id, r.title, r.status, r.state, r.customer_name, r.contact_id, r.l27_customer_id, r.source_meta->>'customer' AS kc,
-      r.complaint_type, r.complaint_notes, r.complaint_created_on::text AS complaint_created_on, r.created_at, r.cleaner_id, r.cleaner_name,
+      r.complaint_type, r.complaint_notes, r.complaint_created_on::text AS complaint_created_on, r.created_at, r.cleaner_id, r.cleaner_name, ${CLEANERS_SQL} AS cleaners,
       r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client, r.frequency, r.conversation_id, cv.channel AS channel
     FROM complaint_records r LEFT JOIN conversations cv ON cv.id = r.conversation_id`;
   async function tonesFor(rows) {
@@ -706,7 +746,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
           db,
           `INSERT INTO complaint_records (source, source_id, source_meta, created_at, ${keys.join(', ')})
            VALUES ('kustomer', $1, $2::jsonb, COALESCE($3::timestamptz, now()), ${keys.map((_, i) => `$${i + 4}`).join(', ')})
-           ON CONFLICT (source, source_id) WHERE source_id IS NOT NULL DO UPDATE SET source_meta = EXCLUDED.source_meta, updated_at = now(), ${keys.map((k) => `${k} = EXCLUDED.${k}`).join(', ')}
+           ON CONFLICT (source, source_id) WHERE source_id IS NOT NULL DO UPDATE SET source_meta = EXCLUDED.source_meta, updated_at = now(), cleaners = '[]'::jsonb, ${keys.map((k) => `${k} = EXCLUDED.${k}`).join(', ')}
              WHERE complaint_records.edited_at IS NULL
            RETURNING id`,
           [rec.source_id, JSON.stringify(rec.source_meta), rec.created_at, ...keys.map((k) => cols[k])],

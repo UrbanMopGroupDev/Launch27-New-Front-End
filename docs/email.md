@@ -17,6 +17,15 @@ is sent (as for texts).
   Kinds Gmail refuses (`.exe`, `.js`, `.bat`, …) are refused with a clear message. An email
   with files goes through Gmail's upload address. Files on sent emails are listed on the
   message and can be downloaded again from Gmail, like files on received mail.
+- **Forward**: every email in a conversation has a **Forward** link beside "Full email". It
+  sends that one email on (its full text and its files, re-read from Gmail) to up to 5
+  addresses, with an optional note on top, from the conversation's own UrbanMop address.
+  **Sales** (`sales@urbanmop.ca`) is a one-click address (`FORWARD_SHORTCUTS` in
+  `server/src/inbox/forward.js`). The dialog shows exactly what will go before anything is
+  sent. A forward is a line on the conversation's timeline ("… forwarded the email … to …"),
+  not a message in the customer's thread: the conversation keeps its status and owner, and the
+  customer is not told. A reply to the forward goes to the address it was sent from and
+  arrives as its own conversation. In development and QA it is recorded, not sent.
 - **Sending needs Google's permission**: reading and sending sign in separately
   (`gmail.readonly` and `gmail.send`). Until `gmail.send` is allowed in Google Workspace
   (setup step 3), replies show **not sent** with Google's reason, and reading keeps working.

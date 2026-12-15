@@ -668,6 +668,14 @@ export interface ChannelStatus {
   sms: { state: ChannelState; provider: string | null; providers: SmsProviderStatus[]; problems?: { provider: 'twilio' | null; problem: string }[] };
 }
 
+export interface ForwardPreview {
+  to: string[];
+  from: string | null;
+  subject: string;
+  body: string;
+  files: { filename: string; type: string | null; size: number }[];
+}
+
 export interface Meta {
   queues: Queue[];
   sla_policies: SlaPolicy[];
@@ -681,6 +689,8 @@ export interface Meta {
   holidays: { day: string; name: string }[];
   /** How the first text in a conversation starts; '' is off. */
   sms_opener?: string;
+  /** Forward (on an email): addresses offered with one click. */
+  forward_to?: { label: string; to: string }[];
 }
 
 export interface Counts {
@@ -802,6 +812,9 @@ export const inbox = {
   editNote: (id: number, noteId: number, body: string) => call<Message>('PATCH', `/conversations/${id}/notes/${noteId}`, { body }),
   saveDraft: (id: number, text: string) => call<{ ok: true }>('PUT', `/conversations/${id}/draft`, { text }),
   bulkDone: (ids: number[], disposition?: Disposition) => call<{ done: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/done', { ids, disposition }),
+  /** Forward one email to other addresses: the preview is exactly what would be sent. */
+  forwardPreview: (messageId: number, to: string, note?: string) => call<ForwardPreview>('POST', `/messages/${messageId}/forward/preview`, { to, note }),
+  forward: (messageId: number, body: { to: string; note?: string; idempotency_key?: string }) => call<{ event: Message; forward: { to: string[]; state: string; files_sent: string[]; files_left: string[] } }>('POST', `/messages/${messageId}/forward`, body),
   personHistory: (id: number) => call<{ messages: Message[]; conversations: number }>('GET', `/conversations/${id}/history`),
   suggested: () => call<{ recent: SuggestedContact[]; frequent: SuggestedContact[] }>('GET', '/contacts/suggested'),
   addEvent: (id: number, text: string, meta: Record<string, unknown> = {}) => call<Message>('POST', `/conversations/${id}/events`, { text, meta }),

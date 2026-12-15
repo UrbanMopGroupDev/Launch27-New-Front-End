@@ -41,12 +41,16 @@ export interface ComplaintRecord {
   created_by_name?: string | null;
   conversation_subject?: string | null;
   conversation_channel?: string | null;
-  [field: string]: string | number | null | undefined;
+  cleaners?: ComplaintCleaner[];
+  [field: string]: string | number | null | undefined | ComplaintCleaner[];
 }
+// A cleaner on a complaint: a Launch27 cleaner (id) or a name typed in that isn't linked (id null).
+export interface ComplaintCleaner { id: number | null; name: string }
+export const cleanersOf = (r: ComplaintRecord): ComplaintCleaner[] => (Array.isArray(r.cleaners) ? r.cleaners : []);
 export interface ComplaintComment { id: number; body: string; created_at: string; author_id: number | null; author: string | null }
 export interface ComplaintDetail { record: ComplaintRecord; comments: ComplaintComment[]; existing?: boolean }
 export interface ComplaintList { view: { slug: string; name: string }; sort: string; dir: 'asc' | 'desc'; rows: ComplaintRecord[] }
-export type ComplaintPatch = Record<string, string | number | null>;
+export type ComplaintPatch = Record<string, string | number | null | { id?: number; name?: string }[]>;
 export interface PositiveFeedback {
   conversation_id: number;
   flagged_at: string;

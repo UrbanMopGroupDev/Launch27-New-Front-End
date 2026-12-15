@@ -17,6 +17,7 @@ import { DISPOSITIONS, OUR_IDENTITIES, UM } from './seed.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
 import * as svc from './service.js';
+import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
 
@@ -238,6 +239,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       holidays: await many(db, "SELECT to_char(day,'YYYY-MM-DD') AS day, name FROM holidays ORDER BY day"),
       // How the first text in a conversation starts (Support settings > Channels); '' is off.
       sms_opener: (await getSettings(db)).sms_opener || '',
+      // Forward (on an email): addresses offered with one click; any other can be typed.
+      forward_to: FORWARD_SHORTCUTS,
     });
   }));
 
@@ -394,6 +397,24 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       'Cache-Control': 'private, no-store',
     });
     res.send(file.data);
+  }));
+
+  // Forward one email to someone else (e.g. sales@): the preview is exactly what would go out;
+  // sending adds a line to the conversation's timeline and changes nothing else.
+  const emailToForward = async (req) => {
+    const m = await one(db, "SELECT id, conversation_id FROM messages WHERE id = $1 AND kind = 'message' AND channel = 'email'", [req.params.id]);
+    if (!m) throw new svc.InboxError(404, 'Email not found');
+    await loadConversation(req, m.conversation_id);
+    return m;
+  };
+  r.post('/messages/:id/forward/preview', wrap(async (req, res) => {
+    const m = await emailToForward(req);
+    const mail = await buildForward(db, req.user, m.id, req.body || {}, { connectors });
+    res.json({ to: mail.to, from: mail.from, subject: mail.subject, body: mail.body, files: mail.files });
+  }));
+  r.post('/messages/:id/forward', wrap(async (req, res) => {
+    const m = await emailToForward(req);
+    res.status(201).json(await db.tx((q) => forwardEmail(q, req.user, m.id, req.body || {}, { connectors })));
   }));
 
   // A photo or file a person texted in (MMS), fetched from Twilio when asked for (the portal
