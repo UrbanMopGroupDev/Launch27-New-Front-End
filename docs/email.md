@@ -17,6 +17,15 @@ is sent (as for texts).
   Kinds Gmail refuses (`.exe`, `.js`, `.bat`, …) are refused with a clear message. An email
   with files goes through Gmail's upload address. Files on sent emails are listed on the
   message and can be downloaded again from Gmail, like files on received mail.
+- **Formatting**: on Email, the reply box has a toolbar: **B** (bold, Ctrl+B), *I* (italic,
+  Ctrl+I), bulleted list, numbered list and link. The box stays plain text, so drafts, saved
+  replies, variables, pasting and Ctrl+Enter work as before; the toolbar writes light marks
+  (`**bold**`, `*italic*`, `- ` and `1. ` at the start of a line, `[text](https://…)`), and
+  `server/src/inbox/email/format.js` turns them into the email's HTML part. Everything else
+  typed is escaped, so nothing in a reply can inject HTML. The plain-text part and the
+  timeline show the reply without marks (`•` for bullets, "text (address)" for links). The
+  signature is added after it as before. Recipients, sender, Cc, attachments and the subject
+  are unchanged.
 - **Forward**: every email in a conversation has a **Forward** link beside "Full email". It
   sends that one email on (its full text and its files, re-read from Gmail) to up to 5
   addresses, with an optional note on top, from the conversation's own UrbanMop address.
@@ -42,7 +51,7 @@ production (its own notifications); that is outside this setting.
 | --- | --- | --- |
 | Sending (**off**) | `server/src/inbox/email/gmail.js` | `createGmailConnector`: sends a plain-text email through the Gmail API from the chosen address. Replies stay in the customer's thread: same Gmail thread, plus `In-Reply-To` / `References` headers so other mail apps thread it too |
 | Receiving | `server/src/inbox/email/sync.js` | Every minute (`EMAIL_POLL_INTERVAL_MS`), reads new INBOX mail from each mailbox using Gmail's history id (mail that arrives in the inbox, and mail moved into it: Not spam, Move to Inbox), and calls `ingestInbound()`: the same matching, threading, routing and SLA code the simulator uses |
-| Reading mail | `server/src/inbox/email/mime.js` | Picks the text part (or converts HTML), cuts quoted history ("On … wrote:"), keeps Cc and attachment names |
+| Reading mail | `server/src/inbox/email/mime.js` | Picks the text part (or converts HTML), takes out layout spacing (runs of empty lines, lines of spaces, zero-width and other invisible characters that notification emails such as Launch27's carry; `tidyText`), cuts quoted history ("On … wrote:"), keeps Cc and attachment names. Emails already in the inbox are shown the same way (`tidyEmailText` in `web/src/inbox/util.ts`), so a notification's text starts at the top of its card instead of under a block of blank lines |
 | Health | Support settings → Channels, `GET /api/channels` | Connected / sandbox / not connected, and per mailbox: last check, last success, emails read, last error |
 
 Threading: a new message joins an existing conversation when it is in the same Gmail thread

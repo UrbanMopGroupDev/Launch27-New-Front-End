@@ -200,6 +200,24 @@ raw, so typed text can never run as a formula.
   the tab name in `PAY_ADJUSTMENTS_RANGE` doesn't exist. Until Dec 14 2026 every 403 and 404 read
   "share the sheet as Editor", including when the sheet was already shared. The daily read of the
   sheet logs the same reasons (`pay adjustments sync failed`).
+- **Google Sheets API turned off** (seen Dec 15 2026: "Google Sheets API has not been used in
+  project … or it is disabled"). The portal's Google service account (`GMAIL_SERVICE_ACCOUNT_JSON`,
+  the same one that reads the mailboxes) belongs to a Google Cloud project where only the Gmail API
+  is on. Nothing in the portal can fix this; an admin of that Cloud project does, once:
+  1. Google Cloud console, signed in as someone who manages the service account's project (the
+     project number is the one in the error; the form shows it under "For an admin").
+  2. APIs & Services › Library › **Google Sheets API** (`sheets.googleapis.com`) › **Enable**.
+  3. Wait a few minutes, then Submit again. No variable changes and no redeploy; the sheet's
+     sharing (Editor for the service account) stays as it is.
+  The form says this in one line, keeps what was typed, and shows the exact project, API and a link
+  to Google's page for it under **For an admin: what to turn on** (`sheetProblem` returns the fix
+  from Google's own answer: the project is the one Google names, never guessed). The submission is
+  recorded as failed in `pay_adjustment_submissions`.
+- **Checked at start-up** (production): the server reads one cell of the sheet when it starts. A
+  problem only an admin can fix is in the deploy log (`pay adjustments sheet: Submit will fail until
+  this is fixed`, with the project and link) and is shown on the form before anyone types. Once it
+  is fixed, the form clears within 5 minutes or on the next successful Submit
+  (`pay adjustments sheet: reachable again`).
 - Only production writes to the sheet (`PAY_ADJUSTMENTS_SHEET_ID`, `GMAIL_SERVICE_ACCOUNT_JSON`).
   In dev and QA a submission is recorded and marked as a test; Google is never called.
 - No approval workflow: "Approved by" is a typed name, as in Kustomer.

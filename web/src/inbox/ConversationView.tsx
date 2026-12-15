@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ContactConversation, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, drafts, fillTemplate, filledVariables, firstName, slaText, templateVars, unfilledVariables, useInboxMe, useMeta } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, drafts, fillTemplate, filledVariables, firstName, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
@@ -122,7 +122,7 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
       )}
       {error && <div className="error small">{error}</div>}
 
-      {panel === 'done' && meta.data && <DonePanel initial={c.disposition || {}} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
+      {panel === 'done' && meta.data && <DonePanel key={c.id} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}
       {panel === 'assign' && <AssignPanel detail={d} busy={act.isPending} onCancel={() => setPanel(null)} onAssign={(userId, reason) => act.mutate(() => inbox.assign(id, userId, reason))} onMove={(queueId) => act.mutate(() => inbox.patch(id, { queue_id: queueId }))} onHandoff={(target, note) => act.mutate(() => inbox.handoff(id, target, note))} />}
 
@@ -337,7 +337,7 @@ function renderMessage(m: Message, showSubject = true) {
               </div>
             )}
             {showSubject && m.subject && m.channel === 'email' && <div className="tl-subject">{m.subject}</div>}
-            {(m.body || !smsMediaCount(m)) && <LongText text={m.body || ''} />}
+            {(m.body || !smsMediaCount(m)) && <LongText text={isEmail ? tidyEmailText(m.body) : m.body || ''} />}
             {m.channel === 'email' && <EmailExtras m={m} />}
             {smsMediaCount(m) > 0 && <TextMedia m={m} />}
             <div className="tl-meta">
@@ -395,21 +395,42 @@ function TextMediaItem({ messageId, n, type }: { messageId: number; n: number; t
 }
 
 // An internal note. Whoever wrote it, and supervisors and admins, can change it after it was
-// added (Edit, then Save; Esc cancels, Ctrl+Enter saves). A changed note says so: who and when.
+// added (Edit, then Save; Esc cancels, Ctrl+Enter saves) or delete it when it was added by
+// mistake (Delete, after a yes). A changed note says so: who and when. A note can carry pictures
+// (screenshots pasted into it): shown small, pressed to open full size.
+type NoteImage = { id: number; filename: string; type: string; size: number };
+const noteImageUrl = (id: number) => `/api/note-images/${id}`;
 function NoteMessage({ m }: { m: Message }) {
   const me = useInboxMe();
   const queryClient = useQueryClient();
+  const images: NoteImage[] = Array.isArray(m.meta?.images) ? (m.meta.images as NoteImage[]) : [];
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(m.body || '');
+  const [removing, setRemoving] = useState<Set<number>>(new Set());
+  const [adding, setAdding] = useState<File[]>([]);
+  const [imageNote, setImageNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<NoteImage | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['inbox', 'conversation', m.conversation_id] });
+    queryClient.invalidateQueries({ queryKey: ['inbox', 'history'] });
+  };
   const save = useMutation({
-    mutationFn: () => inbox.editNote(m.conversation_id, m.id, text),
+    mutationFn: async () => inbox.editNote(m.conversation_id, m.id, text, { add: adding.length ? await Promise.all(adding.map(toAttachment)) : undefined, remove: removing.size ? [...removing] : undefined }),
     onSuccess: (saved) => {
       setEditing(false);
       setError(null);
       setText(saved.body || '');
-      queryClient.invalidateQueries({ queryKey: ['inbox', 'conversation', m.conversation_id] });
+      setAdding([]);
+      setRemoving(new Set());
+      refresh();
     },
+    onError: (err) => setError((err as Error).message),
+  });
+  const remove = useMutation({
+    mutationFn: () => inbox.deleteConversationNote(m.conversation_id, m.id),
+    onSuccess: refresh,
     onError: (err) => setError((err as Error).message),
   });
   const canEdit = canEditNote(me.data, m);
@@ -417,14 +438,29 @@ function NoteMessage({ m }: { m: Message }) {
   const editedBy = m.meta?.edited_by_name ? String(m.meta.edited_by_name) : null;
   const start = () => {
     setText(m.body || '');
+    setAdding([]);
+    setRemoving(new Set());
+    setImageNote(null);
     setError(null);
     setEditing(true);
   };
   const cancel = () => {
     setEditing(false);
     setError(null);
+    setImageNote(null);
   };
-  const changed = text.trim() !== '' && text !== (m.body || '');
+  const keptCount = images.filter((img) => !removing.has(img.id)).length;
+  const addImages = (list: FileList | File[] | null) => {
+    const picked = pickNoteImages([...(list || [])], keptCount + adding.length);
+    setImageNote(picked.note);
+    if (picked.images.length) setAdding((cur) => [...cur, ...picked.images]);
+  };
+  const changed = (text !== (m.body || '') || adding.length > 0 || removing.size > 0) && (text.trim() !== '' || keptCount + adding.length > 0);
+  const askDelete = () => {
+    const what = (m.body || '').trim().replace(/\s+/g, ' ');
+    const preview = what ? `\n\n"${what.length > 120 ? `${what.slice(0, 120)}…` : what}"` : '';
+    if (window.confirm(`Delete this internal note${images.length ? ` and its ${images.length === 1 ? 'picture' : `${images.length} pictures`}` : ''}? It disappears from the conversation for everyone.${preview}`)) remove.mutate();
+  };
   return (
     <div className={`tl-msg note${editing ? ' editing' : ''}`}>
       <div className="tl-meta">
@@ -435,9 +471,14 @@ function NoteMessage({ m }: { m: Message }) {
           </span>
         )}
         {canEdit && !editing && (
-          <button type="button" className="link small note-edit" onClick={start} aria-label="Edit this note">
-            Edit
-          </button>
+          <span className="note-actions">
+            <button type="button" className="link small note-edit" onClick={start} aria-label="Edit this note">
+              Edit
+            </button>
+            <button type="button" className="link small note-delete" disabled={remove.isPending} onClick={askDelete} aria-label="Delete this note">
+              {remove.isPending ? 'Deleting…' : 'Delete'}
+            </button>
+          </span>
         )}
       </div>
       {editing ? (
@@ -449,12 +490,31 @@ function NoteMessage({ m }: { m: Message }) {
             autoFocus
             aria-label="Edit internal note"
             onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              const pasted = [...(e.clipboardData?.files || [])];
+              if (pasted.length) { e.preventDefault(); addImages(pasted); }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') cancel();
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && changed && !save.isPending) save.mutate();
             }}
           />
+          {(images.length > 0 || adding.length > 0) && (
+            <div className="file-grid note-images-edit">
+              {images.map((img) => (
+                <span key={img.id} className={removing.has(img.id) ? 'note-image-edit off' : 'note-image-edit'}>
+                  <img src={noteImageUrl(img.id)} alt={img.filename} loading="lazy" />
+                  <button type="button" className="link small" onClick={() => setRemoving((cur) => { const next = new Set(cur); if (next.has(img.id)) next.delete(img.id); else next.add(img.id); return next; })}>
+                    {removing.has(img.id) ? 'Keep' : 'Remove'}
+                  </button>
+                </span>
+              ))}
+              {adding.map((f, i) => <PickedFile key={`${f.name}-${f.size}-${i}`} file={f} onRemove={() => setAdding((cur) => cur.filter((_, j) => j !== i))} />)}
+            </div>
+          )}
+          {imageNote && <div className="muted small">{imageNote}</div>}
           {error && <div className="error small">{error}</div>}
+          <input ref={picker} type="file" accept={NOTE_IMAGE_TYPES.join(',')} multiple hidden onChange={(e) => { addImages(e.target.files); e.target.value = ''; }} />
           <div className="actions">
             <button type="button" className="note-btn" disabled={!changed || save.isPending} onClick={() => save.mutate()}>
               {save.isPending ? 'Saving…' : 'Save'}
@@ -462,11 +522,27 @@ function NoteMessage({ m }: { m: Message }) {
             <button type="button" className="secondary" disabled={save.isPending} onClick={cancel}>
               Cancel
             </button>
+            <button type="button" className="link small" disabled={keptCount + adding.length >= NOTE_IMAGES_MAX} onClick={() => picker.current?.click()} title="Or paste a screenshot into the note">
+              <Icon name="image" size={14} /> Add picture
+            </button>
           </div>
         </div>
       ) : (
-        <LongText text={m.body || ''} />
+        <>
+          {m.body && <LongText text={m.body} />}
+          {images.length > 0 && (
+            <div className="tl-media note-images">
+              {images.map((img) => (
+                <button key={img.id} type="button" className="tl-photo" title={`${img.filename}: open full size`} onClick={() => setPhoto(img)}>
+                  <img src={noteImageUrl(img.id)} alt={img.filename} loading="lazy" />
+                </button>
+              ))}
+            </div>
+          )}
+          {error && <div className="error small">{error}</div>}
+        </>
       )}
+      {photo && <PhotoPopup url={noteImageUrl(photo.id)} filename={photo.filename} onClose={() => setPhoto(null)} />}
     </div>
   );
 }
@@ -663,7 +739,7 @@ function FullEmail({ m }: { m: Message }) {
             </dl>
             <div className="full-email-body">
               {d.previewOnly && <div className="notice small">This email is longer than Kustomer hands over, so it stops partway. The whole email is still in Kustomer.</div>}
-              <div className="pre">{d.text}</div>
+              <div className="pre">{tidyEmailText(d.text)}</div>
               <EmailFiles m={m} />
             </div>
           </div>
@@ -786,7 +862,7 @@ function EmailExtras({ m }: { m: Message }) {
       {full && (
         <>
           <button type="button" className="link small" onClick={() => setOpen(!open)}>{open ? 'Hide earlier messages' : 'Show earlier messages in this email'}</button>
-          {open && <LongText text={full} className="pre quoted" />}
+          {open && <LongText text={tidyEmailText(full)} className="pre quoted" />}
         </>
       )}
     </div>
@@ -854,6 +930,39 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   };
   const hasFiles = (e: React.DragEvent) => [...(e.dataTransfer?.types || [])].includes('Files');
   const area = useRef<HTMLTextAreaElement>(null);
+  // Pictures on an internal note (pasted screenshots, or added with "Add picture"). They stay in
+  // the portal with the note; they are never sent to the customer or cleaner.
+  const [noteImages, setNoteImages] = useState<File[]>([]);
+  const imagePicker = useRef<HTMLInputElement>(null);
+  const [imageNote, setImageNote] = useState<string | null>(null);
+  const addNoteImages = (list: FileList | File[] | null) => {
+    const { images, note } = pickNoteImages([...(list || [])], noteImages.length);
+    setImageNote(note);
+    if (images.length) setNoteImages((cur) => [...cur, ...images]);
+  };
+  // Email formatting: the toolbar (and Ctrl+B, Ctrl+I) writes marks the server turns into a
+  // formatted email: bold, italic, links, bulleted and numbered lists.
+  const canFormat = mode === 'reply' && channel === 'email';
+  const format = (kind: EmailFormat) => {
+    const el = area.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? text.length;
+    let href: string | undefined;
+    if (kind === 'link') {
+      const typed = window.prompt('Link address (a web page, an email address or a phone number)', 'https://');
+      if (!typed || !typed.trim() || typed.trim() === 'https://') return;
+      href = linkAddress(typed.trim()) ?? undefined;
+      if (!href) return setError("That doesn't look like a web address, an email address or a phone number.");
+    }
+    const next = formatSelection(text, start, end, kind, href);
+    sendKey.current = null;
+    setTyped(true);
+    setText(next.text);
+    requestAnimationFrame(() => {
+      area.current?.focus();
+      area.current?.setSelectionRange(next.start, next.end);
+    });
+  };
 
   // Text opener: the first text we send in a conversation starts with who is writing ("Hi Ada,
   // it's Grace from UrbanMop."), put in the box for the agent to carry on from. Later texts have
@@ -942,7 +1051,12 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
     setBusy(true);
     setError(null);
     try {
-      if (mode === 'note') await inbox.note(c.id, text);
+      if (mode === 'note') {
+        const images = noteImages.length ? await Promise.all(noteImages.map(toAttachment)) : undefined;
+        await inbox.note(c.id, text, images);
+        setNoteImages([]);
+        setImageNote(null);
+      }
       else {
         // One key per message: if this request is repeated (double click, retry after a network
         // error), the server returns the first one instead of texting the customer twice.
@@ -974,10 +1088,10 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   return (
     <div
       className={`composer${mode === 'note' ? ' note-mode' : ''}${dragging ? ' dragging' : ''}`}
-      onDragEnter={(e) => { if (!hasFiles(e) || attachLocked) return; e.preventDefault(); dragDepth.current += 1; setDragging(true); }}
-      onDragOver={(e) => { if (hasFiles(e) && !attachLocked) e.preventDefault(); }}
+      onDragEnter={(e) => { if (!hasFiles(e) || (attachLocked && mode !== 'note')) return; e.preventDefault(); dragDepth.current += 1; setDragging(true); }}
+      onDragOver={(e) => { if (hasFiles(e) && (!attachLocked || mode === 'note')) e.preventDefault(); }}
       onDragLeave={(e) => { if (!hasFiles(e)) return; dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
-      onDrop={(e) => { if (!hasFiles(e) || attachLocked) return; e.preventDefault(); dragDepth.current = 0; setDragging(false); addFiles(e.dataTransfer.files); }}
+      onDrop={(e) => { if (!hasFiles(e) || (attachLocked && mode !== 'note')) return; e.preventDefault(); dragDepth.current = 0; setDragging(false); if (mode === 'note') addNoteImages(e.dataTransfer.files); else addFiles(e.dataTransfer.files); }}
     >
       <div className="composer-tabs">
         {(['sms', 'email'] as const).map((ch) => (
@@ -1013,6 +1127,17 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
       ) : (
         <button type="button" className="link small composer-cc" onClick={() => setShowCc(true)}>Add Cc</button>
       ))}
+      {canFormat && !emailLocked && (
+        <div className="composer-format" role="toolbar" aria-label="Formatting">
+          <button type="button" title="Bold (Ctrl+B)" aria-label="Bold" onMouseDown={(e) => e.preventDefault()} onClick={() => format('bold')}><b>B</b></button>
+          <button type="button" title="Italic (Ctrl+I)" aria-label="Italic" onMouseDown={(e) => e.preventDefault()} onClick={() => format('italic')}><i>I</i></button>
+          <span className="composer-format-sep" aria-hidden="true" />
+          <button type="button" title="Bulleted list" aria-label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => format('bullets')}><Icon name="list-bullets" size={16} /></button>
+          <button type="button" title="Numbered list" aria-label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => format('numbers')}><Icon name="list-numbers" size={16} /></button>
+          <button type="button" title="Link" aria-label="Add a link" onMouseDown={(e) => e.preventDefault()} onClick={() => format('link')}><Icon name="link" size={16} /></button>
+          {/\*\*|(^|\n)\s*([-*•]|\d{1,3}[.)])\s|\]\(/.test(text) && <span className="muted small composer-format-hint">Sent formatted: bold, lists and links show in the email.</span>}
+        </div>
+      )}
       <div className="composer-box">
         <textarea
           ref={area}
@@ -1027,10 +1152,12 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           onPaste={(e) => {
             // A pasted screenshot or copied file becomes an attachment; pasted text stays text.
             const pasted = [...(e.clipboardData?.files || [])];
+            if (pasted.length && mode === 'note') { e.preventDefault(); addNoteImages(pasted); return; }
             if (pasted.length && !attachLocked && mode === 'reply') { e.preventDefault(); addFiles(pasted.map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ')}.png`, { type: f.type }) : f))); }
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && !(mode === 'reply' && onlyOpener) && !busy && !optedOut && !emailLocked && !cantFill.length) send();
+            if (canFormat && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'i')) { e.preventDefault(); format(e.key === 'b' ? 'bold' : 'italic'); return; }
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (text.trim() || (mode === 'note' && noteImages.length)) && !(mode === 'reply' && onlyOpener) && !busy && !optedOut && !emailLocked && !cantFill.length) send();
           }}
         />
         {!!canned.length && (
@@ -1048,6 +1175,17 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
       {willFill.length > 0 && !cantFill.length && <div className="muted small composer-vars">{willFill.map((v) => <span key={v.written}><code>{v.written}</code> will be sent as <b>{v.value || '(nothing)'}</b></span>)}</div>}
       {cantFill.length > 0 && <div className="error small composer-vars">{cantFill.join(', ')} {cantFill.length === 1 ? "isn't a variable the portal can fill in" : "aren't variables the portal can fill in"}: replace {cantFill.length === 1 ? 'it' : 'them'} before sending. For the person's first name use <code>{'{{first_name}}'}</code> or <code>{'{{ customer.firstName }}'}</code>.</div>}
       <input ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+      <input ref={imagePicker} type="file" accept={NOTE_IMAGE_TYPES.join(',')} multiple hidden onChange={(e) => { addNoteImages(e.target.files); e.target.value = ''; }} />
+      {mode === 'note' && (noteImages.length > 0 || imageNote) && (
+        <div className="composer-files">
+          {noteImages.length > 0 && (
+            <div className="file-grid">
+              {noteImages.map((f, i) => <PickedFile key={`${f.name}-${f.size}-${i}`} file={f} onRemove={() => setNoteImages((cur) => cur.filter((_, j) => j !== i))} />)}
+            </div>
+          )}
+          {imageNote && <div className="muted small">{imageNote}</div>}
+        </div>
+      )}
       {mode === 'reply' && files.length > 0 && (
         <div className="composer-files">
           <div className="composer-files-head">
@@ -1066,13 +1204,22 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           {channel !== 'email' && <div className="error small">Files can only be sent by email: switch to Email to send them, or they stay here.</div>}
         </div>
       )}
-      {dragging && <div className="composer-drop" aria-hidden="true"><Icon name="clip" size={22} /><b>Drop to attach</b><span>{channel === 'email' ? 'Up to 10 files, 18 MB together' : 'The reply will be sent as an email'}</span></div>}
+      {dragging && (mode === 'note'
+        ? <div className="composer-drop" aria-hidden="true"><Icon name="image" size={22} /><b>Drop to add to the note</b><span>Pictures only, up to {NOTE_IMAGES_MAX}; only your team sees them</span></div>
+        : <div className="composer-drop" aria-hidden="true"><Icon name="clip" size={22} /><b>Drop to attach</b><span>{channel === 'email' ? 'Up to 10 files, 18 MB together' : 'The reply will be sent as an email'}</span></div>)}
       <div className="composer-foot">
         {mode === 'reply' && !attachLocked && (
           <button type="button" className="composer-attach" onClick={() => picker.current?.click()} title="Attach files (or drop them here, or paste a screenshot)" aria-label="Attach files">
             <Icon name="clip" size={18} />
             <span className="composer-attach-label">Attach</span>
             {files.length > 0 && <span className="composer-attach-count">{files.length}</span>}
+          </button>
+        )}
+        {mode === 'note' && (
+          <button type="button" className="composer-attach" disabled={noteImages.length >= NOTE_IMAGES_MAX} onClick={() => imagePicker.current?.click()} title="Add a picture to the note (or paste a screenshot into it)" aria-label="Add a picture to the note">
+            <Icon name="image" size={18} />
+            <span className="composer-attach-label">Add picture</span>
+            {noteImages.length > 0 && <span className="composer-attach-count">{noteImages.length}</span>}
           </button>
         )}
         <span className="muted small composer-hint">
@@ -1084,7 +1231,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           )}
           {!text && <span className="composer-keys"> Type <span className="kbd">/</span> for saved replies · <span className="kbd">Ctrl</span>+<span className="kbd">Enter</span> to send</span>}
         </span>
-        <button disabled={busy || !text.trim() || (mode === 'reply' && onlyOpener) || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && onlyOpener ? 'Write your message after the opener' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
+        <button disabled={busy || (!text.trim() && !(mode === 'note' && noteImages.length)) || (mode === 'reply' && onlyOpener) || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && onlyOpener ? 'Write your message after the opener' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
           {mode !== 'note' && <Icon name="send" />}
           {busy ? (mode === 'reply' && channel === 'email' && files.length ? `Sending ${files.length} file${files.length === 1 ? '' : 's'}…` : 'Saving…') : mode === 'note' ? 'Add note' : 'Send'}
         </button>
@@ -1093,13 +1240,39 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   );
 });
 
-export function DonePanel({ initial, roles, meta, busy, onCancel, onSave }: { initial: Disposition; roles: string[]; meta: { audience: string[]; reason: string[]; outcome: string[]; cancellationReasons: string[] }; busy: boolean; onCancel: () => void; onSave: (d: Disposition) => void }) {
-  const guess = roles.includes('cleaner') ? 'Cleaner' : roles.includes('applicant') ? 'Applicant' : roles.includes('customer') ? 'Customer' : undefined;
-  const [d, setD] = useState<Disposition>({ audience: guess, ...initial });
+// "Mark done": who, reason, outcome. Opened for a ticket it starts fresh (who guessed from the
+// person), never with what was picked on another ticket. The one exception is a run of the same
+// kind of close, such as cleaner availability changes: the last who / reason / outcome are filled
+// in and say so. Otherwise "Same as your last" fills them in on request. Notes and cancellation
+// reasons always start empty.
+export function DonePanel({ roles, meta, busy, onCancel, onSave }: { roles: string[]; meta: { audience: string[]; reason: string[]; outcome: string[]; cancellationReasons: string[] }; busy: boolean; onCancel: () => void; onSave: (d: Disposition) => void }) {
+  const me = useInboxMe();
+  const userId = me.data?.id;
+  const [last] = useState(() => lastDisposition.get(userId));
+  const [start] = useState(() => startingDisposition(roles, last));
+  const [d, setD] = useState<Disposition>({ audience: start.audience, reason: start.reason, outcome: start.outcome });
+  const [carried, setCarried] = useState(start.carried);
   const set = (k: keyof Disposition) => (e: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) => setD({ ...d, [k]: e.target.value || undefined });
   const needsNote = d.reason === 'Cancellation' && /^Other\b/.test(d.cancellation_reason || '');
+  const fill = (x: { audience?: string; reason?: string; outcome?: string }) => setD({ ...d, audience: x.audience || d.audience, reason: x.reason, outcome: x.outcome });
+  const offerLast = !carried && last && (last.reason || last.outcome) && (last.audience !== d.audience || last.reason !== d.reason || last.outcome !== d.outcome);
+  const save = () => {
+    lastDisposition.set(userId ?? me.data?.id, d);
+    onSave(d);
+  };
   return (
     <div className="inline-panel">
+      {carried && (
+        <div className="muted small done-carried">
+          Filled in from your last one ({[d.audience, d.reason, d.outcome].filter(Boolean).join(' · ')}). Check it fits this ticket.{' '}
+          <button type="button" className="link small" onClick={() => { setD({ audience: startingDisposition(roles, null).audience }); setCarried(false); }}>Clear</button>
+        </div>
+      )}
+      {offerLast && (
+        <div className="small done-carried">
+          <button type="button" className="link small" onClick={() => fill(last!)}>Same as your last: {[last!.audience, last!.reason, last!.outcome].filter(Boolean).join(' · ')}</button>
+        </div>
+      )}
       <div className="grid-3">
         <label>Who<select value={d.audience || ''} onChange={set('audience')}><option value="">Pick…</option>{meta.audience.map((x) => <option key={x}>{x}</option>)}</select></label>
         <label>Reason<select value={d.reason || ''} onChange={set('reason')}><option value="">Pick…</option>{meta.reason.map((x) => <option key={x}>{x}</option>)}</select></label>
@@ -1112,7 +1285,7 @@ export function DonePanel({ initial, roles, meta, busy, onCancel, onSave }: { in
       <label>{needsNote ? 'Note (required for Other)' : 'Note (optional)'}<input className="full" value={d.note || ''} onChange={set('note')} /></label>
       <div className="actions end">
         <button className="secondary" onClick={onCancel}>Cancel</button>
-        <button disabled={busy || !d.audience || !d.reason || !d.outcome || (d.reason === 'Cancellation' && !d.cancellation_reason) || (needsNote && !d.note?.trim())} onClick={() => onSave(d)}>Mark done</button>
+        <button disabled={busy || !d.audience || !d.reason || !d.outcome || (d.reason === 'Cancellation' && !d.cancellation_reason) || (needsNote && !d.note?.trim())} onClick={save}>Mark done</button>
       </div>
     </div>
   );

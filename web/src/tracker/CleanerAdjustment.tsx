@@ -2,12 +2,12 @@
 // Google Sheet (the record of truth); Open Sheet opens it. Customer name and address and
 // "Submitted By" are filled in from the conversation, the customer and who is signed in.
 import { useEffect, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { l27 } from '../api';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { l27, type ApiError } from '../api';
 import type { Customer } from '../types';
 import type { Contact } from '../inbox/api';
 import { useInboxMe } from '../inbox/util';
-import { adjustments, type AdjustmentForm } from './api';
+import { adjustments, type AdjustmentForm, type SheetFix } from './api';
 
 const EMPTY: AdjustmentForm = { cleaner_name: '', amount: '', category: '', reason: '', customer_name: '', net_impact: '', submitted_by: '', approved_by: '', customer_address: '', service_date: '' };
 
@@ -46,8 +46,10 @@ export function CleanerAdjustmentCard({ contact, conversationId, cleanerName }: 
     setF((prev) => ({ ...prev, [k]: e.target.value }));
     setSent(null);
   };
+  const queryClient = useQueryClient();
   const submit = useMutation({
     mutationFn: () => adjustments.submit({ ...f, conversation_id: conversationId, contact_id: contact?.id }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['adjustments', 'meta'] }),
     onSuccess: (r) => {
       setSent(r.outcome === 'sent' ? `Added to the sheet (row ${r.row}).` : r.note || 'Recorded.');
       // Ready for the next one for the same visit: keep who and where, clear the adjustment itself.
@@ -85,13 +87,40 @@ export function CleanerAdjustmentCard({ contact, conversationId, cleanerName }: 
         <label>Service Date<input type="date" value={f.service_date} onChange={set('service_date')} /></label>
         {m?.mode === 'sandbox' && <div className="muted small">Test environment: Submit records the adjustment here and does not touch the real sheet.</div>}
         {m?.mode === 'not_set_up' && <div className="error small">The pay adjustments sheet isn't connected yet.</div>}
-        {submit.error && <div className="error small">{(submit.error as Error).message}</div>}
+        {submit.error ? (
+          <div className="error small" role="alert">
+            {(submit.error as Error).message}
+            <SheetFixDetails fix={(submit.error as ApiError).fields?.fix as SheetFix | undefined} />
+          </div>
+        ) : (
+          m?.problem && (
+            <div className="error small" role="status">
+              {m.problem.fix.kind === 'enable_api' ? "Submit won't reach the sheet yet: the Google Sheets API is turned off for the portal's Google account. An admin needs to turn it on." : m.problem.message}
+              <SheetFixDetails fix={m.problem.fix} />
+            </div>
+          )
+        )}
         {sent && <div className="chip ok" role="status">{sent}</div>}
         <div className="actions">
           <button disabled={!ready || submit.isPending || m?.mode === 'not_set_up'} onClick={() => submit.mutate()}>{submit.isPending ? 'Submitting…' : 'Submit'}</button>
           {m?.sheet_url ? <a className="button secondary" href={m.sheet_url} target="_blank" rel="noreferrer">Open Sheet</a> : <button className="secondary" disabled title="No sheet in this environment">Open Sheet</button>}
         </div>
       </div>
+    </details>
+  );
+}
+
+// The exact change an admin makes in Google when the sheet refuses for a reason outside the portal.
+function SheetFixDetails({ fix }: { fix?: SheetFix | null }) {
+  if (!fix || fix.kind !== 'enable_api') return null;
+  return (
+    <details className="ct-adjust-fix">
+      <summary>For an admin: what to turn on</summary>
+      <ol>
+        <li>Open the Google Cloud console as someone who manages {fix.project ? <>project <b>{fix.project}</b></> : 'the Google Cloud project'} (the project of <code>{fix.account}</code>).</li>
+        <li>APIs &amp; Services › Library › <b>{fix.api}</b> (<code>{fix.service}</code>) › <b>Enable</b>. {fix.url && <a href={fix.url} target="_blank" rel="noreferrer">Open that page</a>}</li>
+        <li>Wait a few minutes, then press Submit again. Nothing changes in the portal's settings, and the sheet's sharing stays as it is.</li>
+      </ol>
     </details>
   );
 }
