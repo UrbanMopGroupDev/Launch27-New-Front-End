@@ -7,15 +7,18 @@ import { canSeeKpi } from '../kpi/service.js';
 import { registerComplaintRoutes } from '../complaints/api.js';
 import { registerKustomerRoutes } from '../kustomer-migration/api.js';
 import { registerContactNoteRoutes } from './contact-notes.js';
+import { registerGoogleReviewStatusRoutes } from './google-review-status.js';
 import { registerTrackerRoutes } from '../tracker/api.js';
 import express from 'express';
 import { json as toJson } from '../db/index.js';
 import { registerLateAlertRoutes } from '../alerts/late.js';
 import { lintRules, route } from './routing.js';
 import { DISPOSITIONS, OUR_IDENTITIES, UM } from './seed.js';
+import * as handoff from './handoff.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
 import * as svc from './service.js';
+import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
 
@@ -76,7 +79,11 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const needRole = (...roles) => (req, res, next) => (roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'Your role cannot do this' }));
-  const isLead = (u) => u.role === 'admin' || u.role === 'supervisor';
+  // Anyone active on the team may reassign any conversation they can see (as in Kustomer).
+  const canReassign = (u) => {
+    if (u.active === false) throw new svc.InboxError(403, 'Your account is switched off, so you cannot reassign conversations');
+  };
+  const reasonOf = (req) => String(req.body?.reason || '').trim().slice(0, 300) || null;
   // Support settings: everyone by default; an admin can narrow it (settings_editors).
   const needEditor = (req, res, next) =>
     getSettings(db)
@@ -137,7 +144,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   }));
 
   r.get('/users', wrap(async (req, res) => {
-    res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at,
+    res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at, u.active, u.brand, (${svc.ASSIGNABLE_SQL}) AS assignable,
       (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS open_count,
       COALESCE((SELECT json_agg(m.queue_id) FROM queue_members m WHERE m.user_id = u.id), '[]') AS queue_ids
       FROM users u ORDER BY u.name`));
@@ -154,7 +161,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
         if (!['agent', 'supervisor', 'admin'].includes(role)) throw new svc.InboxError(400, 'Unknown role');
         await q.query('UPDATE users SET role = $2 WHERE id = $1', [req.params.id, role]);
       }
-      if (name) await q.query('UPDATE users SET name = $2 WHERE id = $1', [req.params.id, name]);
+      if (typeof name === 'string' && name.trim()) await q.query('UPDATE users SET name = $2 WHERE id = $1', [req.params.id, name.trim().replace(/\s+/g, ' ').slice(0, 80)]);
       if (capacity !== undefined) {
         let cap;
         try {
@@ -223,6 +230,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       queues: (await many(db, 'SELECT * FROM queues ORDER BY position')).filter((q) => visible.includes(Number(q.id))),
       sla_policies: await many(db, 'SELECT * FROM sla_policies ORDER BY first_response_minutes'),
       dispositions: DISPOSITIONS,
+      handoff_targets: Object.entries(handoff.HANDOFF_TARGETS).map(([key, t]) => ({ key, ...t })),
       canned: await many(db, 'SELECT * FROM canned_responses ORDER BY shortcut'),
       // Only addresses the email connector can really send from (all of ours when sandboxed).
       identities: { ...OUR_IDENTITIES, email: sendableIdentities(connectors, 'email') || OUR_IDENTITIES.email, sms: sendableIdentities(connectors, 'sms')?.length ? sendableIdentities(connectors, 'sms') : OUR_IDENTITIES.sms },
@@ -231,6 +239,10 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       portal: { name: config.portalName || 'UrbanMop', links: config.portalLinks || [] },
       ringcentral: config.ringcentralClientId ? { clientId: config.ringcentralClientId, appServer: config.ringcentralServer || null, record: config.ringcentralRecord !== false } : null,
       holidays: await many(db, "SELECT to_char(day,'YYYY-MM-DD') AS day, name FROM holidays ORDER BY day"),
+      // How the first text in a conversation starts (Support settings > Channels); '' is off.
+      sms_opener: (await getSettings(db)).sms_opener || '',
+      // Forward (on an email): addresses offered with one click; any other can be typed.
+      forward_to: FORWARD_SHORTCUTS,
     });
   }));
 
@@ -263,6 +275,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     else if (view === 'breached') where.push('c.sla_breached_at IS NOT NULL');
     else if (view === 'mentions') add('EXISTS (SELECT 1 FROM notifications n WHERE n.conversation_id = c.id AND n.user_id = ? AND n.kind = \'mention\' AND n.read_at IS NULL)', req.user.id);
     else if (String(view).startsWith('queue:')) add('c.queue_id = ?', Number(String(view).slice(6)));
+    // A teammate's inbox (the "Team" searches): what they own, as far as this user may see it.
+    else if (String(view).startsWith('owner:')) add('c.owner_id = ?', Number(String(view).slice(6)) || 0);
     if (channel) add('c.channel = ?', channel);
     if (role) add('co.roles @> ?::jsonb', JSON.stringify([role]));
     if (contact_id) add('c.contact_id = ?', Number(contact_id));
@@ -279,7 +293,11 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.priority, c.sla_due_at, c.sla_breached_at,
               c.awaiting_reply_since, c.l27_booking_id, c.their_identity, c.our_identity, c.snooze_until,
               c.queue_id, qu.name AS queue_name, c.owner_id, u.name AS owner_name, c.contact_id, co.name AS contact_name, co.roles AS contact_roles,
-              c.complaint IS NOT NULL AS has_complaint
+              c.complaint IS NOT NULL AS has_complaint,
+              -- Open here, snoozed in Kustomer at the move (until its snooze there has passed).
+              (c.status = 'open' AND c.source_meta->'cutover'->>'snoozed' = 'true'
+                AND COALESCE((c.source_meta->'cutover'->>'snooze_until')::timestamptz, 'infinity') > now()) AS kustomer_snoozed,
+              c.source_meta->'cutover'->>'snooze_until' AS kustomer_snooze_until
        FROM conversations c
        LEFT JOIN contacts co ON co.id = c.contact_id
        LEFT JOIN queues qu ON qu.id = c.queue_id
@@ -297,6 +315,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const row = await one(
       db,
       `SELECT
+        count(*)::int AS open,
         count(*) FILTER (WHERE c.owner_id = $2)::int AS mine,
         count(*) FILTER (WHERE c.owner_id IS NULL)::int AS unassigned,
         count(*) FILTER (WHERE c.sla_breached_at IS NOT NULL)::int AS breached
@@ -305,7 +324,15 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     );
     const byQueue = await many(db, `SELECT c.queue_id, count(*)::int AS n FROM conversations c WHERE c.status = 'open' AND c.queue_id = ANY($1::bigint[]) AND ${HAS_CONTENT} GROUP BY c.queue_id`, [visible]);
     const mentions = await one(db, "SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND kind = 'mention' AND read_at IS NULL", [req.user.id]);
-    res.json({ ...row, mentions: mentions.n, queues: Object.fromEntries(byQueue.map((b) => [b.queue_id, b.n])) });
+    // Each teammate's open conversations (the ones this user may see), for the Team searches.
+    const team = await many(
+      db,
+      `SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email) AS name, count(c.id)::int AS open
+       FROM users u LEFT JOIN conversations c ON c.owner_id = u.id AND c.status = 'open' AND (c.queue_id = ANY($1::bigint[]) OR c.owner_id = $2 OR c.queue_id IS NULL) AND ${HAS_CONTENT}
+       WHERE u.active GROUP BY u.id ORDER BY 2`,
+      [visible, req.user.id],
+    );
+    res.json({ ...row, mentions: mentions.n, queues: Object.fromEntries(byQueue.map((b) => [b.queue_id, b.n])), team });
   }));
 
   // ---------- one conversation ----------
@@ -372,6 +399,24 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       'Cache-Control': 'private, no-store',
     });
     res.send(file.data);
+  }));
+
+  // Forward one email to someone else (e.g. sales@): the preview is exactly what would go out;
+  // sending adds a line to the conversation's timeline and changes nothing else.
+  const emailToForward = async (req) => {
+    const m = await one(db, "SELECT id, conversation_id FROM messages WHERE id = $1 AND kind = 'message' AND channel = 'email'", [req.params.id]);
+    if (!m) throw new svc.InboxError(404, 'Email not found');
+    await loadConversation(req, m.conversation_id);
+    return m;
+  };
+  r.post('/messages/:id/forward/preview', wrap(async (req, res) => {
+    const m = await emailToForward(req);
+    const mail = await buildForward(db, req.user, m.id, req.body || {}, { connectors });
+    res.json({ to: mail.to, from: mail.from, subject: mail.subject, body: mail.body, files: mail.files });
+  }));
+  r.post('/messages/:id/forward', wrap(async (req, res) => {
+    const m = await emailToForward(req);
+    res.status(201).json(await db.tx((q) => forwardEmail(q, req.user, m.id, req.body || {}, { connectors })));
   }));
 
   // A photo or file a person texted in (MMS), fetched from Twilio when asked for (the portal
@@ -529,6 +574,42 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.json(await db.tx((q) => svc.updateConversation(q, req.user, req.params.id, body)));
   }));
 
+  // Select several in the list -> Reassign (or back to the queue).
+  r.post('/conversations/bulk/assign', wrap(async (req, res) => {
+    canReassign(req.user);
+    const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) throw new svc.InboxError(400, 'Pick at least one conversation');
+    if (ids.length > 200) throw new svc.InboxError(400, 'Reassign at most 200 at a time');
+    const userId = req.body?.user_id || null;
+    const assigned = [];
+    const failed = [];
+    for (const id of ids) {
+      try {
+        await loadConversation(req, id);
+        await db.tx((q) => svc.assign(q, req.user, id, userId, reasonOf(req)));
+        assigned.push(id);
+      } catch (err) {
+        if (!(err instanceof svc.InboxError)) throw err;
+        failed.push({ id, error: err.message });
+      }
+    }
+    res.json({ assigned, failed });
+  }));
+
+  // Hand off to another team on its own platform (Commercial): preview the email, then send it
+  // and close the conversation here.
+  r.post('/conversations/:id/handoff/preview', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    canReassign(req.user);
+    const { to, from, subject, body, team } = await handoff.buildHandoff(db, req.user, req.params.id, { target: req.body?.target, note: req.body?.note }, { connectors });
+    res.json({ to, from, subject, body, team });
+  }));
+  r.post('/conversations/:id/handoff', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    canReassign(req.user);
+    res.json(await db.tx((q) => handoff.handoff(q, req.user, req.params.id, { target: req.body?.target, note: req.body?.note }, { connectors })));
+  }));
+
   // Merge tickets: the conversations in ids become part of this one (same person only). Anyone
   // who can see all of them may merge them.
   r.post('/conversations/:id/merge', wrap(async (req, res) => {
@@ -544,9 +625,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   }));
 
   r.post('/conversations/:id/assign', wrap(async (req, res) => {
-    const conv = await loadConversation(req, req.params.id);
-    if (!isLead(req.user) && conv.owner_id && conv.owner_id !== req.user.id) throw new svc.InboxError(403, 'Only the owner or a supervisor can reassign this');
-    res.json(await db.tx((q) => svc.assign(q, req.user, req.params.id, req.body?.user_id || null, req.body?.reason || null)));
+    await loadConversation(req, req.params.id);
+    canReassign(req.user);
+    res.json(await db.tx((q) => svc.assign(q, req.user, req.params.id, req.body?.user_id || null, reasonOf(req))));
   }));
 
   // Start a conversation with someone (agent-initiated: text a cleaner, email a customer).
@@ -716,8 +797,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const visible = await visibleQueueIds(req.user);
     const rows = await many(
       db,
-      `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.l27_booking_id, c.queue_id, c.owner_id, c.disposition, c.complaint, c.source
-       FROM conversations c WHERE c.contact_id = $1 AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT}
+      `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.l27_booking_id, c.queue_id, c.owner_id, c.disposition, c.complaint, c.source,
+              c.snooze_until, u.name AS owner_name, q.name AS queue_name
+       FROM conversations c LEFT JOIN users u ON u.id = c.owner_id LEFT JOIN queues q ON q.id = c.queue_id WHERE c.contact_id = $1 AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT}
          AND ($4::timestamptz IS NULL OR (c.last_message_at, c.id) < ($4::timestamptz, $5::bigint))
        ORDER BY c.last_message_at DESC, c.id DESC LIMIT $6`,
       [id, visible, req.user.id, cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1],
@@ -725,7 +807,13 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const more = rows.length > limit;
     const page = rows.slice(0, limit);
     const last = page.at(-1);
-    res.json({ rows: page, next: more && last ? `${new Date(last.last_message_at).toISOString()}|${last.id}` : null });
+    // The first page also says how many there are in all, by status (the timeline's header).
+    let counts;
+    if (!cursor) {
+      const by = await many(db, `SELECT c.status, count(*)::int AS n FROM conversations c WHERE c.contact_id = $1 AND (c.queue_id IS NULL OR c.queue_id = ANY($2::bigint[]) OR c.owner_id = $3) AND ${HAS_CONTENT} GROUP BY c.status`, [id, visible, req.user.id]);
+      counts = { open: 0, snoozed: 0, done: 0, ...Object.fromEntries(by.map((r) => [r.status, r.n])) };
+    }
+    res.json({ rows: page, next: more && last ? `${new Date(last.last_message_at).toISOString()}|${last.id}` : null, ...(counts ? { counts } : {}) });
   }));
 
   // Add a contact. If an email or phone given is already on a contact, that contact is used
@@ -1391,7 +1479,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const outbound = call.direction === 'outbound' || call.direction === 'out';
     const pagePerson = called?.l27_customer_id || called?.l27_team_id;
     const nameless = outbound && known.length === 1 && !svc.realName(known[0].name) && !known[0].l27_customer_id && !known[0].l27_team_id && !known[0].caller_flag && !(known[0].roles || []).includes('system');
-    const lookup = pagePerson ? null : !known.length ? await l27.identify(req.bearer, 'phone', theirs) : nameless ? await l27.identify(req.bearer, 'phone', theirs).catch(() => null) : null;
+    const lookup = pagePerson ? null : !known.length ? await l27.identify(req.bearer, 'phone', theirs) : nameless ? await lookupL27(req.bearer, 'phone', theirs, known).catch(() => null) : null;
     res.status(201).json(await db.tx((q) => svc.logCall(q, req.user, call, { lookup, called })));
   }));
 
@@ -1432,6 +1520,23 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.json({ saved: true });
   }));
 
+  // Who the caller is in Launch27, when the inbox doesn't already say so. A contact the inbox
+  // has but never linked (e.g. someone who emailed first, saved without a name) is also looked
+  // up by its own emails, so a client whose Launch27 phone is written differently is still found.
+  async function lookupL27(bearer, kind, value, contacts) {
+    if (!contacts.length) return l27.identify(bearer, kind, value);
+    const c = contacts[0];
+    if (c.l27_customer_id || c.l27_team_id || c.caller_flag || (c.roles || []).includes('system')) return null;
+    const direct = await l27.identify(bearer, kind, value);
+    if (direct) return direct;
+    const emails = await many(db, "SELECT value FROM contact_identities WHERE contact_id = $1 AND kind = 'email' ORDER BY id LIMIT 3", [c.id]);
+    for (const e of emails) {
+      const hit = await l27.identify(bearer, 'email', e.value);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   // Screen pop: who is calling?
   r.get('/lookup', wrap(async (req, res) => {
     // Real logins outside production: no real caller's number is looked up here. Test calls
@@ -1442,7 +1547,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     if (!value) return res.json({ contacts: [], l27: null });
     const contacts = await svc.contactsByIdentity(db, kind, value);
     const open = contacts.length ? await many(db, "SELECT id, channel, subject FROM conversations WHERE contact_id = ANY($1::bigint[]) AND status <> 'done' ORDER BY last_message_at DESC LIMIT 5", [contacts.map((c) => c.id)]) : [];
-    res.json({ contacts, open, l27: contacts.length ? null : await l27.identify(req.bearer, kind, value) });
+    res.json({ contacts, open, l27: await lookupL27(req.bearer, kind, value, contacts) });
   }));
 
   r.use((err, req, res, _next) => {
@@ -1741,6 +1846,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   if (kustomerMigration) registerKustomerRoutes(r, { migration: kustomerMigration, needRole, wrap });
   // Pinned notes on customers and cleaners (everyone signed in).
   registerContactNoteRoutes(r, { db, wrap });
+  registerGoogleReviewStatusRoutes(r, { db, wrap, needRole, reports, log });
   if (tracker || adjustments) registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap, l27 });
 
   // ---------- KPI scorecard (read-only; docs/kpi.md) ----------

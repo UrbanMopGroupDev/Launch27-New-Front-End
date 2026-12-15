@@ -127,7 +127,7 @@ export interface Continuity {
   without_main: number;
 }
 
-export type ChangeKind = 'moved' | 'cancelled' | 'cleaner_changed' | 'availability' | 'unassigned' | 'outside_hours' | 'double_booked' | 'different_cleaner' | 'cleaner_unavailable';
+export type ChangeKind = 'moved' | 'cancelled' | 'cleaner_changed' | 'availability' | 'unassigned' | 'outside_hours' | 'double_booked' | 'different_cleaner' | 'cleaner_unavailable' | 'short_team';
 export interface ClientInfo {
   id: number;
   name: string;
@@ -144,7 +144,7 @@ export interface Change {
   due: string | null;
   urgent: boolean;
   days_away: number | null;
-  detail: Record<string, unknown> & { why?: string; hours?: string; with?: string[]; from_label?: string; to_label?: string; when_label?: string; duration?: number; from_names?: string[]; to_names?: string[]; main?: string; booked?: string[]; affected_visits?: Visit[] };
+  detail: Record<string, unknown> & { why?: string; hours?: string; with?: string[]; from_label?: string; to_label?: string; when_label?: string; duration?: number; from_names?: string[]; to_names?: string[]; main?: string; booked?: string[]; affected_visits?: Visit[]; needed?: number; have?: number; visit_hours?: number; long_hours?: number | null; repeats?: string | null };
   created_at: string;
   visit: (Visit & { end: string; services: string[] }) | null;
   cleaner: { id: number; location_ids?: number[]; name: string; status: string; hours: string | null; working: boolean } | null;

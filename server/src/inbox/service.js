@@ -374,10 +374,12 @@ export async function removeIdentity(q, actor, identityId) {
 // ---------- assignment ----------
 
 // Push routing: give the conversation to the available queue member with the least open work.
-export async function autoAssign(q, conv) {
+export async function autoAssign(q, conv, { skip = null } = {}) {
   if (!conv.queue_id || conv.owner_id || conv.status !== 'open') return conv;
-  // Queue routing mode (least busy / round robin / manual), agent status and per-channel capacity.
-  const [pick] = await eligibleAgents(q, conv);
+  // Queue routing mode (least busy / round robin / manual), agent status and their limit
+  // (open conversations of every channel together).
+  // skip: the person it was just taken from, so "Unassigned" doesn't hand it straight back.
+  const [pick] = (await eligibleAgents(q, conv)).filter((u) => !skip || Number(u.id) !== Number(skip));
   if (!pick) return conv;
   const updated = await one(q, 'UPDATE conversations SET owner_id = $1, updated_at = now() WHERE id = $2 AND owner_id IS NULL RETURNING *', [pick.id, conv.id]);
   if (!updated) return conv;
@@ -385,6 +387,28 @@ export async function autoAssign(q, conv) {
   await event(q, conv.id, `Assigned to ${pick.name || pick.email} (routing)`, { type: 'assigned', to: pick.id, by: 'routing' });
   await notify(q, pick.id, 'assigned', conv.id, `New ${conv.channel} conversation assigned to you`);
   return updated;
+}
+
+// Refill: give waiting (open, unassigned) conversations to people who have room, most urgent
+// first. Runs when someone closes, snoozes or hands back a conversation, and on every worker
+// tick. Returns how many were assigned. Manual queues are left alone. A conversation someone
+// put back with Unassign doesn't go straight back to them (same as Unassign itself).
+export async function assignWaiting(q, { limit = 100 } = {}) {
+  const anyone = await one(q, "SELECT 1 FROM users WHERE presence = 'available' AND active LIMIT 1");
+  if (!anyone) return 0;
+  const waiting = await many(
+    q,
+    `SELECT c.*, (SELECT CASE WHEN m.meta->>'to' IS NULL AND m.meta->>'by' ~ '^[0-9]+$' THEN m.meta->>'from' END
+                  FROM messages m WHERE m.conversation_id = c.id AND m.kind = 'event' AND m.meta->>'type' = 'assigned'
+                  ORDER BY m.id DESC LIMIT 1) AS returned_by
+     FROM conversations c JOIN queues qu ON qu.id = c.queue_id
+     WHERE c.owner_id IS NULL AND c.status = 'open' AND qu.routing_mode <> 'manual'
+     ORDER BY c.priority DESC, c.sla_due_at ASC NULLS LAST, c.created_at ASC LIMIT $1`,
+    [limit],
+  );
+  let n = 0;
+  for (const { returned_by: skip, ...c } of waiting) if ((await autoAssign(q, c, { skip: skip ? Number(skip) : null })).owner_id) n++;
+  return n;
 }
 
 // ---------- inbound ----------
@@ -563,9 +587,11 @@ async function findThreadRow(q, { channel, from, to, contactId, threadKey, refer
       [from, to, contactId ?? null],
     );
   }
-  // voice: join whatever is open with this person
+  // voice: a call is its own conversation on the person's timeline, never part of their text
+  // or email. It joins the call conversation still open with them (a missed call and its
+  // callback read as one), else starts a new one.
   if (contactId) {
-    const open = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contactId]);
+    const open = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND channel = 'voice' AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contactId]);
     if (open) return open;
   }
   return one(q, "SELECT * FROM conversations WHERE their_identity = $1 AND channel = 'voice' ORDER BY last_message_at DESC LIMIT 1", [from]);
@@ -573,11 +599,14 @@ async function findThreadRow(q, { channel, from, to, contactId, threadKey, refer
 
 // ---------- calls (RingCentral widget events) ----------
 
-// "Outbound call to Jane Smith, answered, 4 min": the line in the thread and on the card.
-// An outbound call names who was called.
+// "Outbound call, no answer" / "Inbound call, answered, 4 min": the line in the thread and on the card.
+const CALL_RESULT = { answered: 'answered', missed: 'missed', voicemail: 'voicemail', no_answer: 'no answer' };
+// An outbound call names who was called: "Outbound call to Jane Smith, answered, 4 min".
 export function callSummary(direction, call, name = null) {
+  const mins = call.duration_seconds ? Math.round(call.duration_seconds / 60) : 0;
+  const length = !call.duration_seconds ? '' : mins ? `, ${mins} min` : ', under a minute';
   const who = direction === 'out' && name ? ` to ${name}` : '';
-  return `${direction === 'in' ? 'Inbound' : 'Outbound'} call${who}, ${call.result || 'answered'}${call.duration_seconds ? `, ${Math.round(call.duration_seconds / 60)} min` : ''}`;
+  return `${direction === 'in' ? 'Inbound' : 'Outbound'} call${who}, ${CALL_RESULT[call.result] || call.result || 'answered'}${length}`;
 }
 
 // A contact with no name, or a placeholder such as "Unnamed", has no name to show.
@@ -657,14 +686,15 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
     }
     return res;
   }
-  // Outbound: attach to the person's open conversation, or start a voice conversation owned by the caller.
+  // Outbound: the call conversation still open with this person (calling back a missed call
+  // stops its clock), else a new one owned by the caller. Never their text or email conversation.
   const phone = normalizePhone(theirs);
   if (!phone) throw new InboxError(400, `Can't read the number called: ${theirs}`);
   let contact = (await calledContact(q, phone, called, { actorId: user?.id ?? null })) || (await contactForIdentity(q, 'phone', phone, { lookup }));
   contact = await nameFromL27(q, contact, phone, lookup, { actorId: user?.id ?? null });
   const name = realName(contact.name) || realName(called?.name) || realName(lookup?.name);
   const summary = callSummary(direction, call, name);
-  let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
+  let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND channel = 'voice' AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
   if (!conv) {
     const ops = await one(q, "SELECT id FROM queues WHERE slug = 'operations'");
     conv = await one(q, "INSERT INTO conversations (contact_id, channel, our_identity, their_identity, queue_id, owner_id, routed_by) VALUES ($1,'voice',$2,$3,$4,$5,'Outbound call') RETURNING *", [contact.id, normalizePhone(ours), phone, ops?.id, user?.id ?? null]);
@@ -675,8 +705,10 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
      VALUES ($1,'call','out','voice',$2,$3,$4,$5,$6,$7::jsonb,$8) RETURNING *`,
     [conv.id, normalizePhone(ours), phone, summary, user?.id ?? null, extId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, called_name: name || undefined }), call.started_at ? new Date(call.started_at) : now],
   );
+  // The card on the timeline says what the last call was; only a call that reached them stops the clock.
+  await q.query('UPDATE conversations SET last_message_at = now(), last_preview = $2 WHERE id = $1', [conv.id, summary]);
   if (call.result !== 'no_answer') {
-    await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()), last_message_at = now(), last_preview = $2 WHERE id = $1', [conv.id, summary]);
+    await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1', [conv.id]);
   }
   return { conversationId: conv.id, messageId: msg.id, contactId: contact.id };
 }
@@ -924,6 +956,8 @@ export async function updateConversation(q, user, convId, patch) {
   if (label) await event(q, convId, `${label} by ${user.name || user.email}`, { type: 'updated', changes }, user.id);
   await audit(q, user.id, 'conversation.updated', 'conversation', convId, changes);
   if (changes.queue && !updated.owner_id) updated = await autoAssign(q, updated);
+  // Closing or snoozing frees a place: the next waiting conversation goes out now.
+  if (changes.status && conv.status === 'open' && conv.owner_id) await assignWaiting(q);
   return updated;
 }
 
@@ -1027,6 +1061,8 @@ export async function mergeConversations(q, user, keepId, mergeIds) {
   const donor = keep.complaint == null ? drops.find((d) => d.complaint != null) : null;
   if (donor) await q.query('UPDATE conversations SET complaint = NULL WHERE id = $1', [donor.id]);
   await audit(q, user.id, 'conversation.merged', 'conversation', keepN, { merged: drops.map((d) => ({ id: Number(d.id), channel: d.channel, subject: d.subject, status: d.status, owner_id: d.owner_id == null ? null : Number(d.owner_id) })), messages_moved: moved });
+  // The merged conversations no longer count against their owners: the next waiting one goes out.
+  if (drops.some((d) => d.status === 'open' && d.owner_id)) await assignWaiting(q);
   return updated;
 }
 
@@ -1043,17 +1079,42 @@ export async function claim(q, user, convId) {
   return updated;
 }
 
+// Who a conversation can be handed to: active people who work Residential (home brand
+// Residential, or none = both). Commercial-only staff work on Commercial's own platform.
+export const ASSIGNABLE_SQL = "u.active IS NOT FALSE AND u.brand IS DISTINCT FROM 'commercial'";
+
+// Reassign, take over or return to the queue. Any active person may do it, whoever owns the
+// conversation now (as in Kustomer); open and snoozed conversations only (reopen a done one first).
 export async function assign(q, actor, convId, userId, reason = null) {
-  const target = userId ? await one(q, 'SELECT * FROM users WHERE id = $1', [userId]) : null;
+  const target = userId ? await one(q, `SELECT u.*, (${ASSIGNABLE_SQL}) AS assignable FROM users u WHERE u.id = $1`, [userId]) : null;
   if (userId && !target) throw new InboxError(404, 'User not found');
-  const before = await one(q, 'SELECT owner_id FROM conversations WHERE id = $1', [convId]);
+  if (target && !target.assignable) throw new InboxError(400, `${target.name || target.email} isn't on the Residential team, so they can't take Residential conversations`);
+  const before = await one(q, 'SELECT c.owner_id, c.status, u.name AS owner_name, u.email AS owner_email FROM conversations c LEFT JOIN users u ON u.id = c.owner_id WHERE c.id = $1 FOR UPDATE OF c', [convId]);
   if (!before) throw new InboxError(404, 'Conversation not found');
-  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [convId, userId || null]);
-  const who = target ? target.name || target.email : 'the queue';
-  await event(q, convId, `${target ? 'Assigned to' : 'Returned to'} ${who} by ${actor.name || actor.email}${reason ? ` (${reason})` : ''}`, { type: 'assigned', from: before.owner_id, to: userId || null, by: actor.id, reason }, actor.id);
-  if (target && target.id !== actor.id) await notify(q, target.id, 'assigned', convId, `${actor.name || actor.email} assigned you a conversation`);
-  await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from: before.owner_id, to: userId || null, reason });
-  return target ? updated : autoAssign(q, updated);
+  if (!['open', 'snoozed'].includes(before.status)) throw new InboxError(409, 'This conversation is done. Reopen it first, then reassign it.');
+  const from = before.owner_id == null ? null : Number(before.owner_id);
+  const to = target ? Number(target.id) : null;
+  if (from === to) return one(q, 'SELECT * FROM conversations WHERE id = $1', [convId]);
+  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [convId, to]);
+  const name = (u) => u?.name || u?.email;
+  const actorName = name(actor);
+  const prevName = from ? before.owner_name || before.owner_email : null;
+  const targetName = name(target);
+  const note = reason ? ` (${reason})` : '';
+  let text;
+  if (to && to === Number(actor.id)) text = prevName ? `${actorName} took over from ${prevName}` : `Taken by ${actorName}`;
+  else if (to) text = !prevName ? `Assigned to ${targetName} by ${actorName}` : from === Number(actor.id) ? `Reassigned to ${targetName} by ${actorName}` : `Reassigned from ${prevName} to ${targetName} by ${actorName}`;
+  else text = prevName && from !== Number(actor.id) ? `Returned to the queue from ${prevName} by ${actorName}` : `Returned to the queue by ${actorName}`;
+  const detail = { previous_assignee_id: from, new_assignee_id: to, changed_by: Number(actor.id), reason: reason || null };
+  await event(q, convId, `${text}${note}`, { type: 'assigned', from, to, by: actor.id, reason, ...detail }, actor.id);
+  if (to && to !== Number(actor.id)) await notify(q, to, 'assigned', convId, prevName && from !== Number(actor.id) ? `${actorName} gave you a conversation from ${prevName}` : `${actorName} assigned you a conversation`);
+  if (from && from !== Number(actor.id)) await notify(q, from, 'assigned', convId, to === Number(actor.id) ? `${actorName} took over your conversation` : to ? `${actorName} moved your conversation to ${targetName}` : `${actorName} returned your conversation to the queue`);
+  await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from, to, reason, ...detail });
+  // Unassigned: back in the queue for whoever is free next, but not straight back to the person it came from.
+  const result = target ? updated : await autoAssign(q, updated, { skip: from });
+  // Moving it off someone frees a place for them.
+  if (from) await assignWaiting(q);
+  return result;
 }
 
 // Hand an agent's open and snoozed work back to the queues.
@@ -1123,6 +1184,6 @@ export async function tick(q, now = new Date()) {
     const targets = new Set([c.owner_id, ...(await supervisors(q)).map((s) => s.id)].filter(Boolean));
     for (const id of targets) await notify(q, id, 'sla_breach', c.id, 'A reply target was missed');
   }
-  const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors });
+  const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors, assignWaiting });
   return { woke: woke.length, warned: warn.length, breached: breached.length, ...wf };
 }

@@ -1,13 +1,15 @@
 import { CleanerAdjustmentCard } from '../tracker/CleanerAdjustment';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Component, Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type ConversationDetail } from '../inbox/api';
-import { ConversationView, DonePanel, type ComposerHandle } from '../inbox/ConversationView';
+import { AssigneePicker, ConversationView, DonePanel, type ComposerHandle } from '../inbox/ConversationView';
 import { Avatar, Customer360 } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
-import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
+import { searchGroups, searchName } from '../inbox/searches';
+import { PANES, fitPane, type PaneSide, type PaneWidths } from '../inbox/panes';
+import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowLines, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
 import { Icon } from '../components/Icon';
 import { l27 } from '../api';
 import type { Booking } from '../types';
@@ -30,11 +32,27 @@ export function InboxPage() {
   // Desktop: the details panel can be folded away to give the conversation more room. Remembered.
   const [sideHidden, setSideHiddenState] = useState(() => prefs.get<boolean>('sideHidden', false));
   const setSideHidden = (v: boolean) => { setSideHiddenState(v); prefs.set('sideHidden', v); };
+  // Desktop: drag the edge of the list or of the details panel to make it slimmer or wider. Remembered.
+  const box = useRef<HTMLDivElement>(null);
+  const [widths, setWidthsState] = useState<PaneWidths>(() => prefs.get<PaneWidths>('paneWidths', {}));
+  const setWidth = (side: PaneSide, px: number | null, save: boolean) => {
+    const other: PaneSide = side === 'left' ? 'right' : 'left';
+    setWidthsState((w) => {
+      // Under 1200px wide the details panel is not shown, so it takes no room from the list.
+      const taken = other === 'right' && (sideHidden || window.innerWidth <= 1200) ? (sideHidden ? 40 : 0) : w[other] ?? PANES[other].base;
+      const next = { ...w, [side]: px == null ? undefined : fitPane(side, px, box.current?.clientWidth || 0, taken) };
+      if (save) prefs.set('paneWidths', next);
+      return next;
+    });
+  };
+  const paneStyle = { ...(widths.left ? { '--ws-left': `${widths.left}px` } : {}), ...(widths.right ? { '--ws-right': `${widths.right}px` } : {}) } as React.CSSProperties;
 
   return (
-    <div className={`workspace${convId ? ' has-conv' : ''}${convId && person ? ' show-person' : ''}${sideHidden ? ' side-hidden' : ''}`}>
+    <div ref={box} style={paneStyle} className={`workspace${convId ? ' has-conv' : ''}${convId && person ? ' show-person' : ''}${sideHidden ? ' side-hidden' : ''}`}>
       <WorkList view={view} setView={(v) => setParams(v === 'all' ? {} : { view: v })} activeId={convId} />
-      <section className="ws-center">{convId ? <ConversationView key={convId} id={convId} composerRef={composer} onShowPerson={() => setPerson(true)} assist={detail.data ? <AssistBar detail={detail.data} onUse={(t) => composer.current?.insert(t)} /> : null} /> : <EmptyState />}</section>
+      <PaneResizer side="left" label="conversation list" width={widths.left ?? PANES.left.base} onChange={setWidth} />
+      {!sideHidden && <PaneResizer side="right" label="details panel" width={widths.right ?? PANES.right.base} onChange={setWidth} />}
+      <section className="ws-center">{convId ? <ViewSafe key={convId}><ConversationView key={convId} id={convId} composerRef={composer} onShowPerson={() => setPerson(true)} assist={detail.data ? <AssistBar detail={detail.data} onUse={(t) => composer.current?.insert(t)} /> : null} /></ViewSafe> : <EmptyState />}</section>
       <aside className="ws-right">
         {sideHidden ? (
           <button type="button" className="ws-side-toggle" title="Show the details panel" aria-label="Show the details panel" aria-expanded={false} onClick={() => setSideHidden(false)}><Icon name="panel-open" size={16} /></button>
@@ -51,6 +69,57 @@ export function InboxPage() {
         {sideHidden && !person ? null : detail.data ? <Panel360 key={`${convId}-${detail.data.contact?.id}`} detail={detail.data} onInsert={(t) => { composer.current?.insert(t); setPerson(false); }} /> : <div className="muted small pad">Pick a conversation to see the customer or cleaner here.</div>}
       </aside>
     </div>
+  );
+}
+
+// The bar between two panes. Drag it, or focus it and use the arrow keys; double-click puts the
+// pane back to its usual width.
+function PaneResizer({ side, label, width, onChange }: { side: PaneSide; label: string; width: number; onChange: (side: PaneSide, px: number | null, save: boolean) => void }) {
+  const [dragging, setDragging] = useState(false);
+  const start = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const x0 = e.clientX;
+    let latest = width;
+    setDragging(true);
+    document.body.classList.add('ws-resizing');
+    const move = (ev: PointerEvent) => {
+      latest = width + (side === 'left' ? ev.clientX - x0 : x0 - ev.clientX);
+      onChange(side, latest, false);
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      document.body.classList.remove('ws-resizing');
+      setDragging(false);
+      onChange(side, latest, true);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  };
+  const wider = side === 'left' ? 'ArrowRight' : 'ArrowLeft';
+  const slimmer = side === 'left' ? 'ArrowLeft' : 'ArrowRight';
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Width of the ${label}`}
+      aria-valuenow={Math.round(width)}
+      aria-valuemin={PANES[side].min}
+      aria-valuemax={PANES[side].max}
+      tabIndex={0}
+      title={`Drag to make the ${label} slimmer or wider. Double-click for the usual width.`}
+      className={`ws-resizer ${side}${dragging ? ' dragging' : ''}`}
+      onPointerDown={start}
+      onDoubleClick={() => onChange(side, null, true)}
+      onKeyDown={(e) => {
+        if (e.key !== wider && e.key !== slimmer) return;
+        e.preventDefault();
+        onChange(side, width + (e.key === wider ? 24 : -24), true);
+      }}
+    />
   );
 }
 
@@ -126,6 +195,26 @@ function EmptyState() {
 
 type Sort = 'newest' | 'oldest' | 'due';
 
+// A conversation that can't be drawn (a message stored in a shape this page doesn't expect)
+// must not blank the whole inbox: say so in its place and leave the list and menu working.
+class ViewSafe extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(err: unknown) {
+    console.error('Conversation could not be shown', err);
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="muted pad" role="alert">
+        This conversation could not be shown. The rest of the inbox still works: pick another conversation, or reload the page to try again. If it keeps happening, tell whoever looks after the portal and send them this page's link.
+      </div>
+    );
+  }
+}
+
 const SORT_LABEL: Record<Sort, string> = { newest: 'Newest first', oldest: 'Oldest first', due: 'Reply deadline' };
 
 function WorkList({ view, setView, activeId }: { view: string; setView: (v: string) => void; activeId: number | null }) {
@@ -140,9 +229,20 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
   const [sort, setSortState] = useState<Sort>(() => prefs.get<Sort>('sort', 'newest'));
   const [since, setSinceState] = useState<Since>(() => prefs.get<Since>('since', ''));
   const [showFilters, setShowFilters] = useState(false);
+  // Searches menu: opens over the list, closes on a choice, a click elsewhere or Escape.
+  const [searchesOpen, setSearchesOpen] = useState(false);
+  const searchesRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!searchesOpen) return;
+    const away = (e: MouseEvent) => { if (!searchesRef.current?.contains(e.target as Node)) setSearchesOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setSearchesOpen(false); };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [searchesOpen]);
   // "New conversation": find or add the person, then text or email them.
   const [composing, setComposing] = useState(false);
-  // Select: tick several conversations and mark them done together.
+  // Select: tick several conversations and mark them done or reassign them together.
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [closing, setClosing] = useState(false);
@@ -156,6 +256,21 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
       setClosing(false);
       if (!r.failed.length) setSelecting(false);
       queryClient.invalidateQueries({ queryKey: ['inbox'] });
+    },
+    onError: (err) => setBulkMsg((err as Error).message),
+  });
+  const [reassigning, setReassigning] = useState(false);
+  const [bulkReason, setBulkReason] = useState('');
+  const bulkAssign = useMutation({
+    mutationFn: (userId: number | null) => inbox.bulkAssign([...picked], userId, bulkReason.trim() || undefined),
+    onSuccess: (r) => {
+      setBulkMsg(`${r.assigned.length} reassigned${r.failed.length ? `; ${r.failed.length} couldn't be: ${r.failed.map((f) => f.error).filter((e, i, a) => a.indexOf(e) === i).join('; ')}` : ''}.`);
+      setPicked(new Set(r.failed.map((f) => f.id)));
+      setReassigning(false);
+      setBulkReason('');
+      if (!r.failed.length) setSelecting(false);
+      queryClient.invalidateQueries({ queryKey: ['inbox'] });
+      queryClient.invalidateQueries({ queryKey: ['tracker'] });
     },
     onError: (err) => setBulkMsg((err as Error).message),
   });
@@ -181,15 +296,18 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
     onError: (err) => setBulkMsg((err as Error).message),
   });
   const toggle = (id: number) => { setMerging(false); setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; }); };
-  const stopSelecting = () => { setSelecting(false); setPicked(new Set()); setClosing(false); setMerging(false); };
+  const stopSelecting = () => { setSelecting(false); setPicked(new Set()); setClosing(false); setReassigning(false); setMerging(false); };
   const setSort = (v: Sort) => { setSortState(v); prefs.set('sort', v); };
   const setSince = (v: Since) => { setSinceState(v); prefs.set('since', v); };
   // Re-computed each minute so "today" rolls over without a reload.
   const minute = Math.floor(Date.now() / 60_000);
   const sinceAt = sinceISO(since, minute * 60_000);
+  // Searching looks through done and snoozed conversations too (history from Kustomer is all
+  // done), unless a status was picked under More filters.
+  const listStatus = q.trim() && status === 'open' ? 'all' : status;
   const list = useQuery({
-    queryKey: ['inbox', 'list', view, status, channel, role, q, sort, sinceAt],
-    queryFn: () => inbox.list({ view, status, channel: channel || undefined, role: role || undefined, q: q || undefined, sort, since: sinceAt }),
+    queryKey: ['inbox', 'list', view, listStatus, channel, role, q, sort, sinceAt],
+    queryFn: () => inbox.list({ view, status: listStatus, channel: channel || undefined, role: role || undefined, q: q || undefined, sort, since: sinceAt }),
     refetchInterval: 5_000,
   });
   const primary = [
@@ -202,7 +320,9 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
     { key: 'breached', label: 'Late', n: counts.data?.breached, hint: 'Past their reply target' },
     { key: 'mentions', label: 'Mentions', n: counts.data?.mentions, hint: 'Teammates @mentioned you' },
   ].filter((v) => !!v.n || view === v.key);
-  const queueId = view.startsWith('queue:') ? view.slice(6) : '';
+  // Searches: the master inbox, each teammate's inbox and each queue, with open counts.
+  const groups = searchGroups({ counts: counts.data, queues: meta.data?.queues, meId: me.data?.id });
+  const currentSearch = searchName(view, groups);
   const extraFilters = (status !== 'open' ? 1 : 0) + (channel ? 1 : 0) + (role ? 1 : 0);
   const now = Date.now();
   const grouped = sort !== 'due';
@@ -220,26 +340,34 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
           </button>
         ))}
       </div>
-      {(attention.length > 0 || (meta.data?.queues.length ?? 0) > 1) && (
-        <div className="ws-attention">
-          {attention.map((v) => (
-            <button key={v.key} title={v.hint} className={`ws-pill ${v.key === 'breached' ? 'late' : ''} ${view === v.key ? 'active' : ''}`} onClick={() => setView(view === v.key ? 'all' : v.key)}>
-              <Icon name={VIEW_ICON[v.key] || 'inbox'} size={13} /> {v.label} {!!v.n && <span className="count">{v.n}</span>}
-            </button>
-          ))}
-          {/* One queue is just the inbox: nothing to choose between. */}
-          {(meta.data?.queues.length || 0) > 1 && (
-            <select className={queueId ? 'ws-queue active' : 'ws-queue'} aria-label="Queue" value={queueId} onChange={(e) => setView(e.target.value ? `queue:${e.target.value}` : 'all')}>
-              <option value="">All queues</option>
-              {meta.data?.queues.map((qu) => (
-                <option key={qu.id} value={qu.id}>
-                  {qu.name}{qu.restricted ? ' (restricted)' : ''}{counts.data?.queues[qu.id] ? ` · ${counts.data.queues[qu.id]}` : ''}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      )}
+      <div className="ws-searches" ref={searchesRef}>
+        <button type="button" className={searchesOpen ? 'ws-searches-head open' : 'ws-searches-head'} aria-haspopup="true" aria-expanded={searchesOpen} onClick={() => setSearchesOpen((x) => !x)} title="The lists the team opens every day: the master inbox, each person's inbox, each queue">
+          <Icon name="inbox" size={13} />
+          <span className="ws-searches-title">Searches</span>
+          <span className="ws-searches-current">{currentSearch || 'Choose one'}</span>
+          <Icon name="chevron-down" size={13} />
+        </button>
+        {attention.map((v) => (
+          <button key={v.key} title={v.hint} className={`ws-pill ${v.key === 'breached' ? 'late' : ''} ${view === v.key ? 'active' : ''}`} onClick={() => setView(view === v.key ? 'all' : v.key)}>
+            <Icon name={VIEW_ICON[v.key] || 'inbox'} size={13} /> {v.label} {!!v.n && <span className="count">{v.n}</span>}
+          </button>
+        ))}
+        {searchesOpen && (
+          <nav className="ws-search-list" aria-label="Searches">
+            {groups.map((g) => (
+              <div key={g.title} className="ws-search-group">
+                <div className="ws-search-group-title">{g.title}</div>
+                {g.items.map((it) => (
+                  <button key={it.view} type="button" title={it.hint} aria-current={view === it.view ? 'true' : undefined} className={view === it.view ? 'ws-search active' : 'ws-search'} onClick={() => { setView(it.view); setSearchesOpen(false); }}>
+                    <span className="ws-search-name">{it.label}</span>
+                    {!!it.n && <span className="count">{it.n}</span>}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
+        )}
+      </div>
       <div className="ws-filters">
         <input type="search" placeholder="Search name, number, message" value={q} onChange={(e) => setQ(e.target.value)} />
         <select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
@@ -291,8 +419,9 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
               <input type="checkbox" aria-label="Select all shown" checked={!!list.data?.length && list.data.every((c) => picked.has(c.id))} onChange={(e) => setPicked(e.target.checked ? new Set(list.data?.filter((c) => c.status !== 'done').map((c) => c.id)) : new Set())} />
               <span>{picked.size} selected</span>
             </label>
-            <button type="button" disabled={!picked.size || bulk.isPending} onClick={() => { setMerging(false); setClosing(true); }}>Mark done</button>
-            <button type="button" className="secondary" disabled={picked.size < 2 || picked.size > 21 || bulkMerge.isPending} title="Make one conversation out of several with the same person" onClick={() => { setClosing(false); setBulkMsg(null); setMerging(!merging); }}>Merge</button>
+            <button type="button" disabled={!picked.size || bulk.isPending} onClick={() => { setReassigning(false); setMerging(false); setClosing(true); }}>Mark done</button>
+            <button type="button" className="secondary" disabled={!picked.size || bulkAssign.isPending} onClick={() => { setClosing(false); setMerging(false); setReassigning(!reassigning); }}>Reassign</button>
+            <button type="button" className="secondary" disabled={picked.size < 2 || picked.size > 21 || bulkMerge.isPending} title="Make one conversation out of several with the same person" onClick={() => { setClosing(false); setReassigning(false); setBulkMsg(null); setMerging(!merging); }}>Merge</button>
           </div>
           {merging && (
             <div className="inline-panel">
@@ -301,6 +430,14 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                 <button type="button" disabled={bulkMerge.isPending} onClick={() => bulkMerge.mutate()}>{bulkMerge.isPending ? 'Merging…' : 'Yes, merge them'}</button>
                 <button type="button" className="link" onClick={() => setMerging(false)}>Cancel</button>
               </div>
+            </div>
+          )}
+          {reassigning && (
+            <div className="inline-panel">
+              <div className="small muted">Reassign {picked.size} to</div>
+              <AssigneePicker busy={bulkAssign.isPending} onPick={(userId) => bulkAssign.mutate(userId)} />
+              <input className="full" placeholder="Reason or note (optional): shown on each timeline" value={bulkReason} onChange={(e) => setBulkReason(e.target.value)} />
+              <button type="button" className="link" onClick={() => setReassigning(false)}>Cancel</button>
             </div>
           )}
           {closing && meta.data && (
@@ -317,11 +454,12 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
               ? 'Nothing assigned. Set yourself to Available to receive work.'
               : view === 'mine' && counts.data?.unassigned
                 ? <>Nothing assigned to you. <button type="button" className="link small" onClick={() => setView('unassigned')}>{counts.data.unassigned} unassigned</button> waiting.</>
-                : since ? 'Nothing in this time range.' : 'Nothing here.'}
+                : q.trim() ? `Nothing found for "${q.trim()}"${since ? ' in this time range' : ''}${view !== 'all' ? '. Try the All tab' : ''}.` : since ? 'Nothing in this time range.' : 'Nothing here.'}
           </div>
         )}
         {list.data?.map((c) => {
           const sla = c.status === 'open' ? slaText(c.sla_due_at, now) : null;
+          const lines = rowLines(c.subject, c.last_preview);
           const bucket = grouped ? dayBucket(c.last_message_at, now) : '';
           const header = grouped && bucket !== lastBucket ? bucket : null;
           lastBucket = bucket;
@@ -339,10 +477,15 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                     </span>
                     <span className="muted small wl-time" title={`${ago(c.last_message_at, now)} ago`}>{rowTime(c.last_message_at, now)}</span>
                   </div>
-                  <div className="ws-preview">{c.subject ? <b>{c.subject} · </b> : null}{c.last_preview}</div>
+                  <div className={`ws-preview${lines.subject ? ' has-subject' : ''}`}>
+                    {lines.subject && <b className="ws-subject">{lines.subject}</b>}
+                    <span className="ws-last">{lines.preview}</span>
+                  </div>
                   <div className="ws-row-meta">
                     <Icon name={c.channel} size={14} label={c.channel === 'sms' ? 'Text' : c.channel === 'email' ? 'Email' : c.channel === 'voice' ? 'Call' : 'Chat'} />
                     {sla && <span className={sla.tone === 'late' ? 'chip neg' : sla.tone === 'warn' ? 'chip warn' : 'chip'}>{sla.text}</span>}
+                    {c.kustomer_snoozed && <span className="chip warn" title={c.kustomer_snooze_until ? `Snoozed in Kustomer until ${new Date(c.kustomer_snooze_until).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' })}` : 'Snoozed in Kustomer when the team moved over'}>Snoozed in Kustomer</span>}
+                    {listStatus === 'all' && c.status !== 'open' && <span className="chip">{c.status === 'done' ? 'Done' : 'Snoozed'}</span>}
                     {c.has_complaint && <span className="chip neg">Complaint</span>}
                     {c.l27_booking_id && <span className="chip">#{c.l27_booking_id}</span>}
                     {view !== 'mine' && <span className="muted small ws-owner">{c.owner_name || 'Unassigned'}</span>}

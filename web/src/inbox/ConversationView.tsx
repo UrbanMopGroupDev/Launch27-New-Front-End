@@ -2,11 +2,16 @@ import { ComplaintButtons } from '../tracker/ConversationComplaint';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type Channel, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, drafts, fillTemplate, filledVariables, fullTime, slaText, templateVars, unfilledVariables, useInboxMe, useMeta } from './util';
+import { inbox, type Channel, type ContactConversation, type ConversationDetail, type Disposition, type Message } from './api';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, drafts, fillTemplate, filledVariables, firstName, slaText, templateVars, unfilledVariables, useInboxMe, useMeta } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
+import { useContactConversations } from './Customer360';
+import { ConvCard, OpenCard, TimelineFilters, VisitRows } from './PersonTimeline';
+import { emailDetails } from './fullEmail';
+import { isFirstText, textOpener } from './opener';
+import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 
 export interface ComposerHandle {
   insert: (text: string) => void;
@@ -15,33 +20,15 @@ export interface ComposerHandle {
 export function ConversationView({ id, composerRef, assist, onShowPerson }: { id: number; composerRef?: React.Ref<ComposerHandle>; assist?: React.ReactNode; onShowPerson?: () => void }) {
   const queryClient = useQueryClient();
   const detail = useQuery({ queryKey: ['inbox', 'conversation', id], queryFn: () => inbox.get(id), refetchInterval: 5_000 });
-  // One timeline per person: their texts, calls and emails together, however they reached
-  // us. Email conversations open on their own thread instead: one sender often writes about
-  // several things, and each email thread is its own piece of work. The choice is remembered
-  // separately for email and for texts and calls.
-  const isEmail = detail.data?.conversation.channel === 'email';
-  const prefKey = isEmail ? 'inbox.wholeHistory.email' : 'inbox.wholeHistory';
-  const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const stored = (() => {
-    try {
-      const v = localStorage.getItem(prefKey);
-      return v === null ? !isEmail : v !== 'off';
-    } catch {
-      return !isEmail;
-    }
-  })();
-  const whole = picked[prefKey] ?? stored;
-  const hasContact = !!detail.data?.contact;
-  const history = useQuery({ queryKey: ['inbox', 'history', id], queryFn: () => inbox.personHistory(id), enabled: whole && hasContact, refetchInterval: 5_000 });
-  const toggleWhole = () => {
-    const next = !whole;
-    setPicked((p) => ({ ...p, [prefKey]: next }));
-    try {
-      localStorage.setItem(prefKey, next ? 'on' : 'off');
-    } catch {
-      /* not remembered */
-    }
-  };
+  // The person's timeline, the way the team read a customer in Kustomer: every conversation
+  // with them is a card, newest first, and the open one sits in its place among them, expanded,
+  // with its own thread and reply box. Minimised, the page is the person: all their cards.
+  const [min, setMin] = useState(false);
+  const [filter, setFilter] = useState<TimelineFilter>('conversations');
+  const [status, setStatus] = useState<StatusFilter>('any');
+  const contactId = detail.data?.contact?.id;
+  const convs = useContactConversations(contactId);
+  const others = useMemo(() => convs.data?.pages.flatMap((p) => p.rows) || [], [convs.data]);
   const me = useInboxMe();
   const meta = useMeta();
   const [panel, setPanel] = useState<null | 'done' | 'snooze' | 'assign' | 'merge'>(null);
@@ -53,7 +40,10 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
   useEffect(() => {
     if (shownId && Number(shownId) !== Number(id) && location.pathname.endsWith(`/${id}`)) navigate(`${location.pathname.slice(0, -String(id).length)}${shownId}${location.search}`, { replace: true });
   }, [shownId, id, location.pathname, location.search, navigate]);
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['inbox'] });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['inbox'] });
+    queryClient.invalidateQueries({ queryKey: ['tracker'] }); // the complaints tracker shows the conversation's owner
+  };
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: () => {
@@ -85,80 +75,158 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
             <ContactName detail={d} onSaved={refresh} />
             {d.contact?.roles?.map((r) => <span key={r} className={`role-badge ${r}`}>{ROLE_LABEL[r]}</span>)}
           </h2>
-          <div className="muted small">
-            <Icon name={c.channel} size={13} /> {CHANNEL_LABEL[c.channel]} · {displayIdentity(c.their_identity)} → {displayIdentity(c.our_identity)} · #{c.id}
-            {c.channel === 'email'
-              ? c.subject && <> · <span className="clip">{c.subject}</span></>
-              : <> · <SubjectField subject={c.subject} busy={act.isPending} onSave={(subject) => act.mutate(() => inbox.patch(c.id, { subject }))} /></>}
-          </div>
-        </div>
-        <div className="conv-state">
-          <span className={`status-pill ${c.status}`}>{c.status === 'snoozed' ? `Snoozed until ${fmtDateTime(c.snooze_until || undefined)}` : c.status}</span>
-          {sla && <span className={`sla ${sla.tone}`} title={d.sla_policy?.name}>{sla.text}</span>}
-          {c.priority >= 4 && <span className="pill late">P{c.priority}</span>}
-        </div>
-      </header>
-
-      <div className="conv-toolbar">
-        <span className="small">
-          <CleanerField detail={d} onSave={(cleaner) => act.mutate(() => inbox.patch(id, cleaner))} /> ·{' '}
-          {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <b>{d.owner.name || d.owner.email}</b>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
-        </span>
-        <div className="actions">
-          {!c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
-          <button className="secondary" onClick={() => setPanel(panel === 'assign' ? null : 'assign')}>Assign</button>
-          {c.status !== 'done' && <button className="secondary" onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')}>Snooze</button>}
-          {d.others.length > 0 && <button className="secondary" title="Bring this person's other conversations into this one" onClick={() => setPanel(panel === 'merge' ? null : 'merge')}>Merge</button>}
-          <ComplaintButtons detail={d} />
-          {c.status !== 'done' ? (
-            <button onClick={() => setPanel(panel === 'done' ? null : 'done')}>Done</button>
+          {min ? (
+            <div className="muted small">Every conversation with {d.contact?.name?.split(' ')[0] || 'this person'}, newest first. Open one to read and reply.</div>
           ) : (
-            <button className="secondary" onClick={() => act.mutate(() => inbox.patch(id, { status: 'open' }))}>Reopen</button>
+            <div className="muted small">
+              <Icon name={c.channel} size={13} /> {CHANNEL_LABEL[c.channel]} · {displayIdentity(c.their_identity)} → {displayIdentity(c.our_identity)} · #{c.id}
+              {c.channel === 'email'
+                ? c.subject && <> · <span className="clip">{c.subject}</span></>
+                : <> · <SubjectField subject={c.subject} busy={act.isPending} onSave={(subject) => act.mutate(() => inbox.patch(c.id, { subject }))} /></>}
+            </div>
           )}
         </div>
-      </div>
+        {!min && (
+          <div className="conv-state">
+            <span className={`status-pill ${c.status}`}>{c.status === 'snoozed' ? `Snoozed until ${fmtDateTime(c.snooze_until || undefined)}` : c.status}</span>
+            {sla && <span className={`sla ${sla.tone}`} title={d.sla_policy?.name}>{sla.text}</span>}
+            {c.priority >= 4 && <span className="pill late">P{c.priority}</span>}
+          </div>
+        )}
+      </header>
+
+      {!min && (
+        <div className="conv-toolbar">
+          <span className="small">
+            <CleanerField detail={d} onSave={(cleaner) => act.mutate(() => inbox.patch(id, cleaner))} /> ·{' '}
+            {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <b>{d.owner.name || d.owner.email}</b>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
+          </span>
+          <div className="actions">
+            {c.status !== 'done' && !c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
+            {c.status !== 'done' && c.owner_id && !mine && me.data && (
+              <button disabled={act.isPending} title={`Make it yours. ${d.owner?.name || d.owner?.email || 'The owner'} is told.`} onClick={() => act.mutate(() => inbox.assign(id, me.data!.id))}>Take over</button>
+            )}
+            {c.status !== 'done'
+              ? <button className="secondary" onClick={() => setPanel(panel === 'assign' ? null : 'assign')}>Reassign</button>
+              : <button className="secondary" disabled title="Reopen it first, then reassign it">Reassign</button>}
+            {c.status !== 'done' && <button className="secondary" onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')}>Snooze</button>}
+            {others.some((o) => o.id !== c.id) && <button className="secondary" title="Bring this person's other conversations into this one" onClick={() => setPanel(panel === 'merge' ? null : 'merge')}>Merge</button>}
+            <ComplaintButtons detail={d} />
+            {c.status !== 'done' ? (
+              <button onClick={() => setPanel(panel === 'done' ? null : 'done')}>Done</button>
+            ) : (
+              <button className="secondary" onClick={() => act.mutate(() => inbox.patch(id, { status: 'open' }))}>Reopen</button>
+            )}
+          </div>
+        </div>
+      )}
       {error && <div className="error small">{error}</div>}
 
       {panel === 'done' && meta.data && <DonePanel initial={c.disposition || {}} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}
-      {panel === 'assign' && <AssignPanel detail={d} onCancel={() => setPanel(null)} onAssign={(userId, reason) => act.mutate(() => inbox.assign(id, userId, reason))} onMove={(queueId) => act.mutate(() => inbox.patch(id, { queue_id: queueId }))} />}
+      {panel === 'assign' && <AssignPanel detail={d} busy={act.isPending} onCancel={() => setPanel(null)} onAssign={(userId, reason) => act.mutate(() => inbox.assign(id, userId, reason))} onMove={(queueId) => act.mutate(() => inbox.patch(id, { queue_id: queueId }))} onHandoff={(target, note) => act.mutate(() => inbox.handoff(id, target, note))} />}
 
-      {panel === 'merge' && <MergePanel detail={d} rows={d.others} more={false} onMore={() => {}} busy={act.isPending} onCancel={() => setPanel(null)} onMerge={(ids) => act.mutate(() => inbox.merge(c.id, ids))} />}
+      {panel === 'merge' && <MergePanel detail={d} rows={others.filter((o) => o.id !== c.id)} more={!!convs.hasNextPage} onMore={() => convs.fetchNextPage()} busy={act.isPending} onCancel={() => setPanel(null)} onMerge={(ids) => act.mutate(() => inbox.merge(c.id, ids))} />}
 
-      {d.contact && (d.others.length > 0 || (history.data?.conversations || 0) > 1) && (
-        <div className="tl-scope small">
-          <button type="button" className={whole ? 'tab active' : 'tab'} onClick={() => !whole && toggleWhole()}>Everything with {d.contact.name?.split(' ')[0] || 'them'}</button>
-          <button type="button" className={!whole ? 'tab active' : 'tab'} onClick={() => whole && toggleWhole()}>This {CHANNEL_LABEL[c.channel].toLowerCase()} thread only</button>
-          {whole && <span className="muted"> Texts, calls and emails in one timeline. Your reply goes by {CHANNEL_LABEL[c.channel].toLowerCase()}.</span>}
-        </div>
-      )}
-      <Timeline subject={c.subject} currentId={id} messages={whole && history.data ? history.data.messages.filter((m) => m.conversation_id === id || m.kind !== 'event') : d.messages} />
-      {assist}
+      <PersonTimeline
+        detail={d}
+        rows={others}
+        counts={convs.data?.pages[0]?.counts}
+        more={!!convs.hasNextPage}
+        loadingMore={convs.isFetchingNextPage}
+        onMore={() => convs.fetchNextPage()}
+        min={min}
+        setMin={setMin}
+        filter={filter}
+        setFilter={(f) => {
+          setFilter(f);
+          if (f === 'visits') setMin(true); // visits are about the person, not this conversation
+        }}
+        status={status}
+        setStatus={setStatus}
+      />
+      {!min && assist}
 
-      {c.status === 'done' && c.disposition && (
+      {!min && c.status === 'done' && c.disposition && (
         <div className="done-banner small">
           Done: {c.disposition.audience} · {c.disposition.reason} · {c.disposition.outcome}
           {c.disposition.note && <> · {c.disposition.note}</>}
         </div>
       )}
-      <Composer ref={composerRef} detail={d} mine={!!mine} onSent={refresh} />
+      {/* Hidden, not removed, while minimised: a reply being written is kept. */}
+      <div className="conv-composer" hidden={min}>
+        <Composer ref={composerRef} detail={d} mine={!!mine} onSent={refresh} />
+      </div>
     </div>
   );
 }
 
-function Timeline({ messages, subject, currentId }: { messages: Message[]; subject?: string | null; currentId?: number }) {
+interface TimelineProps {
+  detail: ConversationDetail;
+  rows: TimelineRow[];
+  counts?: { open: number; snoozed: number; done: number };
+  more: boolean;
+  loadingMore: boolean;
+  onMore: () => void;
+  min: boolean;
+  setMin: (v: boolean) => void;
+  filter: TimelineFilter;
+  setFilter: (f: TimelineFilter) => void;
+  status: StatusFilter;
+  setStatus: (s: StatusFilter) => void;
+}
+
+function PersonTimeline({ detail: d, rows, counts, more, loadingMore, onMore, min, setMin, filter, setFilter, status, setStatus }: TimelineProps) {
+  const c = d.conversation;
+  const cid = d.contact?.l27_customer_id || null;
+  const current: TimelineRow = { id: c.id, channel: c.channel, status: c.status, subject: c.subject, last_preview: c.last_preview, last_message_at: c.last_message_at, owner_id: c.owner_id, owner_name: d.owner?.name || d.owner?.email || null, snooze_until: c.snooze_until, source: (c as { source?: string | null }).source ?? null };
+  const { newer, older } = around(rows, current, filter, status);
+  const first = d.contact?.name?.split(' ')[0] || 'this person';
+  return (
+    <div className="timeline ptl">
+      {d.contact && (
+        <div className="ptl-head">
+          <TimelineFilters filter={filter} setFilter={setFilter} status={status} setStatus={setStatus} counts={counts} visits={!!cid} />
+        </div>
+      )}
+      {filter === 'visits' && cid ? (
+        <VisitRows cid={cid} />
+      ) : (
+        <>
+          {newer.map((o) => <ConvCard key={o.id} c={o} />)}
+          {min ? (
+            <ConvCard c={current} current onOpen={() => setMin(false)} />
+          ) : (
+            <OpenCard c={current} onMinimise={d.contact ? () => setMin(true) : undefined}>
+              <Timeline subject={c.subject} messages={d.messages} />
+            </OpenCard>
+          )}
+          {older.map((o) => <ConvCard key={o.id} c={o} />)}
+          {more && (
+            <button type="button" className="secondary" onClick={onMore} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : `Show earlier conversations with ${first}`}
+            </button>
+          )}
+          {min && !newer.length && !older.length && !more && <div className="muted small ptl-none">{filter === 'conversations' && status === 'any' ? `Nothing else with ${first} yet.` : 'Nothing else matches this filter.'}</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
+// One conversation's thread, oldest first, inside its card on the timeline.
+function Timeline({ messages, subject }: { messages: Message[]; subject?: string | null }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // Braces matter: newer browsers return a promise from scrollIntoView, which React would treat as a cleanup.
     end.current?.scrollIntoView({ block: 'end' });
   }, [messages.length]);
   let lastDay = '';
-  // An email's subject shows only when it changes: the header already names the thread, and
+  // An email's subject shows only when it changes: the card already names the thread, and
   // "Re: Booking" under "Booking" is the same subject.
   let lastSubject = sameSubject(subject);
-  let lastOther: number | null = null;
   return (
-    <div className="timeline">
+    <>
       {messages.map((m) => {
         const day = dayHeading(m.created_at);
         const sep = day !== lastDay ? <div key={`d-${m.id}`} className="tl-day"><span>{day}</span></div> : null;
@@ -169,19 +237,10 @@ function Timeline({ messages, subject, currentId }: { messages: Message[]; subje
           showSubject = !!s && s !== lastSubject;
           lastSubject = s || lastSubject;
         }
-        // In "Everything with them", say which other conversation a message belongs to, so a
-        // reply here is not mistaken for an answer to it.
-        const other = currentId && m.conversation_id && m.conversation_id !== currentId && m.kind !== 'event';
-        const tag = other && m.conversation_id !== lastOther ? (
-          <div key={`o-${m.id}`} className="tl-other">
-            From another conversation{m.subject ? <>: <b>{m.subject}</b></> : ''} · <Link to={`/inbox/${m.conversation_id}`}>Open</Link>
-          </div>
-        ) : null;
-        lastOther = other ? m.conversation_id : null;
-        return [sep, tag, renderMessage(m, showSubject && !other)];
+        return [sep, renderMessage(m, showSubject)];
       })}
-      <div ref={end} />
-    </div>
+      <div ref={end} className="tl-end" />
+    </>
   );
 }
 
@@ -247,30 +306,44 @@ function renderMessage(m: Message, showSubject = true) {
         if (m.kind === 'event') {
           return (
             <div key={m.id} className="tl-event">
-              <span>{m.body}</span> <span className="muted">{ago(m.created_at)}</span>
+              <span>{m.body}</span> <span className="muted" title={fullTime(m.created_at)}>{exactTime(m.created_at)}</span>
             </div>
           );
         }
         if (m.kind === 'note') return <NoteMessage key={m.id} m={m} />;
         if (m.kind === 'call') {
           return (
-            <div key={m.id} className={`tl-msg call ${m.direction}`}>
-              <div className="tl-meta"><Icon name="voice" size={13} /> {m.body} · {fmtTime(m.created_at)}</div>
+            <div key={m.id} className="tl-call">
+              <Icon name="voice" size={14} />
+              <b>{m.body}</b>
+              <span className="tl-call-by">{m.direction === 'out' && m.author_name ? `${m.author_name} · ` : ''}{fmtTime(m.created_at)}</span>
               {m.meta?.recording_url && <a href={String(m.meta.recording_url)} target="_blank" rel="noreferrer" className="small">Recording</a>}
             </div>
           );
         }
         const notSent = m.delivery_state === 'not_connected' || m.delivery_state === 'failed';
+        // An email reads as an email: who it is from and to on top, the full width of the card.
+        const isEmail = m.channel === 'email';
         return (
-          <div key={m.id} className={`tl-msg ${m.direction}`}>
+          <div key={m.id} className={`tl-msg ${m.direction}${isEmail ? ' email' : ''}`}>
+            {isEmail && (
+              <div className="tl-from">
+                <Icon name="email" size={13} />
+                <b>{m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)}</b>
+                {m.to_addr && <span className="tl-to">to {displayIdentity(m.to_addr)}</span>}
+                <span className="tl-time">{fmtTime(m.created_at)}</span>
+                <FullEmail m={m} />
+                <ForwardEmail m={m} />
+              </div>
+            )}
             {showSubject && m.subject && m.channel === 'email' && <div className="tl-subject">{m.subject}</div>}
             {(m.body || !smsMediaCount(m)) && <LongText text={m.body || ''} />}
             {m.channel === 'email' && <EmailExtras m={m} />}
             {smsMediaCount(m) > 0 && <TextMedia m={m} />}
             <div className="tl-meta">
-              {m.channel && <Icon name={m.channel} size={12} />} {m.channel ? CHANNEL_LABEL[m.channel] : ''} · {m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)} · {fmtTime(m.created_at)}
-              {m.direction === 'out' && !!m.meta?.via && <span className="muted"> · sent from {String(m.meta.via)}</span>}
-              {m.direction === 'out' && <span className={notSent ? 'delivery bad' : 'delivery'}> · {deliveryLabel(m.delivery_state)}</span>}
+              {!isEmail && <>{m.channel && <Icon name={m.channel} size={12} />} {m.channel ? CHANNEL_LABEL[m.channel] : ''} · {m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)} · {fmtTime(m.created_at)}</>}
+              {m.direction === 'out' && !!m.meta?.via && <span className="muted">{isEmail ? '' : ' · '}sent from {String(m.meta.via)}</span>}
+              {m.direction === 'out' && <span className={notSent ? 'delivery bad' : 'delivery'}>{isEmail && !m.meta?.via ? '' : ' · '}{deliveryLabel(m.delivery_state)}</span>}
               {m.direction === 'out' && m.delivery_state === 'failed' && m.channel === 'sms' && m.meta?.note && <div className="error small">{String(m.meta.note)}</div>}
             </div>
           </div>
@@ -415,8 +488,31 @@ const FILE_KINDS: [RegExp, string, string][] = [
 ];
 export const fileKind = (name: string) => {
   const hit = FILE_KINDS.find(([re]) => re.test(name));
-  return hit ? { label: hit[1], cls: hit[2] } : { label: (name.split('.').pop() || 'FILE').slice(0, 4).toUpperCase(), cls: 'other' };
+  const ext = name.includes('.') ? name.split('.').pop() || '' : '';
+  return hit ? { label: hit[1], cls: hit[2] } : { label: (ext || 'FILE').slice(0, 4).toUpperCase(), cls: 'other' };
 };
+
+// The files listed on an email. A live email lists each file's name and size. History imported
+// from Kustomer lists only Kustomer's id for each file (the file was not copied), so those get
+// a plain name and never a download. Whatever is stored, this returns something safe to draw.
+export function listedFiles(meta: Message['meta'] | null | undefined): { filename: string; size: number; kept: boolean; type?: string }[] {
+  const list = Array.isArray(meta?.attachments) ? (meta.attachments as unknown[]) : [];
+  return list.map((f, i) => {
+    const o = f && typeof f === 'object' ? (f as Record<string, unknown>) : null;
+    const name = o && typeof (o.filename ?? o.name) === 'string' ? String(o.filename ?? o.name).trim() : '';
+    return { filename: name || `Attachment ${i + 1}`, size: Number(o?.size) || 0, kept: !!name, ...(typeof o?.type === 'string' ? { type: o.type.toLowerCase() } : {}) };
+  });
+}
+
+// A picture the browser can show (by its type, else its name): these open in a pop-up. Others
+// (an iPhone HEIC, a PDF, a document) stay downloads.
+const PREVIEW_TYPES: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+export function previewType(file: { filename: string; type?: string }): string | null {
+  const t = (file.type || '').toLowerCase();
+  if (Object.values(PREVIEW_TYPES).includes(t)) return t;
+  if (t && t !== 'application/octet-stream') return null;
+  return PREVIEW_TYPES[/\.([a-z0-9]+)$/i.exec(file.filename)?.[1]?.toLowerCase() || ''] || null;
+}
 
 // A file shown as a small card: what kind it is (or a thumbnail), its name and size.
 function FileCard({ name, size, thumb, note, action }: { name: string; size: number; thumb?: string | null; note?: string | null; action?: React.ReactNode }) {
@@ -433,23 +529,57 @@ function FileCard({ name, size, thumb, note, action }: { name: string; size: num
   );
 }
 
-// One file on an email in the timeline. Pressing it fetches the file from the mailbox and saves it.
-function FileChip({ messageId, index, file, canGet }: { messageId: number; index: number; file: { filename: string; size: number }; canGet: boolean }) {
+const saveBlob = (url: string, filename: string) => {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+};
+
+// A photo on an email, shown over the Inbox: Download saves the same copy, Close or Esc shuts it.
+function PhotoPopup({ url, filename, onClose }: { url: string; filename: string; onClose: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop photo-popup-backdrop" onClick={onClose}>
+      <div className="card photo-popup" role="dialog" aria-modal="true" aria-label={filename} onClick={(e) => e.stopPropagation()}>
+        <div className="photo-popup-head">
+          <span className="clip" title={filename}>{filename}</span>
+          <button type="button" className="secondary" onClick={() => saveBlob(url, filename)}>Download</button>
+          <button type="button" className="secondary" onClick={onClose}>Close</button>
+        </div>
+        <img src={url} alt={filename} />
+      </div>
+    </div>
+  );
+}
+
+// One file on an email in the timeline. Pressing it fetches the file from the mailbox: a photo
+// opens in a pop-up, anything else is saved.
+function FileChip({ messageId, index, file, canGet }: { messageId: number; index: number; file: { filename: string; size: number; type?: string }; canGet: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const get = async () => {
+  const [shown, setShown] = useState<string | null>(null); // the photo's object URL while the pop-up is open
+  const photo = previewType(file);
+  useEffect(() => () => { if (shown) URL.revokeObjectURL(shown); }, [shown]);
+  const get = async (download = !photo) => {
     setBusy(true);
     setError(null);
     try {
       const res = await fetch(`/api/messages/${messageId}/attachments/${index}`, { credentials: 'same-origin' });
       if (!res.ok) throw new Error((await res.json().catch(() => ({})))?.error || `Could not get the file (${res.status})`);
-      const url = URL.createObjectURL(await res.blob());
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = file.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const blob = await res.blob();
+      if (!download && photo) {
+        setShown(URL.createObjectURL(new Blob([blob], { type: photo })));
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      saveBlob(url, file.filename);
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (err) {
       setError((err as Error).message);
@@ -460,10 +590,12 @@ function FileChip({ messageId, index, file, canGet }: { messageId: number; index
   if (!canGet) return <span className="file-card-wrap off" title="Recorded on a test message; there is no file to download"><FileCard name={file.filename} size={file.size} note={`${fileSize(file.size)} · test message, no file kept`} /></span>;
   return (
     <span className="file-card-wrap">
-      <button type="button" className="file-card-btn" disabled={busy} onClick={get} aria-label={`Download ${file.filename}`}>
-        <FileCard name={file.filename} size={file.size} note={busy ? 'Downloading…' : error ? null : `${fileSize(file.size)} · Download`} action={<span className="file-act" aria-hidden="true"><Icon name="download" size={16} /></span>} />
+      <button type="button" className="file-card-btn" disabled={busy} onClick={() => get()} aria-label={`${photo ? 'View' : 'Download'} ${file.filename}`}>
+        <FileCard name={file.filename} size={file.size} note={busy ? (photo ? 'Opening…' : 'Downloading…') : error ? null : `${fileSize(file.size)} · ${photo ? 'View' : 'Download'}`} action={<span className="file-act" aria-hidden="true"><Icon name={photo ? 'search' : 'download'} size={16} /></span>} />
       </button>
-      {error && <span className="error small file-error">{error} <button type="button" className="link small" onClick={get}>Try again</button></span>}
+      {photo && !busy && <button type="button" className="link small" onClick={() => get(true)} aria-label={`Download ${file.filename}`}>Download</button>}
+      {error && <span className="error small file-error">{error} <button type="button" className="link small" onClick={() => get()}>Try again</button></span>}
+      {shown && <PhotoPopup url={shown} filename={file.filename} onClose={() => setShown(null)} />}
     </span>
   );
 }
@@ -480,20 +612,176 @@ function PickedFile({ file, onRemove }: { file: File; onRemove: () => void }) {
   return <FileCard name={file.name} size={file.size} thumb={thumb} action={<button type="button" className="file-remove" aria-label={`Remove ${file.name}`} title="Remove" onClick={onRemove}><Icon name="close" size={14} /></button>} />;
 }
 
+// The files an email carried: each one a card, downloaded from Gmail on a click.
+function EmailFiles({ m }: { m: Message }) {
+  const files = listedFiles(m.meta);
+  const fromKustomer = m.meta?.source === 'kustomer';
+  if (!files.length) return null;
+  return (
+    <div className="email-files">
+      {files.map((f, i) =>
+        fromKustomer || !f.kept ? (
+          <span key={`${i}-${f.filename}`} className="file-card-wrap off" title="This email came from Kustomer's history. The file itself was not copied: open the conversation in Kustomer to get it.">
+            <FileCard name={f.filename} size={f.size} note={`${f.size ? `${fileSize(f.size)} · ` : ''}in Kustomer, not copied`} />
+          </span>
+        ) : (
+          <FileChip key={`${i}-${f.filename}`} messageId={m.id} index={i} file={f} canGet={!!m.meta?.gmail_id} />
+        ),
+      )}
+    </div>
+  );
+}
+
+// "Full email": the one email as a mail app shows it, in a window over the page. To, Cc, From,
+// Subject, Sent at, then the whole text with the earlier messages it quotes, and its files.
+function FullEmail({ m }: { m: Message }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [open]);
+  const d = open ? emailDetails(m) : null;
+  return (
+    <>
+      <button type="button" className="link small tl-full" title="Open this email on its own: who it went to, who was copied, and the whole text" onClick={() => setOpen(true)}>Full email</button>
+      {d && (
+        <div className="modal-backdrop" onClick={() => setOpen(false)}>
+          <div className="card modal full-email" role="dialog" aria-modal="true" aria-label="Full email" onClick={(e) => e.stopPropagation()}>
+            <div className="full-email-head">
+              <span className="eyebrow">Full email</span>
+              <button type="button" className="full-email-close" aria-label="Close" title="Close" onClick={() => setOpen(false)}><Icon name="close" size={16} /></button>
+            </div>
+            <dl className="full-email-fields">
+              <dt>To</dt><dd>{d.to || <span className="muted">Not recorded</span>}</dd>
+              {d.cc.length > 0 && <><dt>Cc</dt><dd>{d.cc.join(', ')}</dd></>}
+              {d.bcc.length > 0 && <><dt>Bcc</dt><dd>{d.bcc.join(', ')}</dd></>}
+              <dt>From</dt><dd>{d.from || <span className="muted">Not recorded</span>}</dd>
+              <dt>Subject</dt><dd>{d.subject || <span className="muted">No subject</span>}</dd>
+              <dt>Sent at</dt><dd>{d.sentAt}</dd>
+            </dl>
+            <div className="full-email-body">
+              {d.previewOnly && <div className="notice small">This email is longer than Kustomer hands over, so it stops partway. The whole email is still in Kustomer.</div>}
+              <div className="pre">{d.text}</div>
+              <EmailFiles m={m} />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// "Forward": send this one email on to someone else (sales@, a colleague), with a note on top.
+// What is shown under "This will be sent" is exactly what goes out. The conversation stays as
+// it is; a line on its timeline says who forwarded it to whom.
+function ForwardEmail({ m }: { m: Message }) {
+  const queryClient = useQueryClient();
+  const meta = useMeta();
+  const [open, setOpen] = useState(false);
+  const [to, setTo] = useState('');
+  const [note, setNote] = useState('');
+  const [asked, setAsked] = useState({ to: '', note: '' });
+  const [done, setDone] = useState<string | null>(null);
+  const key = useRef('');
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [open]);
+  // The preview follows what is typed, a moment after typing stops.
+  useEffect(() => {
+    const t = setTimeout(() => setAsked({ to: to.trim(), note: note.trim() }), 400);
+    return () => clearTimeout(t);
+  }, [to, note]);
+  const ready = /\S+@\S+\.\S+/.test(asked.to);
+  const preview = useQuery({ queryKey: ['inbox', 'forward-preview', m.id, asked.to, asked.note], queryFn: () => inbox.forwardPreview(m.id, asked.to, asked.note), enabled: open && ready, retry: false });
+  const send = useMutation({
+    mutationFn: () => inbox.forward(m.id, { to: to.trim(), note: note.trim() || undefined, idempotency_key: key.current }),
+    onSuccess: (r) => {
+      setDone(`Forwarded to ${r.forward.to.join(', ')}${r.forward.state === 'sandbox' ? ' (test environment: recorded, not sent)' : ''}.${r.forward.files_left.length ? ` Not included: ${r.forward.files_left.join(', ')}.` : ''}`);
+      queryClient.invalidateQueries({ queryKey: ['inbox'] });
+    },
+  });
+  const start = () => {
+    key.current = crypto.randomUUID();
+    setTo('');
+    setNote('');
+    setDone(null);
+    send.reset();
+    setOpen(true);
+  };
+  const shortcuts = meta.data?.forward_to || [];
+  const current = to.trim() === asked.to && note.trim() === asked.note;
+  const sandbox = meta.data?.channels?.email?.state === 'sandbox';
+  const add = (address: string) => setTo((cur) => (cur.toLowerCase().includes(address.toLowerCase()) ? cur : cur.trim() ? `${cur.trim().replace(/[,;]$/, '')}, ${address}` : address));
+  return (
+    <>
+      <button type="button" className="link small tl-full" title="Send this email on to someone else, for example sales@urbanmop.ca" onClick={start}>Forward</button>
+      {open && (
+        <div className="modal-backdrop" onClick={() => setOpen(false)}>
+          <div className="card modal full-email forward-email" role="dialog" aria-modal="true" aria-label="Forward this email" onClick={(e) => e.stopPropagation()}>
+            <div className="full-email-head">
+              <span className="eyebrow">Forward this email</span>
+              <button type="button" className="full-email-close" aria-label="Close" title="Close" onClick={() => setOpen(false)}><Icon name="close" size={16} /></button>
+            </div>
+            {done ? (
+              <div className="full-email-body">
+                <div className="notice small">{done} The conversation's timeline says so too.</div>
+                <div className="actions"><button type="button" onClick={() => setOpen(false)}>Close</button></div>
+              </div>
+            ) : (
+              <div className="full-email-body">
+                <label className="forward-field">
+                  <span>Forward to</span>
+                  <input type="text" inputMode="email" autoFocus placeholder="sales@urbanmop.ca" value={to} onChange={(e) => setTo(e.target.value)} />
+                </label>
+                {shortcuts.length > 0 && (
+                  <div className="forward-shortcuts small">
+                    {shortcuts.map((s) => <button key={s.to} type="button" className="secondary" onClick={() => add(s.to)}>{s.label}: {s.to}</button>)}
+                    <span className="muted">Several addresses: separate them with commas.</span>
+                  </div>
+                )}
+                <label className="forward-field">
+                  <span>Note on top (optional)</span>
+                  <textarea rows={2} maxLength={2000} placeholder="Why you're sending it, or what you need from them" value={note} onChange={(e) => setNote(e.target.value)} />
+                </label>
+                {ready && preview.error && <div className="error small">{(preview.error as Error).message}</div>}
+                {ready && preview.data && (
+                  <div className="forward-preview">
+                    <div className="small muted">This will be sent{preview.data.from ? ` from ${preview.data.from}` : ''} to {preview.data.to.join(', ')}:</div>
+                    <div className="small"><b>{preview.data.subject}</b></div>
+                    <div className="pre small">{preview.data.body}</div>
+                    {preview.data.files.length > 0 && <div className="small muted">Files on this email, sent along when they can still be read from the mailbox: {preview.data.files.map((f) => f.filename).join(', ')}</div>}
+                  </div>
+                )}
+                {sandbox && <div className="small muted">Test environment: the forward is recorded here, not sent.</div>}
+                {send.error && <div className="error small">{(send.error as Error).message}</div>}
+                <div className="actions">
+                  <button type="button" disabled={!ready || !current || !preview.data || send.isPending} onClick={() => send.mutate()}>{send.isPending ? 'Forwarding…' : 'Forward'}</button>
+                  <button type="button" className="link" onClick={() => setOpen(false)}>Cancel</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function EmailExtras({ m }: { m: Message }) {
   const [open, setOpen] = useState(false);
   const cc = Array.isArray(m.meta?.cc) ? (m.meta.cc as string[]) : [];
-  const files = Array.isArray(m.meta?.attachments) ? (m.meta.attachments as { filename: string; size: number }[]) : [];
+  const files = listedFiles(m.meta);
   const full = typeof m.meta?.full_body === 'string' ? m.meta.full_body : null;
   if (!cc.length && !files.length && !full && !(m.delivery_state === 'failed' && m.meta?.note)) return null;
   return (
     <div className="small muted email-extras">
       {cc.length > 0 && <div>Cc: {cc.join(', ')}</div>}
-      {files.length > 0 && (
-        <div className="email-files">
-          {files.map((f, i) => <FileChip key={`${i}-${f.filename}`} messageId={m.id} index={i} file={f} canGet={!!m.meta?.gmail_id} />)}
-        </div>
-      )}
+      <EmailFiles m={m} />
       {m.delivery_state === 'failed' && m.meta?.note && <div className="error small">Not sent: {String(m.meta.note)}</div>}
       {full && (
         <>
@@ -567,6 +855,22 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   const hasFiles = (e: React.DragEvent) => [...(e.dataTransfer?.types || [])].includes('Files');
   const area = useRef<HTMLTextAreaElement>(null);
 
+  // Text opener: the first text we send in a conversation starts with who is writing ("Hi Ada,
+  // it's Grace from UrbanMop."), put in the box for the agent to carry on from. Later texts have
+  // none. It is offered once: after the agent types (or clears it) the box is theirs.
+  const me = useInboxMe();
+  const opener = textOpener(meta.data?.sms_opener, { contactFirstName: firstName(detail.contact), agentName: me.data?.name });
+  const openerDue = !!opener && mode === 'reply' && channel === 'sms' && isFirstText(detail.messages, c.id);
+  const [typed, setTyped] = useState(() => !!text);
+  // Only the opener, nothing written yet: counts as an empty box (no draft kept, nothing to send).
+  const onlyOpener = !!opener && text.trim() === opener.trim();
+  useEffect(() => {
+    if (openerDue && !typed && !text) {
+      setText(opener);
+      requestAnimationFrame(() => area.current?.setSelectionRange(opener.length, opener.length));
+    } else if (!openerDue && !typed && onlyOpener) setText(''); // moved to email or a note: it was for a text
+  }, [openerDue, typed, text, opener, onlyOpener]);
+
   // A conversation just started from "New conversation": the cursor is already in the reply box.
   useEffect(() => {
     if (startedEmpty) area.current?.focus();
@@ -575,23 +879,24 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
 
   useImperativeHandle(ref, () => ({
     insert: (t: string) => {
-      setText((cur) => (cur ? `${cur}${cur.endsWith(' ') ? '' : ' '}${t}` : t));
+      setText((cur) => (cur && !(opener && cur.trim() === opener.trim()) ? `${cur}${cur.endsWith(' ') ? '' : ' '}${t}` : t));
+      setTyped(true);
       setMode('reply');
       area.current?.focus();
     },
   }));
   useEffect(() => {
-    drafts.set(key, text);
-  }, [key, text]);
+    drafts.set(key, onlyOpener && !typed ? '' : text);
+  }, [key, text, onlyOpener, typed]);
   const savedDraft = useRef(c.draft || '');
   useEffect(() => {
-    if (!startedEmpty || mode !== 'reply' || text === savedDraft.current) return;
+    if (!startedEmpty || mode !== 'reply' || text === savedDraft.current || (onlyOpener && !typed)) return;
     const t = setTimeout(() => {
       savedDraft.current = text;
       inbox.saveDraft(c.id, text).catch(() => {});
     }, 800);
     return () => clearTimeout(t);
-  }, [startedEmpty, mode, text, c.id]);
+  }, [startedEmpty, mode, text, c.id, onlyOpener, typed]);
 
   const kind = channel === 'email' ? 'email' : 'phone';
   const targets = (detail.contact?.identities || []).filter((i) => i.kind === kind);
@@ -616,7 +921,6 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
     const q = slash[2].toLowerCase();
     return meta.data.canned.filter((x) => (!x.channels.length || x.channels.includes(channel)) && (x.shortcut.includes(q) || x.title.toLowerCase().includes(q))).slice(0, 6);
   }, [slash, meta.data, channel]);
-  const me = useInboxMe();
   // Variables in the message ({{ customer.firstName }}, {{first_name}}...): what each will be
   // sent as, and any the portal can't fill, which the server refuses to send.
   const vars = useMemo(() => templateVars({ contactName: detail.contact?.name, userName: me.data?.name }), [detail.contact?.name, me.data?.name]);
@@ -625,7 +929,12 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   const cantFill = hasVars ? unfilledVariables(text, vars) : [];
   const pick = (body: string) => {
     const filled = fillTemplate(body, vars);
-    setText((cur) => cur.replace(/(^|\s)\/\w*$/, `$1${filled}`));
+    // A saved reply brings its own greeting: it replaces an opener nothing was added to.
+    setText((cur) => {
+      const before = cur.replace(/(^|\s)\/\w*$/, '');
+      return opener && before.trim() === opener.trim() ? filled : cur.replace(/(^|\s)\/\w*$/, `$1${filled}`);
+    });
+    setTyped(true);
     area.current?.focus();
   };
 
@@ -644,6 +953,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
         sendKey.current = null;
       }
       setText('');
+      setTyped(true);
       setCc('');
       setShowCc(false);
       setFiles([]);
@@ -711,6 +1021,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           placeholder={mode === 'note' ? 'Only your team sees this. @name to notify someone.' : 'Write a reply…'}
           onChange={(e) => {
             sendKey.current = null; // edited: a new message
+            setTyped(true);
             setText(e.target.value);
           }}
           onPaste={(e) => {
@@ -719,7 +1030,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
             if (pasted.length && !attachLocked && mode === 'reply') { e.preventDefault(); addFiles(pasted.map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ')}.png`, { type: f.type }) : f))); }
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && !busy && !optedOut && !emailLocked && !cantFill.length) send();
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim() && !(mode === 'reply' && onlyOpener) && !busy && !optedOut && !emailLocked && !cantFill.length) send();
           }}
         />
         {!!canned.length && (
@@ -773,7 +1084,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           )}
           {!text && <span className="composer-keys"> Type <span className="kbd">/</span> for saved replies · <span className="kbd">Ctrl</span>+<span className="kbd">Enter</span> to send</span>}
         </span>
-        <button disabled={busy || !text.trim() || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
+        <button disabled={busy || !text.trim() || (mode === 'reply' && onlyOpener) || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && onlyOpener ? 'Write your message after the opener' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
           {mode !== 'note' && <Icon name="send" />}
           {busy ? (mode === 'reply' && channel === 'email' && files.length ? `Sending ${files.length} file${files.length === 1 ? '' : 's'}…` : 'Saving…') : mode === 'note' ? 'Add note' : 'Send'}
         </button>
@@ -835,24 +1146,17 @@ function SnoozePanel({ onCancel, onSave }: { onCancel: () => void; onSave: (iso:
   );
 }
 
-function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: ConversationDetail; onCancel: () => void; onAssign: (userId: number | null, reason?: string) => void; onMove: (queueId: number) => void }) {
-  const users = useQuery({ queryKey: ['inbox', 'users'], queryFn: inbox.users });
+function AssignPanel({ detail, busy, onCancel, onAssign, onMove, onHandoff }: { detail: ConversationDetail; busy?: boolean; onCancel: () => void; onAssign: (userId: number | null, reason?: string) => void; onMove: (queueId: number) => void; onHandoff: (target: string, note?: string) => void }) {
   const meta = useMeta();
   const [reason, setReason] = useState('');
+  const targets = meta.data?.handoff_targets || [];
   return (
     <div className="inline-panel">
       <div className="grid-2 tight">
         <div>
-          <div className="small muted">Assign to</div>
-          <div className="assign-list">
-            {users.data?.map((u) => (
-              <button key={u.id} className="assign-item" onClick={() => onAssign(u.id, reason || undefined)}>
-                <span className={`presence-dot ${u.presence}`} /> {u.name || u.email} <span className="muted small">{u.open_count} open</span>
-              </button>
-            ))}
-            {detail.conversation.owner_id && <button className="assign-item" onClick={() => onAssign(null, reason || undefined)}>↩ Back to the queue</button>}
-          </div>
-          <input className="full" placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <div className="small muted">Reassign to</div>
+          <AssigneePicker ownerId={detail.conversation.owner_id} onPick={(userId) => onAssign(userId, reason || undefined)} />
+          <input className="full" placeholder="Reason or note (optional): shown on the timeline" value={reason} onChange={(e) => setReason(e.target.value)} />
         </div>
         <div>
           <div className="small muted">Move to queue</div>
@@ -863,10 +1167,89 @@ function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: Conversat
               </button>
             ))}
           </div>
+          {targets.length > 0 && (
+            <>
+              <div className="small muted">Hand off to another team</div>
+              <div className="assign-list">
+                {targets.map((t) => <HandoffButton key={t.key} target={t} detail={detail} busy={busy} onSend={(note) => onHandoff(t.key, note)} />)}
+              </div>
+            </>
+          )}
         </div>
       </div>
       <button className="link" onClick={onCancel}>Close</button>
     </div>
+  );
+}
+
+// Another team on its own platform (Commercial): the conversation is emailed to their mailbox
+// and marked done here. Shows the exact email first.
+function HandoffButton({ target, detail, busy, onSend }: { target: { key: string; label: string; to: string }; detail: ConversationDetail; busy?: boolean; onSend: (note?: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [previewNote, setPreviewNote] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setPreviewNote(note.trim()), 400);
+    return () => clearTimeout(t);
+  }, [note]);
+  const preview = useQuery({
+    queryKey: ['inbox', 'handoff-preview', detail.conversation.id, target.key, previewNote],
+    queryFn: () => inbox.handoffPreview(detail.conversation.id, target.key, previewNote || undefined),
+    placeholderData: (prev) => prev,
+    enabled: open,
+  });
+  if (!open) {
+    return (
+      <button className="assign-item" onClick={() => setOpen(true)}>
+        {target.label} <span className="muted small">emails {target.to}</span>
+      </button>
+    );
+  }
+  return (
+    <div className="handoff">
+      <div className="small">
+        <b>Hand off to {target.label}.</b> We email this conversation to <b>{target.to}</b> and mark it done here. If the client writes again, it reopens here.
+      </div>
+      <textarea className="full" rows={2} placeholder={`Note for ${target.label} (optional)`} value={note} onChange={(e) => setNote(e.target.value)} />
+      {preview.error && <div className="error small">{(preview.error as Error).message}</div>}
+      {preview.data && (
+        <details className="handoff-preview">
+          <summary className="small">See the email ({preview.data.from ? `from ${preview.data.from}` : 'email not connected'})</summary>
+          <div className="small"><b>To:</b> {preview.data.to}<br /><b>Subject:</b> {preview.data.subject}</div>
+          <pre className="small">{preview.data.body}</pre>
+        </details>
+      )}
+      <div className="actions">
+        <button disabled={busy || !preview.data?.from} onClick={() => onSend(note.trim() || undefined)}>Send to {target.label}</button>
+        <button className="link" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+// The Residential team (active, home business Residential or both), searchable, plus "Unassigned".
+export function AssigneePicker({ ownerId, onPick, busy }: { ownerId?: number | null; onPick: (userId: number | null) => void; busy?: boolean }) {
+  const users = useQuery({ queryKey: ['inbox', 'users'], queryFn: inbox.users });
+  const [find, setFind] = useState('');
+  const term = find.trim().toLowerCase();
+  const people = (users.data || []).filter((u) => u.assignable !== false && (!term || `${u.name || ''} ${u.email}`.toLowerCase().includes(term)));
+  return (
+    <>
+      <input className="full" type="search" placeholder="Search people" aria-label="Search people" value={find} onChange={(e) => setFind(e.target.value)} />
+      <div className="assign-list">
+        {ownerId !== null && !term && (
+          <button className="assign-item" disabled={busy} onClick={() => onPick(null)}>
+            <span className="presence-dot" /> Unassigned <span className="muted small">back to the queue</span>
+          </button>
+        )}
+        {people.map((u) => (
+          <button key={u.id} className="assign-item" disabled={busy || u.id === ownerId} onClick={() => onPick(u.id)}>
+            <span className={`presence-dot ${u.presence}`} /> {u.name || u.email} <span className="muted small">{u.id === ownerId ? 'owner now' : `${u.open_count ?? 0} open`}</span>
+          </button>
+        ))}
+        {users.isSuccess && !people.length && <div className="muted small">Nobody on the Residential team matches.</div>}
+      </div>
+    </>
   );
 }
 
@@ -944,7 +1327,7 @@ function SubjectField({ subject, busy, onSave }: { subject: string | null; busy:
 
 // Merge tickets: tick this person's other conversations to bring into the open one. Their
 // messages, notes and calls move here in time order; the merged conversations are closed.
-function MergePanel({ detail: d, rows, more, onMore, busy, onCancel, onMerge }: { detail: ConversationDetail; rows: ConversationDetail['others']; more: boolean; onMore: () => void; busy: boolean; onCancel: () => void; onMerge: (ids: number[]) => void }) {
+function MergePanel({ detail: d, rows, more, onMore, busy, onCancel, onMerge }: { detail: ConversationDetail; rows: ContactConversation[]; more: boolean; onMore: () => void; busy: boolean; onCancel: () => void; onMerge: (ids: number[]) => void }) {
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const toggle = (id: number) => { setConfirming(false); setPicked((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; }); };

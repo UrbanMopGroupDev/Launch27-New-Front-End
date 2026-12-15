@@ -29,7 +29,9 @@ Support settings → **Kustomer migration**.
    and attachments** (e.g. `org.user.customer.read`, `org.user.conversation.read`,
    `org.user.message.read`, `org.user.note.read`, `org.user.attachment.read`; names may differ
    in your Kustomer admin). **Test API connection** shows exactly which of these the key can
-   read, and which is refused.
+   read, and which is refused. The Google review statuses step (7) also needs Kustomer's
+   **customer search** (a role such as `org.user.search.read`); the connection test lists it as
+   optional.
 2. **Encryption key.** Set `KUSTOMER_EXPORT_KEY` in Railway production: 32+ random characters,
    kept only in Railway. Without it the export page stays off. Losing it makes the exported copy
    unreadable (export again); changing it does the same.
@@ -55,7 +57,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
    conversations and where it would go, and **Download report** (CSV).
 5. **Pinned notes** (step 5 on the page): **Check**, read the counts, **Import**. See
    "Pinned notes" below.
-6. **Delete exported data** when the migration is over (import the pinned notes first: they are
+6. **Cutover** (step 6 on the page) on the day the team moves over: **Check**, read it, **Apply**.
+   See "The cutover" below.
+7. **Delete exported data** when the migration is over (import the pinned notes first: they are
    read from the export).
 
 ## How it works
@@ -163,6 +167,23 @@ carries `import_run_id`: `rollback(run)` deletes a run's conversations (messages
 `reconcile(dryRun, run)` compares what was imported with the plan. Batches run one transaction
 each; a catch-up export plus a new dry run plan the conversations updated after the first import.
 
+### Later syncs: conversations imported earlier are brought up to date
+
+While the team still answers in Kustomer, conversations already imported keep changing there. A
+later dry run compares the stored export with the inbox and plans an **update** for each imported
+conversation that has messages or notes not yet here (by their `kustomer:msg:` / `kustomer:note:`
+ids), or whose Kustomer status, owner, queue or snooze changed. The page shows them as "Imported
+earlier, changed since" with the number of messages and notes to add. The next import adds only
+those messages and notes, with their original dates, and refreshes `source_meta`. It never changes
+the conversation's status, queue, owner or reply target, and never sends anything. Rolling that
+run back removes what it added to earlier conversations too.
+
+This is cheap: nothing is exported again for it. A catch-up export re-reads only what changed in
+Kustomer since its date; the missed messages are then found in the stored copy.
+
+A conversation **open or snoozed in Kustomer** is imported whole: its messages are not skipped as
+duplicates of live ones, so the conversation kept open at the cutover reads complete.
+
 The check after an import also counts conversations left **without a customer** (it should
 always be 0). Duplicates are checked again at import time against the live inbox (email
 Message-ID; SMS number, text and minute), not only from the dry run.
@@ -170,6 +191,75 @@ Message-ID; SMS number, text and minute), not only from the dry run.
 **Before importing for real:** run a fresh export (or catch-up) and dry run, read its report,
 look through **Picked** and **Phone** rows (the rule chose for you) and **New profiles**, and
 check a few Stories by hand after the import; roll back if anything is wrong.
+
+## The cutover
+
+Until the team moves over, the inbox holds two things that are not real work: live conversations
+that arrived while the team answered in Kustomer (open, assigned by the queues, past their reply
+target), and Kustomer's history, all imported as done, including what is still open there. The
+cutover (step 6, `cutover.js`) makes the open list match Kustomer's, once.
+
+**Check** reads and changes nothing in the inbox. **Apply** (supervisors and admins) does this in
+one transaction:
+
+- **Kept open:** every imported conversation that is open or snoozed in Kustomer. Each one is
+  asked from Kustomer again at that moment (`GET /v1/conversations/{id}`), so one closed there
+  since the export is not kept. It is opened here in Kustomer's queue with Kustomer's owner and
+  no reply target, with a line in its timeline. A snoozed one comes over open and shows
+  **Snoozed in Kustomer** in the list until its snooze there has passed.
+  **Only recent ones, by default on the page:** "Keep open only if it had a message in the last
+  N days" (30 to start with; `keep_days`). Kustomer keeps a conversation open until someone
+  closes it, so a real account has thousands still open from years back, while the team's open
+  list there is a search over recent ones. An older one is not asked about and stays done here,
+  in the history and in search; the Check says how many. Empty keeps everything open in Kustomer.
+- **Marked done:** every other open or snoozed conversation whose last message is before the
+  **cutoff**: no owner, nothing late, the reason "Handled in Kustomer before the move", its unread
+  notifications cleared.
+- **Left alone:** anything with a message at or after the cutoff. It is new work.
+
+The cutoff defaults to when the last finished export began: nothing after that is in the import.
+
+**Check and Apply run in the background.** Asking Kustomer about each conversation still open
+there is one request each, paced: minutes on a real account, longer than a web request may last.
+So the server runs each as a job (one at a time) and the page shows how far it is; the page can
+be left and reopened. A check that answers within a few seconds comes straight back, as before.
+Each of Kustomer's answers is kept for an hour, so checking again after picking an owner,
+unticking a conversation or changing the days, and Apply after a Check, read what was just read instead of asking
+again. If the server restarts while one runs, press Check again (`POST
+/admin/kustomer/cutover/check` and `/apply` answer 202 `{ running, job }` while it runs; `GET
+/admin/kustomer/cutover/job` is the job and its result).
+
+**Owners and queues.** Kustomer's users and queues are read (`/v1/users`, `/v1/routing/queues`)
+into `kustomer_directory`. A user is matched to a person here by email, then by a name only one
+person has; a queue by name. Anything left is picked by hand under "Who is who" (kept for later
+runs). An owner nobody is picked for comes over unassigned; a queue with no match goes to the
+Default Queue. If the API key can't list users or queues (**Test API connection** says so), all
+of them are picked by hand.
+
+**Replies land on the kept conversation.** A kept email conversation takes over the Gmail thread
+of the live copy it replaces (found by a shared Message-ID), and its own address or number is
+filled in, so the customer's next reply joins it and an agent can reply from it.
+
+**Undo** puts back every conversation the latest cutover changed, except the ones someone has
+worked on since. Each change is stored with what the conversation was before
+(`kustomer_cutover_runs`, `kustomer_cutover_changes`, migration 0063).
+
+Apply refuses while an export, dry run or import is running, and when the import is behind the
+export (an export newer than the dry run, or a plan not imported), unless "Apply anyway" is ticked.
+
+### The evening before the team moves over
+
+Nobody should be answering in Kustomer or here while this runs.
+
+1. **Catch up** (step 2) with a date a few days before the first import finished.
+2. **Run the dry run** (step 3). Read "Imported earlier, changed since" and "Open in Kustomer".
+3. **Import** (step 4).
+4. **Cutover › Check** (step 6). Compare "Kept open" with Kustomer's open list: same
+   conversations, same owners, same queues. Pick anyone not matched. Untick a conversation to
+   leave it out.
+5. **Apply the cutover.** Look at the inbox: All, Unassigned, and each person's Mine.
+6. From then on, answer only here. A conversation closed in Kustomer after the cutover stays
+   open here until someone marks it done.
 
 ## Pinned notes
 
@@ -194,7 +284,53 @@ written to Launch27 and nothing is sent to anyone.
 - **Roll back** removes what that run added, except notes a person has since edited, unpinned or
   deleted (those were a person's decision and stay as they are).
 
+## Google review statuses
+
+Kustomer's customer field **Google Review** (`googleReviewStr`) recorded where asking a happy
+customer for a Google review stood. Step 7 brings it over as each customer's **Google review
+status** here (`google_review_status`, source `kustomer`), shown on the Customer 360 and on the
+**Google reviews** page (Support → Google reviews): the list of who to call. It shows everyone
+who rated a clean "It was great" and hasn't been asked yet, newest first, with their phone, the
+clean and the cleaner. Anyone with a status is off **To ask**: emailed and promised are on
+**Already asked** (asked once, not asked again), the rest on Reviewed and Do not contact. The ratings are read from Launch27 itself (the reports' nightly
+copy, 12 months), so the list does not depend on the rating email reaching the inbox; rating
+emails in the Google Reviews queue are added for anyone Launch27's copy doesn't have yet. Partner
+clients booked under one account (homemaking, hospital programs) are left out.
+
+| Kustomer value | Here |
+| --- | --- |
+| Couldnt reach but sent an email for review | `emailed`: Couldn't reach, emailed |
+| Reached and promised to give review | `promised`: Promised a review |
+| Received Already | `received`: Review received |
+| Client does not wish to be contacted again | `do_not_contact`: Do not contact |
+
+- **Where they are read from:** Kustomer itself, with its customer search
+  (`POST /v1/customers/search`, one search per value, 100 a page). The export walks Kustomer's
+  customer list, which stops short of every customer, so it is not used here. The search is the
+  only POST the Kustomer client makes; it refuses any other path, so nothing in Kustomer changes.
+- **Whose status:** the Launch27 id Kustomer keeps on the customer (`l27IdStr`) when that
+  customer exists; else the latest dry run's match; else a profile an import made for them; else
+  the dry run's matching (email, then phone). Cleaners are skipped. Someone with no profile here
+  **waits** (the check lists them by name). Several Kustomer profiles for one person keep the
+  strongest status (do not contact, then received, promised, emailed).
+- **Check** reads Kustomer and counts (to set, changed in Kustomer since, already here, set here
+  by someone, waiting) and changes nothing.
+- **Import** is safe to run again: Kustomer's current value replaces an earlier import's, but a
+  status someone set or changed here is never overwritten.
+- **Roll back** puts what that run set back to what was there before (or removes it), except
+  statuses someone has changed here since.
+- **Afterwards:** set statuses on the Customer 360 or the Google reviews page. Supervisors and
+  admins can set many at once with `POST /api/google-review-status/bulk` (`only_if_empty`, and
+  `source: "google"` for customers matched to a review on Google); it never replaces
+  "do not contact".
+
 ## Limits and things to check on the real account
+- **Cutover:** it is a one-time match, not a live link: after it, changes made in Kustomer do not
+  come over unless the steps are run again. A message that arrives between the export and the
+  cutover on a conversation kept open stays on its live conversation as well (two open
+  conversations for that customer until one is marked done). History that was already closed
+  keeps the earlier behaviour: a message the mailbox received live is not copied again from
+  Kustomer, so an old conversation can be split between its live and its Kustomer copy.
 - **Pinned notes:** Kustomer's documentation couldn't be reached, so the mark was taken from what
   is publicly described (a conversation is pinned with `pinned: true`). If **Check** finds no
   pinned conversations while the team can see pinned notes in Kustomer, the export doesn't carry
@@ -208,7 +344,14 @@ written to Launch27 and nothing is sent to anyone.
   `/v1/customers` list, `/v1/conversations/{id}/notes` and `/v1/attachments/{id}`.
   **Test API connection** confirms each one before an export.
 - Some messages may come with only a preview of the text; the dry run counts them ("Preview
-  only"). If that number is large, the full bodies need another Kustomer endpoint.
-- Attachment files aren't copied (no file storage yet); their details and original links are.
+  only"). **Check email text** (step 1, beside Test API connection) says where Kustomer keeps the
+  rest: it takes three recent stored emails and lists the fields of the stored record, of
+  Kustomer's single-message answer (`/v1/messages/{id}`) and of one attachment record. Field
+  names, kinds and lengths only (no text, names, addresses or ids), so the result can be copied
+  into a work session. It reads Kustomer (up to 6 requests) and changes nothing.
+- Attachment files aren't copied (no file storage yet); their details and original links are
+  kept in the export. On an imported email the conversation shows each file as "Attachment 1 ·
+  in Kustomer, not copied" (the message holds Kustomer's id for the file, not its name): open
+  the conversation in Kustomer to get the file.
 - If Kustomer limits how deep page-based listing goes, the customer list may stop early; the
   scope preview's total and the export's customer count show it.

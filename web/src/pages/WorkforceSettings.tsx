@@ -7,7 +7,6 @@ import { useMeta } from '../inbox/util';
 // capacity), teams, agent statuses (Available / Break / Lunch / Offline...), queues
 // (routing mode, reply target, hours, overflow), business hours and routing policies.
 
-const CH_LABEL = { email: 'Email', sms: 'Text', chat: 'Chat', voice: 'Calls' } as const;
 const KIND_LABEL: Record<StatusKind, string> = { available: 'Available: gets new work', away: 'Away: no new work', offline: 'Offline: work returns to queues' };
 
 function useWorkforce() {
@@ -60,7 +59,7 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
     <section className="card no-pad">
       <div className="ws-intro">
         <p className="muted small">
-          Who works the inbox, what they can do and how much they can take at once. People appear after they first sign in, or once they've been added for them. Capacity is the most open conversations per channel before routing skips them; blank uses the workspace default ({d.channels.map((c) => `${CH_LABEL[c]} ${d.settings.default_capacity[c] ?? '∞'}`).join(', ')}).
+          Who works the inbox, what they can do and how much they can take at once. People appear after they first sign in, or once they've been added for them. Limit is the most open conversations a person holds at once: emails, texts, chats and calls all count one each. When someone closes or snoozes one, the next waiting conversation goes to them. Blank uses the default ({d.settings.default_limit ?? 7}, under Routing policies).
         </p>
         <Status error={error} saved={saved} />
       </div>
@@ -71,9 +70,7 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
               <th>Person</th>
               <th>Role</th>
               <th>Teams</th>
-              {d.channels.map((c) => (
-                <th key={c} className="num small">{CH_LABEL[c]}</th>
-              ))}
+              <th className="num small" title="Most open conversations at once, all channels together">Limit</th>
               <th>Active</th>
             </tr>
           </thead>
@@ -84,7 +81,7 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
               return (
                 <tr key={a.id} className={a.active ? 'static' : 'static inactive'}>
                   <td>
-                    <strong>{a.name || a.email}</strong>
+                    {canEdit ? <PersonName name={a.name || ''} fallback={a.email} onSave={(name) => run(() => inbox.updateUser(a.id, { name }))} /> : <strong>{a.name || a.email}</strong>}
                     <div className="muted small">
                       <span className="status-dot" style={{ background: st?.color || '#9aa3ad' }} /> {st?.name || 'No status'} · {a.email}
                     </div>
@@ -108,28 +105,26 @@ export function AgentsSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin
                       })}
                     </div>
                   </td>
-                  {d.channels.map((c) => (
-                    <td key={c} className="num">
-                      <input
-                        className="cap-input"
-                        type="number"
-                        min={0}
-                        max={99}
-                        disabled={!canEdit}
-                        aria-label={`${CH_LABEL[c]} capacity`}
-                        placeholder={String(d.settings.default_capacity[c] ?? '')}
-                        defaultValue={capacity[c] ?? ''}
-                        onBlur={(e) => {
-                          const v = e.target.value === '' ? undefined : Number(e.target.value);
-                          if (v === capacity[c]) return;
-                          const next = { ...capacity };
-                          if (v === undefined) delete next[c];
-                          else next[c] = v;
-                          run(() => inbox.updateUser(a.id, { capacity: next }));
-                        }}
-                      />
-                    </td>
-                  ))}
+                  <td className="num">
+                    <input
+                      className="cap-input"
+                      type="number"
+                      min={0}
+                      max={99}
+                      disabled={!canEdit}
+                      aria-label={`Limit for ${a.name || a.email}`}
+                      placeholder={String(d.settings.default_limit ?? 7)}
+                      defaultValue={capacity.total ?? ''}
+                      onBlur={(e) => {
+                        const v = e.target.value === '' ? undefined : Number(e.target.value);
+                        if (v === capacity.total) return;
+                        const next = { ...capacity };
+                        if (v === undefined) delete next.total;
+                        else next.total = v;
+                        run(() => inbox.updateUser(a.id, { capacity: next }));
+                      }}
+                    />
+                  </td>
                   <td>
                     <input type="checkbox" aria-label="Active" disabled={!isAdmin} checked={a.active} onChange={(e) => run(() => inbox.updateUser(a.id, { active: e.target.checked }))} />
                   </td>
@@ -575,16 +570,11 @@ export function PoliciesSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdm
       ))}
       <div className="policy-row">
         <div className="grow">
-          <div className="strong">Default capacity per agent</div>
-          <div className="muted small">Most open conversations at once per channel, unless an agent has their own (Agents tab). Routing skips agents who are full.</div>
+          <div className="strong">Limit per person</div>
+          <div className="muted small">Most open conversations one person holds at once. Emails, texts, chats and calls all count one each. A person can have their own limit (Agents tab). When someone closes or snoozes one, the next waiting conversation goes out.</div>
         </div>
-        <span className="cap-row">
-          {d.channels.map((c) => (
-            <label key={c} className="small">
-              {CH_LABEL[c]}
-              <input className="cap-input" type="number" min={0} max={99} disabled={!canEdit} value={v.default_capacity[c] ?? ''} onChange={(e) => set({ default_capacity: { ...v.default_capacity, [c]: Number(e.target.value) } })} />
-            </label>
-          ))}
+        <span className="nowrap">
+          <input className="cap-input" type="number" min={0} max={99} aria-label="Limit per person" disabled={!canEdit} value={Number(v.default_limit ?? 7)} onChange={(e) => set({ default_limit: Number(e.target.value) })} /> open
         </span>
       </div>
       <div className="policy-row">
@@ -661,5 +651,38 @@ export function QaCopySettings({ canEdit }: { canEdit: boolean }) {
       {!d.can_send && !d.receiving && <p className="muted small">Not set up here. Production sends the copy and QA receives it; both need the same QA_SNAPSHOT_TOKEN (see docs/environments.md).</p>}
       {error && <div className="error small">{error}</div>}
     </section>
+  );
+}
+
+// The name the team sees everywhere (assigned to, notes, events, the Searches menu). It starts
+// as whatever the sign-in address gave; click it to put the person's real name.
+function PersonName({ name, fallback, onSave }: { name: string; fallback: string; onSave: (name: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(name);
+  const save = () => {
+    const v = value.trim().replace(/\s+/g, ' ');
+    setEditing(false);
+    if (v && v !== name) onSave(v);
+    else setValue(name);
+  };
+  if (!editing) {
+    return (
+      <button type="button" className="person-name" title="Change the name the team sees" onClick={() => { setValue(name); setEditing(true); }}>
+        <strong>{name || fallback}</strong> <span className="link small">Rename</span>
+      </button>
+    );
+  }
+  return (
+    <input
+      className="person-name-input"
+      aria-label="Name"
+      autoFocus
+      maxLength={80}
+      value={value}
+      placeholder="First and last name"
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { setValue(name); setEditing(false); } }}
+    />
   );
 }

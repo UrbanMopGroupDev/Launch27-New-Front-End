@@ -20,9 +20,14 @@
 // it is a no-op: conversations are unique by (source, source_id) and messages/notes by
 // external_id. Every row carries the import run id, so a run can be rolled back; contacts it
 // created are recorded in kustomer_contacts.
+//
+// A conversation imported before and marked 'update' by the dry run (Kustomer has messages or
+// notes the inbox doesn't hold yet, or its status, assignee or queue changed there) gets those
+// messages and notes added and Kustomer's latest details saved in source_meta. Its status, queue
+// and owner here are never touched by the import: the cutover (cutover.js) decides what is open.
 import * as K from './normalize.js';
 import * as svc from '../inbox/service.js';
-import { TARGETS } from './dryrun.js';
+import { TARGETS, openInKustomer } from './dryrun.js';
 
 export const KUSTOMER_IMPORT_ENABLED = true;
 
@@ -97,26 +102,80 @@ export function createKustomerImporter({ db, vault, enabled = KUSTOMER_IMPORT_EN
     return out;
   }
 
+  const sourceMeta = (plan, conv) => ({ kustomer_customer_id: plan.kustomer_customer_id, status: conv.status, tags: conv.tags, assigned_users: conv.assigned_users, assigned_teams: conv.assigned_teams, queue: conv.queue, priority: conv.priority, snooze_until: conv.snooze_until || null, match: plan.match });
+
+  // A conversation's messages and notes, each once (by its Kustomer id). `skip(m)`: already in
+  // the live inbox (Gmail / SMS since the channels went live).
+  async function addHistory(q, conversationId, { messages, notes }, runId, skip) {
+    const added = { messages: 0, notes: 0 };
+    for (const m of messages) {
+      if (skip(m)) continue;
+      const res = await q.query(
+        `INSERT INTO messages (conversation_id, kind, direction, channel, from_addr, to_addr, subject, body, delivery_state, external_id, meta, created_at)
+         VALUES ($1,'message',$2,$3,$4,$5,$6,$7,'historical',$8,$9::jsonb,COALESCE($10::timestamptz, now())) ON CONFLICT (external_id) DO NOTHING RETURNING id`,
+        [conversationId, m.direction || 'in', CHANNEL(m.channel), m.from, m.to[0] || null, m.subject, m.body, `kustomer:msg:${m.id}`, JSON.stringify({ historical: true, source: 'kustomer', kustomer_id: m.id, preview_only: m.preview_only || undefined, attachments: m.attachments.length ? m.attachments : undefined, message_id: m.email_message_id || undefined, import_run_id: runId }), m.sent_at],
+      );
+      added.messages += res.rows.length;
+    }
+    for (const n of notes) {
+      const res = await q.query(
+        `INSERT INTO messages (conversation_id, kind, body, external_id, meta, created_at)
+         VALUES ($1,'note',$2,$3,$4::jsonb,COALESCE($5::timestamptz, now())) ON CONFLICT (external_id) DO NOTHING RETURNING id`,
+        [conversationId, n.body, `kustomer:note:${n.id}`, JSON.stringify({ historical: true, source: 'kustomer', kustomer_id: n.id, import_run_id: runId }), n.created_at],
+      );
+      added.notes += res.rows.length;
+    }
+    return added;
+  }
+
   /** Import planned conversations (rows of kustomer_plan_conversations with their customer's plan). */
   // `dedupe(messages)` (optional) returns an isDuplicate function; it runs before the batch's
   // transaction, so it may read the database (one connection: no reads inside the transaction).
   async function importBatch(runId, plans, { isDuplicate = null, dedupe = null } = {}) {
     guard();
-    const result = { conversations: 0, messages: 0, notes: 0, skipped: 0, profiles: 0 };
+    const result = { conversations: 0, updated: 0, messages: 0, notes: 0, skipped: 0, profiles: 0 };
+    const wanted = (p) => p.action === 'new' || p.action === 'update';
     const loaded = new Map();
-    for (const plan of plans) if (plan.action === 'new') loaded.set(plan.kustomer_conversation_id, await records(db, plan.kustomer_conversation_id));
+    for (const plan of plans) if (wanted(plan)) loaded.set(plan.kustomer_conversation_id, await records(db, plan.kustomer_conversation_id));
     const people = await customers(db, [...new Set(plans.filter((p) => p.action === 'new').map((p) => p.kustomer_customer_id).filter(Boolean))]);
     const dup = isDuplicate || (dedupe ? await dedupe([...loaded.values()].flatMap((r) => r.messages)) : () => false);
     await db.tx(async (q) => {
       const contacts = new Map(); // Kustomer customer -> contact, within this batch
       for (const plan of plans) {
-        if (plan.action !== 'new') {
+        if (!wanted(plan)) {
           result.skipped++;
           continue;
         }
         const { conv, messages, notes } = loaded.get(plan.kustomer_conversation_id);
-        // Missing, or imported before: skipped before a contact is found or made for it.
-        if (!conv || (await one(q, "SELECT 1 FROM conversations WHERE source = 'kustomer' AND source_id = $1", [conv.id]))) {
+        if (!conv) {
+          result.skipped++; // its record has gone from the export
+          continue;
+        }
+        // Still open in Kustomer: the whole thread comes over, so it reads complete here.
+        const skip = openInKustomer(conv.status) ? () => false : dup;
+        const existing = await one(q, "SELECT id FROM conversations WHERE source = 'kustomer' AND source_id = $1", [conv.id]);
+        const last = messages.at(-1);
+        if (plan.action === 'update') {
+          // Imported before: add what reached Kustomer since, and keep Kustomer's latest details.
+          if (!existing) {
+            result.skipped++; // rolled back since the dry run: the next dry run plans it as new
+            continue;
+          }
+          const added = await addHistory(q, existing.id, { messages, notes }, runId, skip);
+          await q.query(
+            `UPDATE conversations SET source_meta = COALESCE(source_meta, '{}'::jsonb) || $2::jsonb,
+                    last_preview = CASE WHEN $3::timestamptz > last_message_at THEN $4 ELSE last_preview END,
+                    last_message_at = GREATEST(last_message_at, COALESCE($3::timestamptz, last_message_at))
+             WHERE id = $1`,
+            [existing.id, JSON.stringify(sourceMeta(plan, conv)), last?.sent_at || null, (last?.body || '').slice(0, 160)],
+          );
+          result.updated++;
+          result.messages += added.messages;
+          result.notes += added.notes;
+          continue;
+        }
+        // Imported before: skipped before a contact is found or made for it.
+        if (existing) {
           result.skipped++;
           continue;
         }
@@ -127,7 +186,6 @@ export function createKustomerImporter({ db, vault, enabled = KUSTOMER_IMPORT_EN
           contactId = c.id;
           contacts.set(plan.kustomer_customer_id, contactId);
         }
-        const last = messages.at(-1);
         const firstIn = messages.find((m) => m.direction === 'in');
         const theirs = firstIn?.from || last?.to?.[0] || null;
         const row = (
@@ -146,7 +204,7 @@ export function createKustomerImporter({ db, vault, enabled = KUSTOMER_IMPORT_EN
               (last?.body || '').slice(0, 160),
               conv.created_at || messages[0]?.sent_at,
               conv.id,
-              JSON.stringify({ kustomer_customer_id: plan.kustomer_customer_id, status: conv.status, tags: conv.tags, assigned_users: conv.assigned_users, assigned_teams: conv.assigned_teams, queue: conv.queue, priority: conv.priority, match: plan.match }),
+              JSON.stringify(sourceMeta(plan, conv)),
               runId,
             ],
           )
@@ -156,23 +214,9 @@ export function createKustomerImporter({ db, vault, enabled = KUSTOMER_IMPORT_EN
           continue;
         }
         result.conversations++;
-        for (const m of messages) {
-          if (dup(m)) continue; // already in the live inbox (Gmail / SMS since the cut-over)
-          const res = await q.query(
-            `INSERT INTO messages (conversation_id, kind, direction, channel, from_addr, to_addr, subject, body, delivery_state, external_id, meta, created_at)
-             VALUES ($1,'message',$2,$3,$4,$5,$6,$7,'historical',$8,$9::jsonb,COALESCE($10::timestamptz, now())) ON CONFLICT (external_id) DO NOTHING RETURNING id`,
-            [row.id, m.direction || 'in', CHANNEL(m.channel), m.from, m.to[0] || null, m.subject, m.body, `kustomer:msg:${m.id}`, JSON.stringify({ historical: true, source: 'kustomer', kustomer_id: m.id, preview_only: m.preview_only || undefined, attachments: m.attachments.length ? m.attachments : undefined, message_id: m.email_message_id || undefined, import_run_id: runId }), m.sent_at],
-          );
-          result.messages += res.rows.length;
-        }
-        for (const n of notes) {
-          const res = await q.query(
-            `INSERT INTO messages (conversation_id, kind, body, external_id, meta, created_at)
-             VALUES ($1,'note',$2,$3,$4::jsonb,COALESCE($5::timestamptz, now())) ON CONFLICT (external_id) DO NOTHING RETURNING id`,
-            [row.id, n.body, `kustomer:note:${n.id}`, JSON.stringify({ historical: true, source: 'kustomer', kustomer_id: n.id, import_run_id: runId }), n.created_at],
-          );
-          result.notes += res.rows.length;
-        }
+        const added = await addHistory(q, row.id, { messages, notes }, runId, skip);
+        result.messages += added.messages;
+        result.notes += added.notes;
       }
     });
     return result;
@@ -181,14 +225,22 @@ export function createKustomerImporter({ db, vault, enabled = KUSTOMER_IMPORT_EN
   return {
     importBatch,
     /**
-     * Undo one import run: its conversations (and, by cascade, their messages and notes), then
-     * the new profiles it made that are left empty and still not linked to Launch27. Contacts
-     * made for Launch27 customers and cleaners stay, as do profiles that have since received
-     * live messages or been linked by an agent.
+     * Undo one import run: its conversations (and, by cascade, their messages and notes), the
+     * messages and notes it added to conversations imported before (found through the dry run's
+     * plan, so before the exported data is deleted), then the new profiles it made that are left
+     * empty and still not linked to Launch27. Contacts made for Launch27 customers and cleaners
+     * stay, as do profiles that have since received live messages or been linked by an agent.
      */
     async rollback(runId) {
       guard();
       return db.tx(async (q) => {
+        const added = await q.query(
+          `DELETE FROM messages m USING conversations c, kustomer_import_runs r, kustomer_plan_conversations p
+           WHERE r.id = $1 AND p.run_id = r.dry_run_id AND p.action = 'update' AND c.source = 'kustomer' AND c.source_id = p.kustomer_conversation_id
+             AND c.import_run_id IS DISTINCT FROM r.id AND m.conversation_id = c.id AND m.meta->>'import_run_id' = $2
+           RETURNING m.id`,
+          [runId, String(runId)],
+        );
         const res = await q.query("DELETE FROM conversations WHERE source = 'kustomer' AND import_run_id = $1 RETURNING id", [runId]);
         const gone = await q.query(
           `DELETE FROM contacts c USING kustomer_contacts k
@@ -198,7 +250,7 @@ export function createKustomerImporter({ db, vault, enabled = KUSTOMER_IMPORT_EN
            RETURNING c.id`,
           [runId],
         );
-        return { conversations: res.rows.length, profiles: gone.rows.length };
+        return { conversations: res.rows.length, profiles: gone.rows.length, added_to_earlier: added.rows.length };
       });
     },
     /** Compare what was imported with what the dry run planned (read-only). */
@@ -217,7 +269,8 @@ export function createKustomerImporter({ db, vault, enabled = KUSTOMER_IMPORT_EN
       const different = planned.filter((p) => got.has(p.id) && (got.get(p.id).notes !== p.notes || got.get(p.id).messages < p.messages)).map((p) => p.id);
       // Every imported conversation must be on someone's Story.
       const withoutCustomer = Number((await db.query("SELECT count(*)::int AS n FROM conversations WHERE source = 'kustomer' AND import_run_id = $1 AND contact_id IS NULL", [runId])).rows[0].n);
-      return { planned: planned.length, imported: got.size, missing, different, without_customer: withoutCustomer };
+      const updates = Number((await db.query("SELECT count(*)::int AS n FROM kustomer_plan_conversations WHERE run_id = $1 AND action = 'update'", [dryRunId])).rows[0].n);
+      return { planned: planned.length, imported: got.size, missing, different, without_customer: withoutCustomer, updates_planned: updates };
     },
   };
 }
@@ -249,7 +302,7 @@ export function createKustomerImportJob({ db, importer, dedupe = null, log = () 
         await db.query(
           `SELECT c.*, p.contact_id, p.target, p.l27_team_id FROM kustomer_plan_conversations c
            JOIN kustomer_plan_customers p ON p.run_id = c.run_id AND p.kustomer_customer_id = c.kustomer_customer_id
-           WHERE c.run_id = $1 AND c.action = 'new' AND c.kustomer_conversation_id > $2
+           WHERE c.run_id = $1 AND c.action IN ('new', 'update') AND c.kustomer_conversation_id > $2
            ORDER BY c.kustomer_conversation_id LIMIT $3`,
           [run.dry_run_id, cursor, batch],
         )
@@ -259,12 +312,12 @@ export function createKustomerImportJob({ db, importer, dedupe = null, log = () 
       cursor = plans.at(-1).kustomer_conversation_id;
       await db.query(
         `UPDATE kustomer_import_runs SET cursor = $2, processed = processed + $3, conversations = conversations + $4, messages = messages + $5,
-                notes = notes + $6, skipped = skipped + $7, profiles = profiles + $8, batches = batches + 1, updated_at = now() WHERE id = $1`,
-        [runId, cursor, plans.length, r.conversations, r.messages, r.notes, r.skipped, r.profiles],
+                notes = notes + $6, skipped = skipped + $7, profiles = profiles + $8, updated = updated + $9, batches = batches + 1, updated_at = now() WHERE id = $1`,
+        [runId, cursor, plans.length, r.conversations, r.messages, r.notes, r.skipped, r.profiles, r.updated],
       );
     }
     const rec = await importer.reconcile(run.dry_run_id, runId);
-    const summary = { planned: rec.planned, imported: rec.imported, missing: rec.missing.length, different: rec.different.length, without_customer: rec.without_customer, missing_ids: rec.missing.slice(0, 50), different_ids: rec.different.slice(0, 50) };
+    const summary = { planned: rec.planned, imported: rec.imported, updates_planned: rec.updates_planned, missing: rec.missing.length, different: rec.different.length, without_customer: rec.without_customer, missing_ids: rec.missing.slice(0, 50), different_ids: rec.different.slice(0, 50) };
     await db.query("UPDATE kustomer_import_runs SET status = 'completed', reconcile = $2::jsonb, finished_at = now(), updated_at = now() WHERE id = $1", [runId, JSON.stringify(summary)]);
     log('info', 'kustomer import completed', { run: runId, conversations: rec.imported });
   }
@@ -292,7 +345,7 @@ export function createKustomerImportJob({ db, importer, dedupe = null, log = () 
     list: async () => (await db.query('SELECT r.*, u.name AS created_by_name FROM kustomer_import_runs r LEFT JOIN users u ON u.id = r.created_by ORDER BY r.id DESC LIMIT 20')).rows,
     async start(user, dryRun) {
       busy();
-      const planned = (await one("SELECT count(*)::int AS n FROM kustomer_plan_conversations WHERE run_id = $1 AND action = 'new'", [dryRun.id])).n;
+      const planned = (await one("SELECT count(*)::int AS n FROM kustomer_plan_conversations WHERE run_id = $1 AND action IN ('new', 'update')", [dryRun.id])).n;
       const run = await one('INSERT INTO kustomer_import_runs (dry_run_id, planned, created_by) VALUES ($1, $2, $3) RETURNING *', [dryRun.id, planned, user?.id ?? null]);
       log('info', 'kustomer import started', { run: run.id, dry_run: dryRun.id, planned, by: user?.id ?? null });
       launch(run.id);
@@ -321,6 +374,7 @@ export function createKustomerImportJob({ db, importer, dedupe = null, log = () 
       if (run.status === 'rolled_back') throw Object.assign(new Error('Already rolled back'), { status: 409 });
       const r = await importer.rollback(id);
       await db.query("UPDATE kustomer_import_runs SET status = 'rolled_back', rolled_back_at = now(), rolled_back_by = $2, rolled_back_conversations = $3, rolled_back_profiles = $4, updated_at = now() WHERE id = $1", [id, user?.id ?? null, r.conversations, r.profiles]);
+      if (r.added_to_earlier) log('info', 'kustomer import rollback removed additions to earlier conversations', { run: id, messages: r.added_to_earlier });
       log('info', 'kustomer import rolled back', { run: id, conversations: r.conversations, profiles: r.profiles, by: user?.id ?? null });
       return get(id);
     },

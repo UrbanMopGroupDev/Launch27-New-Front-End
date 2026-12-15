@@ -17,6 +17,15 @@ is sent (as for texts).
   Kinds Gmail refuses (`.exe`, `.js`, `.bat`, …) are refused with a clear message. An email
   with files goes through Gmail's upload address. Files on sent emails are listed on the
   message and can be downloaded again from Gmail, like files on received mail.
+- **Forward**: every email in a conversation has a **Forward** link beside "Full email". It
+  sends that one email on (its full text and its files, re-read from Gmail) to up to 5
+  addresses, with an optional note on top, from the conversation's own UrbanMop address.
+  **Sales** (`sales@urbanmop.ca`) is a one-click address (`FORWARD_SHORTCUTS` in
+  `server/src/inbox/forward.js`). The dialog shows exactly what will go before anything is
+  sent. A forward is a line on the conversation's timeline ("… forwarded the email … to …"),
+  not a message in the customer's thread: the conversation keeps its status and owner, and the
+  customer is not told. A reply to the forward goes to the address it was sent from and
+  arrives as its own conversation. In development and QA it is recorded, not sent.
 - **Sending needs Google's permission**: reading and sending sign in separately
   (`gmail.readonly` and `gmail.send`). Until `gmail.send` is allowed in Google Workspace
   (setup step 3), replies show **not sent** with Google's reason, and reading keeps working.
@@ -32,7 +41,7 @@ production (its own notifications); that is outside this setting.
 | Part | Code | What it does |
 | --- | --- | --- |
 | Sending (**off**) | `server/src/inbox/email/gmail.js` | `createGmailConnector`: sends a plain-text email through the Gmail API from the chosen address. Replies stay in the customer's thread: same Gmail thread, plus `In-Reply-To` / `References` headers so other mail apps thread it too |
-| Receiving | `server/src/inbox/email/sync.js` | Every minute (`EMAIL_POLL_INTERVAL_MS`), reads new INBOX mail from each mailbox using Gmail's history id, and calls `ingestInbound()`: the same matching, threading, routing and SLA code the simulator uses |
+| Receiving | `server/src/inbox/email/sync.js` | Every minute (`EMAIL_POLL_INTERVAL_MS`), reads new INBOX mail from each mailbox using Gmail's history id (mail that arrives in the inbox, and mail moved into it: Not spam, Move to Inbox), and calls `ingestInbound()`: the same matching, threading, routing and SLA code the simulator uses |
 | Reading mail | `server/src/inbox/email/mime.js` | Picks the text part (or converts HTML), cuts quoted history ("On … wrote:"), keeps Cc and attachment names |
 | Health | Support settings → Channels, `GET /api/channels` | Connected / sandbox / not connected, and per mailbox: last check, last success, emails read, last error |
 
@@ -54,8 +63,29 @@ using Gmail alongside the inbox during the switch. Mail from our own addresses, 
 and trash is skipped. Bounces and auto-replies are kept so an agent sees a reply didn't land.
 Each email is stored once, by its Message-ID, even if it went to two of our addresses.
 
+**Mail rescued from spam.** Mail Gmail puts in spam is not read while it is there. Marking it
+**Not spam** (or Move to Inbox) in Gmail moves it to the inbox, and the next check reads it like new
+mail, with its photos and files; it is stored once even if it is moved again. Mail received more
+than 14 days ago and moved back to the inbox is left alone, so tidying old mail doesn't open
+tickets. Before this, mail moved into the inbox was never read; after the change each mailbox reads
+the last 7 days of its inbox once to bring in what was missed (`email_inbox_rescan_v1:<mailbox>` in
+`workspace_settings`).
+
+**Forwarding is not the way to rescue an email.** An email forwarded from info@ to info@ is from our
+own address and is skipped; one forwarded from a person's own address becomes a ticket with that
+person, not the customer. Use Not spam instead.
+
+Each check logs, as counts only, why inbox mail did not become a ticket
+(`email not turned into a ticket`: sent by us, not inbox mail, old mail moved to the inbox).
+
 Attachments: names are shown on the message; the files stay in Gmail (we don't store files yet,
 see docs/architecture.md).
+
+**Photos open in a pop-up.** A photo on a received email (JPEG, PNG, GIF, WebP) shows "View": pressing
+it fetches the photo from Gmail and opens it over the Inbox, with Download and Close (Esc closes it).
+The Download link under the card saves it straight away. Other files (PDFs, documents, iPhone HEIC
+photos the browser can't show) download as before. Nothing is stored and nothing changes in Gmail
+(`PhotoPopup`, `previewType` in `web/src/inbox/ConversationView.tsx`).
 
 ## Environments
 
@@ -111,3 +141,7 @@ Agents can only pick "from" addresses that are in `GMAIL_MAILBOXES`.
   example an address not in `GMAIL_MAILBOXES`). Nothing was sent; fix and send again.
 - **Server hasn't read mail for over a week**: Gmail's history expires; the sync notices and
   catches up from the last 7 days of inbox mail on its own.
+- **A message Gmail listed is gone when it is read** (a discarded draft, mail someone deleted):
+  it is skipped at once and the mail after it is read in the same pass. A message that fails
+  for another reason is tried three times, then given up on ("gave up on an email" in the log)
+  without holding up the rest of the mailbox.

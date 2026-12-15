@@ -170,6 +170,17 @@ export function dayBucket(iso?: string | null, now = Date.now()): string {
   return new Date(iso).toLocaleDateString('en-CA', { timeZone: TIMEZONE, month: 'long', year: 'numeric' });
 }
 
+// A row in the work list: its subject on a line of its own and the latest message under it, so a
+// long subject (Kustomer names a text conversation after its first message) never hides the
+// latest reply. The subject is left out when it only repeats the start of that message.
+export function rowLines(subject?: string | null, preview?: string | null): { subject: string | null; preview: string } {
+  const flat = (v?: string | null) => String(v || '').replace(/\s+/g, ' ').trim();
+  const s = flat(subject).replace(/(\.{3}|…)$/, '').trim();
+  const p = flat(preview);
+  const repeats = !!s && p.toLowerCase().startsWith(s.toLowerCase());
+  return { subject: s && !repeats ? flat(subject) : null, preview: p };
+}
+
 // Short timestamp on a row: "2:15 p.m." today, "Mon 2:15 p.m." this week, "Oct 3" before that.
 export function rowTime(iso?: string | null, now = Date.now()): string {
   if (!iso) return '';
@@ -177,6 +188,24 @@ export function rowTime(iso?: string | null, now = Date.now()): string {
   const opts: Intl.DateTimeFormatOptions =
     diff <= 0 ? { hour: 'numeric', minute: '2-digit' } : diff < 7 ? { weekday: 'short', hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric' };
   return new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, ...opts });
+}
+
+// Exact time on a line of a conversation's history: "8:43 p.m." today, "Dec 13, 8:43 p.m." before
+// that, with the year once it isn't this year.
+export function exactTime(iso?: string | null, now = Date.now()): string {
+  if (!iso) return '';
+  const t = new Date(iso);
+  const year = (d: Date | number) => new Date(d).toLocaleDateString('en-CA', { timeZone: TIMEZONE, year: 'numeric' });
+  const opts: Intl.DateTimeFormatOptions =
+    dayKey(t.getTime()) === dayKey(now)
+      ? { hour: 'numeric', minute: '2-digit' }
+      : { month: 'short', day: 'numeric', ...(year(t) === year(now) ? {} : { year: 'numeric' }), hour: 'numeric', minute: '2-digit' };
+  return t.toLocaleString('en-CA', { timeZone: TIMEZONE, ...opts });
+}
+
+// The same moment in full, for the hover text: "Sunday, December 13, 2026 at 8:43 p.m."
+export function fullTime(iso?: string | null): string {
+  return iso ? new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, dateStyle: 'full', timeStyle: 'short' }) : '';
 }
 
 export type Since = '' | 'today' | '7d' | '30d';
@@ -211,11 +240,6 @@ export const prefs = {
     }
   },
 };
-
-// "Monday, December 14, 2026 at 4:01 p.m.": a full date and time, for a tooltip.
-export function fullTime(iso?: string | null): string {
-  return iso ? new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, dateStyle: 'full', timeStyle: 'short' }) : '';
-}
 
 /** Who may change an internal note after it was added (the server checks the same): its author, supervisors and admins. */
 export function canEditNote(user: { id: number; role: string } | null | undefined, note: { author_id: number | null; kind: string }): boolean {
