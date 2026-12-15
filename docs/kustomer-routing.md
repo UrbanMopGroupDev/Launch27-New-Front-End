@@ -150,6 +150,28 @@ check is gone). A switched-off account (Support settings → Agents, Active off)
 - **Routing:** a reassigned conversation keeps its new owner when the client writes again;
   routing only picks an owner for conversations with none.
 
+## Hand off to Commercial
+
+Commercial works on its own platform, so a Residential conversation that belongs to Commercial
+is handed off by email rather than reassigned (`server/src/inbox/handoff.js`).
+
+- **Reassign → Hand off to another team → Commercial**: an optional note, then **See the email**
+  shows exactly what goes out, then **Send to Commercial**.
+- The email goes to **support@urbanmop.ca** from the conversation's own address (an email
+  conversation), else info@. It holds who handed it off and their note, the client's name, phones
+  and emails, and every message, call and internal note, oldest first (the last 200). Files aren't
+  attached; their names are listed.
+- The conversation is then marked done here (Other · Escalated, "Handed off to Commercial
+  (support@urbanmop.ca): note"), with a timeline entry and an audit row (`conversation.handoff`).
+  The owner, if someone else, gets an in-app notice. If the client writes again, it reopens here as
+  usual.
+- If the email doesn't go out, nothing changes and the person sees why.
+- Dev and QA record the email as a test message and send nothing.
+- Open and snoozed conversations only; the same people who can reassign can hand off.
+- `POST /api/conversations/:id/handoff/preview` and `POST /api/conversations/:id/handoff`
+  (`{ target: 'commercial', note }`). Teams are listed in `HANDOFF_TARGETS`; Sales
+  (sales@urbanmop.ca) is one line there once Sales has cut over.
+
 ## Agents added ahead of sign-in
 
 People normally appear in Support settings after their first sign-in. Migration 0036 adds

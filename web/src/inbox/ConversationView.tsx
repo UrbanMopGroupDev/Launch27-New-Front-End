@@ -124,7 +124,7 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
 
       {panel === 'done' && meta.data && <DonePanel initial={c.disposition || {}} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}
-      {panel === 'assign' && <AssignPanel detail={d} onCancel={() => setPanel(null)} onAssign={(userId, reason) => act.mutate(() => inbox.assign(id, userId, reason))} onMove={(queueId) => act.mutate(() => inbox.patch(id, { queue_id: queueId }))} />}
+      {panel === 'assign' && <AssignPanel detail={d} busy={act.isPending} onCancel={() => setPanel(null)} onAssign={(userId, reason) => act.mutate(() => inbox.assign(id, userId, reason))} onMove={(queueId) => act.mutate(() => inbox.patch(id, { queue_id: queueId }))} onHandoff={(target, note) => act.mutate(() => inbox.handoff(id, target, note))} />}
 
       {panel === 'merge' && <MergePanel detail={d} rows={others.filter((o) => o.id !== c.id)} more={!!convs.hasNextPage} onMore={() => convs.fetchNextPage()} busy={act.isPending} onCancel={() => setPanel(null)} onMerge={(ids) => act.mutate(() => inbox.merge(c.id, ids))} />}
 
@@ -1146,9 +1146,10 @@ function SnoozePanel({ onCancel, onSave }: { onCancel: () => void; onSave: (iso:
   );
 }
 
-function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: ConversationDetail; onCancel: () => void; onAssign: (userId: number | null, reason?: string) => void; onMove: (queueId: number) => void }) {
+function AssignPanel({ detail, busy, onCancel, onAssign, onMove, onHandoff }: { detail: ConversationDetail; busy?: boolean; onCancel: () => void; onAssign: (userId: number | null, reason?: string) => void; onMove: (queueId: number) => void; onHandoff: (target: string, note?: string) => void }) {
   const meta = useMeta();
   const [reason, setReason] = useState('');
+  const targets = meta.data?.handoff_targets || [];
   return (
     <div className="inline-panel">
       <div className="grid-2 tight">
@@ -1166,9 +1167,62 @@ function AssignPanel({ detail, onCancel, onAssign, onMove }: { detail: Conversat
               </button>
             ))}
           </div>
+          {targets.length > 0 && (
+            <>
+              <div className="small muted">Hand off to another team</div>
+              <div className="assign-list">
+                {targets.map((t) => <HandoffButton key={t.key} target={t} detail={detail} busy={busy} onSend={(note) => onHandoff(t.key, note)} />)}
+              </div>
+            </>
+          )}
         </div>
       </div>
       <button className="link" onClick={onCancel}>Close</button>
+    </div>
+  );
+}
+
+// Another team on its own platform (Commercial): the conversation is emailed to their mailbox
+// and marked done here. Shows the exact email first.
+function HandoffButton({ target, detail, busy, onSend }: { target: { key: string; label: string; to: string }; detail: ConversationDetail; busy?: boolean; onSend: (note?: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [previewNote, setPreviewNote] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setPreviewNote(note.trim()), 400);
+    return () => clearTimeout(t);
+  }, [note]);
+  const preview = useQuery({
+    queryKey: ['inbox', 'handoff-preview', detail.conversation.id, target.key, previewNote],
+    queryFn: () => inbox.handoffPreview(detail.conversation.id, target.key, previewNote || undefined),
+    placeholderData: (prev) => prev,
+    enabled: open,
+  });
+  if (!open) {
+    return (
+      <button className="assign-item" onClick={() => setOpen(true)}>
+        {target.label} <span className="muted small">emails {target.to}</span>
+      </button>
+    );
+  }
+  return (
+    <div className="handoff">
+      <div className="small">
+        <b>Hand off to {target.label}.</b> We email this conversation to <b>{target.to}</b> and mark it done here. If the client writes again, it reopens here.
+      </div>
+      <textarea className="full" rows={2} placeholder={`Note for ${target.label} (optional)`} value={note} onChange={(e) => setNote(e.target.value)} />
+      {preview.error && <div className="error small">{(preview.error as Error).message}</div>}
+      {preview.data && (
+        <details className="handoff-preview">
+          <summary className="small">See the email ({preview.data.from ? `from ${preview.data.from}` : 'email not connected'})</summary>
+          <div className="small"><b>To:</b> {preview.data.to}<br /><b>Subject:</b> {preview.data.subject}</div>
+          <pre className="small">{preview.data.body}</pre>
+        </details>
+      )}
+      <div className="actions">
+        <button disabled={busy || !preview.data?.from} onClick={() => onSend(note.trim() || undefined)}>Send to {target.label}</button>
+        <button className="link" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
     </div>
   );
 }

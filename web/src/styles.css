@@ -2865,3 +2865,7 @@ body.ws-resizing iframe { pointer-events: none; }
   .photo-popup-backdrop { place-items: center; padding: 8px; }
   .photo-popup { width: 100%; border-radius: 10px; }
 }
+
+/* Hand off to another team (Reassign panel) */
+.handoff { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border, #e3e7ef); border-radius: 8px; margin: 4px 0; }
+.handoff-preview pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #f7f8fb; padding: 8px; border-radius: 6px; margin: 6px 0 0; }
