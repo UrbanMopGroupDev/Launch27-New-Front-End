@@ -144,6 +144,19 @@ export function matchCustomer(kc, dir) {
   return { match: 'new_profile', target: 'new', candidates: [], reason: emails.length || kc.phones.length ? 'no Launch27 customer, cleaner or contact with these addresses or numbers' : 'no email or phone in Kustomer' };
 }
 
+// Open or snoozed in Kustomer: still being worked there. Its whole thread comes over (messages
+// the live inbox also received included), so the conversation the cutover opens reads complete.
+export const OPEN_IN_KUSTOMER = ['open', 'snoozed'];
+export const openInKustomer = (status) => OPEN_IN_KUSTOMER.includes(String(status || '').toLowerCase());
+
+/** Has Kustomer's status, assignee, queue or snooze changed since this conversation was imported? */
+export function kustomerStateChanged(was, conv) {
+  if ((was.status || null) !== (conv.status || null)) return true;
+  if (JSON.stringify(was.users || []) !== JSON.stringify(conv.assigned_users || [])) return true;
+  if ((was.queue || null) !== (conv.queue || null)) return true;
+  return String(conv.status || '').toLowerCase() === 'snoozed' && (was.snooze || null) !== (conv.snooze_until || null);
+}
+
 export const MATCHES = ['confident', 'phone', 'picked', 'cleaner', 'existing', 'internal', 'new_profile'];
 export const TARGETS = ['customer', 'cleaner', 'contact', 'new'];
 // Plans made before every conversation got a target can't be imported (run the dry run again).
@@ -193,9 +206,13 @@ export function createKustomerDryRun({ db, vault, l27Directory, ourDomains = [],
     const contactForTeam = new Map((await ro.query('SELECT DISTINCT ON (l27_team_id) l27_team_id, id FROM contacts WHERE l27_team_id IS NOT NULL ORDER BY l27_team_id, id')).rows.map((r) => [Number(r.l27_team_id), Number(r.id)]));
     // Profiles an earlier import already made for a Kustomer customer: the import adds to them.
     const madeBefore = new Map((await ro.query("SELECT kustomer_customer_id, min(contact_id) AS contact_id FROM kustomer_contacts WHERE kind IN ('profile', 'internal') GROUP BY kustomer_customer_id")).rows.map((r) => [r.kustomer_customer_id, Number(r.contact_id)]));
-    const imported = new Set((await ro.query("SELECT source_id FROM conversations WHERE source = 'kustomer'")).rows.map((r) => r.source_id));
+    // What an earlier import holds for each Kustomer conversation: Kustomer's status, assignee
+    // and queue as last seen, to tell which ones have changed since.
+    const imported = new Map(
+      (await ro.query("SELECT source_id, source_meta->>'status' AS status, source_meta->'assigned_users' AS users, source_meta->>'queue' AS queue, source_meta->>'snooze_until' AS snooze FROM conversations WHERE source = 'kustomer'")).rows.map((r) => [r.source_id, r]),
+    );
     const zero = (keys) => Object.fromEntries(keys.map((k) => [k, 0]));
-    const totals = { plan_version: PLAN_VERSION, customers: 0, conversations: 0, messages: 0, notes: 0, attachments: 0, duplicate_messages: 0, preview_only_messages: 0, new_conversations: 0, already_imported: 0, match: zero(MATCHES), conversations_by_match: zero(MATCHES), by_target: zero(TARGETS), new_profiles: 0, by_channel: {}, by_direction: { in: 0, out: 0, unknown: 0 }, oldest: null, newest: null, duplicate_identities: 0, l27_customers: 0, errors: [] };
+    const totals = { plan_version: PLAN_VERSION, customers: 0, conversations: 0, messages: 0, notes: 0, attachments: 0, duplicate_messages: 0, preview_only_messages: 0, new_conversations: 0, already_imported: 0, updated_conversations: 0, missed_messages: 0, missed_notes: 0, open_in_kustomer: 0, snoozed_in_kustomer: 0, match: zero(MATCHES), conversations_by_match: zero(MATCHES), by_target: zero(TARGETS), new_profiles: 0, by_channel: {}, by_direction: { in: 0, out: 0, unknown: 0 }, oldest: null, newest: null, duplicate_identities: 0, l27_customers: 0, errors: [] };
     const l27Seen = new Map(); // l27 id -> kustomer customers mapped to it
     const profileKeys = new Set(); // emails/phones of the new profiles counted so far (several Kustomer profiles may share one)
     const ids = (await ro.query("SELECT kustomer_id FROM kustomer_records WHERE kind = 'customer' ORDER BY kustomer_id")).rows.map((r) => r.kustomer_id);
@@ -233,6 +250,21 @@ export function createKustomerDryRun({ db, vault, l27Directory, ourDomains = [],
         }
       }
       const live = await liveIndex(msgs);
+      // Conversations imported before: which of their exported messages and notes the inbox
+      // doesn't hold yet (ones that reached Kustomer after that import).
+      const earlier = [...byCustomer.values()].flatMap((g) => [...g.convs.keys()]).filter((cid) => imported.has(cid));
+      const missing = new Set();
+      for (let k = 0; k < earlier.length; k += 2000) {
+        const rows = (
+          await ro.query(
+            `SELECT r.kind, r.kustomer_id FROM kustomer_records r
+             WHERE r.conversation_id = ANY($1::text[]) AND r.kind IN ('message', 'note')
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.external_id = 'kustomer:' || (CASE r.kind WHEN 'message' THEN 'msg' ELSE 'note' END) || ':' || r.kustomer_id)`,
+            [earlier.slice(k, k + 2000)],
+          )
+        ).rows;
+        for (const r of rows) missing.add(`${r.kind}:${r.kustomer_id}`);
+      }
       const custRows = [];
       const convRows = [];
       for (const [kid, g] of byCustomer) {
@@ -253,12 +285,20 @@ export function createKustomerDryRun({ db, vault, l27Directory, ourDomains = [],
         for (const [cid, c] of g.convs) {
           if (!c.conv) continue; // messages whose conversation record is missing are counted in errors below
           const sorted = c.messages.sort((a, b) => String(a.sent_at).localeCompare(String(b.sent_at)));
-          const dup = sorted.filter((x) => live.duplicate(x)).length;
+          // Still open in Kustomer: every message comes over, so the thread reads complete.
+          const stillOpen = openInKustomer(c.conv.status);
+          const isDup = (x) => !stillOpen && live.duplicate(x);
+          const dup = sorted.filter(isDup).length;
           const preview = sorted.filter((x) => x.preview_only).length;
-          const action = imported.has(cid) ? 'already_imported' : sorted.length - dup + c.notes.length === 0 ? 'skip' : 'new';
+          const was = imported.get(cid);
+          const addMsgs = was ? sorted.filter((x) => missing.has(`message:${x.id}`) && !isDup(x)).length : 0;
+          const addNotes = was ? c.notes.filter((x) => missing.has(`note:${x.id}`)).length : 0;
+          const changed = !!was && kustomerStateChanged(was, c.conv);
+          const action = was ? (addMsgs + addNotes > 0 || changed ? 'update' : 'already_imported') : sorted.length - dup + c.notes.length === 0 ? 'skip' : 'new';
+          const why = action === 'skip' ? 'nothing new: every message is already in the inbox' : action === 'update' ? [addMsgs ? `${addMsgs} new message${addMsgs === 1 ? '' : 's'}` : null, addNotes ? `${addNotes} new note${addNotes === 1 ? '' : 's'}` : null, changed ? 'status or assignee changed in Kustomer' : null].filter(Boolean).join(', ') : null;
           const first = sorted[0]?.sent_at || c.conv.created_at;
           const last = sorted.at(-1)?.sent_at || c.conv.updated_at;
-          convRows.push({ id: cid, customer: kid, l27: m.l27_customer_id ?? null, action, match: m.match, channels: [...new Set([...c.conv.channels, ...sorted.map((x) => x.channel)])].filter(Boolean), messages: sorted.length, notes: c.notes.length, dup, preview, first, last, reason: action === 'skip' ? 'nothing new: every message is already in the inbox' : null });
+          convRows.push({ id: cid, customer: kid, l27: m.l27_customer_id ?? null, action, match: m.match, channels: [...new Set([...c.conv.channels, ...sorted.map((x) => x.channel)])].filter(Boolean), messages: sorted.length, notes: c.notes.length, dup, preview, first, last, reason: why });
           totals.conversations++;
           totals.conversations_by_match[m.match]++;
           totals.messages += sorted.length;
@@ -271,6 +311,14 @@ export function createKustomerDryRun({ db, vault, l27Directory, ourDomains = [],
             toImport++;
           }
           if (action === 'already_imported') totals.already_imported++;
+          if (action === 'update') {
+            totals.updated_conversations++;
+            totals.missed_messages += addMsgs;
+            totals.missed_notes += addNotes;
+          }
+          const ks = String(c.conv.status || '').toLowerCase();
+          if (ks === 'open') totals.open_in_kustomer++;
+          if (ks === 'snoozed') totals.snoozed_in_kustomer++;
           for (const x of sorted) {
             totals.by_channel[x.channel] = (totals.by_channel[x.channel] || 0) + 1;
             totals.by_direction[x.direction || 'unknown']++;

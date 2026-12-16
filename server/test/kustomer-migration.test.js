@@ -13,7 +13,9 @@ import { createKustomerExport, migrationDb } from '../src/kustomer-migration/exp
 import { buildDirectory, createKustomerDryRun, matchCustomer, readOnlyDb } from '../src/kustomer-migration/dryrun.js';
 import { createKustomerImporter, createKustomerImportJob, KUSTOMER_IMPORT_ENABLED } from '../src/kustomer-migration/import.js';
 import { createKustomerMigration } from '../src/kustomer-migration/service.js';
+import { createKustomerCutover } from '../src/kustomer-migration/cutover.js';
 import { createSyntheticKustomer } from '../src/kustomer-migration/synthetic.js';
+import { createKustomerMessageShape, shapeOf } from '../src/kustomer-migration/message-shape.js';
 import * as K from '../src/kustomer-migration/normalize.js';
 
 const KEY = 'test-only-kustomer-export-key-0123456789abcdef';
@@ -416,9 +418,9 @@ describe('the import', () => {
     const imp = createKustomerImporter({ db, vault, enabled: true });
     const isDuplicate = (m) => m.email_message_id === '<already-1@example.com>' || m.body === 'Running late?';
     const first = await imp.importBatch(77, plans, { isDuplicate });
-    assert.deepEqual(first, { conversations: 2, messages: 3, notes: 1, skipped: 0, profiles: 0 });
+    assert.deepEqual(first, { conversations: 2, updated: 0, messages: 3, notes: 1, skipped: 0, profiles: 0 });
     const again = await imp.importBatch(77, plans, { isDuplicate });
-    assert.deepEqual(again, { conversations: 0, messages: 0, notes: 0, skipped: 2, profiles: 0 }); // idempotent
+    assert.deepEqual(again, { conversations: 0, updated: 0, messages: 0, notes: 0, skipped: 2, profiles: 0 }); // idempotent
     const convs = (await db.query("SELECT * FROM conversations WHERE source = 'kustomer' ORDER BY created_at")).rows;
     assert.equal(convs.length, 2);
     for (const c of convs) {
@@ -446,7 +448,7 @@ describe('the import', () => {
     assert.equal(rec.imported, 2);
     assert.deepEqual(rec.different, []);
     assert.equal(rec.without_customer, 0);
-    assert.deepEqual(await imp.rollback(77), { conversations: 2, profiles: 0 });
+    assert.deepEqual(await imp.rollback(77), { conversations: 2, profiles: 0, added_to_earlier: 0 });
     assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id LIKE 'kustomer:%'")).rows[0].n, 0);
     await db.close();
   });
@@ -572,6 +574,7 @@ describe('admin page API', () => {
     assert.equal(o.body.import_enabled, true);
     assert.deepEqual(o.body.imports, []);
     assert.equal((await call(admin, '/admin/kustomer/test', {})).body.ok, true);
+    assert.equal((await call(admin, '/admin/kustomer/message-shape', {})).status, 409); // no emails stored yet
     assert.equal((await call(admin, '/admin/kustomer/dry-runs', {})).status, 409); // nothing exported yet
     const started = await call(admin, '/admin/kustomer/exports', { kind: 'full' });
     assert.equal(started.status, 201);
@@ -667,5 +670,453 @@ describe('admin page API', () => {
     assert.equal(mid.reconcile.missing, 0);
     assert.equal((await small.list())[0].id, r3.id);
     await job.rollback({ id: null }, r3.id);
+  });
+
+  test('anyone checks the cutover; only a supervisor or admin maps, applies or undoes it', async () => {
+    const admin = await login('boss@example.com');
+    const agent = await login('agent@example.com');
+    const check = await call(agent, '/admin/kustomer/cutover/check', {});
+    assert.equal(check.status, 200);
+    assert.equal(typeof check.body.close.total, 'number');
+    assert.equal((await call(agent, '/admin/kustomer/cutover/apply', { force: true })).status, 403);
+    assert.equal((await call(agent, '/admin/kustomer/cutover/map', { kind: 'user', kustomer_id: 'u1', portal_id: null })).status, 403);
+    assert.equal((await call(admin, '/admin/kustomer/cutover/check', { cutoff_at: 'not a date' })).status, 400);
+    const applied = await call(admin, '/admin/kustomer/cutover/apply', { force: true });
+    assert.equal(applied.status, 201);
+    assert.equal((await call(agent, `/admin/kustomer/cutover/${applied.body.id}/undo`, {})).status, 403);
+    assert.equal((await call(admin, `/admin/kustomer/cutover/${applied.body.id}/undo`, {})).status, 200);
+    assert.equal((await call(admin, '/admin/kustomer')).body.cutovers[0].status, 'undone');
+  });
+
+  test('a check that takes long answers "running" and is watched as a job; pressing again follows the same one', async () => {
+    const admin = await login('boss@example.com');
+    // Kustomer answering slowly: what a real account gets, where reading it takes minutes.
+    let answer;
+    const gate = new Promise((r) => { answer = r; });
+    const quick = sourceOf(createSyntheticKustomer(scenario().data));
+    const slow = { ...quick, source: { ...quick.source, users: async () => (await gate, quick.source.users()) } };
+    const m = createKustomerMigration({ db, config: { production: false, kustomerExportKey: KEY }, l27Directory, ourDomains: OURS, sourceOverride: slow });
+    const started = await m.cutoverCheck({ cutoff_at: null, exclude: [] }, { waitMs: 20 });
+    assert.equal(started.running, true);
+    assert.deepEqual([started.job.kind, started.job.status], ['check', 'running']);
+    assert.equal(m.cutoverJob().result, null);
+    const again = await m.cutoverCheck({ cutoff_at: null, exclude: [] }, { waitMs: 20 });
+    assert.equal(again.job.id, started.job.id);
+    // Applying while it reads is refused, not queued.
+    await assert.rejects(m.cutoverApply({ id: null }, { force: true }, { waitMs: 20 }), /still reading Kustomer/);
+    answer();
+    let seen;
+    for (let i = 0; i < 400; i++) {
+      seen = m.cutoverJob();
+      if (seen.job.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.deepEqual([seen.job.id, seen.job.status, seen.job.error], [started.job.id, 'done', null]);
+    assert.equal(seen.job.done, seen.job.total);
+    assert.equal(typeof seen.result.close.total, 'number');
+    // One that answers quickly comes back whole, as before; so does a wrong cutoff.
+    const whole = await m.cutoverCheck({ cutoff_at: null, exclude: [] });
+    assert.equal(typeof whole.result.keep.total, 'number');
+    await assert.rejects(m.cutoverCheck({ cutoff_at: 'not a date', exclude: [] }), /date and time/);
+    // The page reads the job from the server it talks to.
+    const page = await call(admin, '/admin/kustomer/cutover/job');
+    assert.equal(page.status, 200);
+    assert.equal(page.body.job.status, 'done');
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// A later sync: conversations imported before get what reached Kustomer since.
+// One message in the builder's shape, added to a conversation after it was first exported.
+const laterMessage = (v, c, { dir = 'in', text, at, meta = {} }) => ({ type: 'message', id: kid('m'), attributes: { channel: 'email', direction: dir, body: text, preview: text.slice(0, 10), createdAt: at, sentAt: at, meta }, relationships: { conversation: { data: { id: v.id } }, customer: { data: { id: c.id } }, attachments: { data: [] } } });
+
+async function syncOnce(db, client, { since = null } = {}) {
+  const exporter = createKustomerExport({ db, vault, getSource: async () => sourceOf(client) });
+  const j = await exporter.create({ id: null }, since ? { kind: 'catchup', since } : {});
+  await exporter.wait(j.id);
+  const dry = createKustomerDryRun({ db, vault, l27Directory, ourDomains: OURS });
+  const started = await dry.start({ id: null });
+  await dry.wait();
+  const run = (await db.query('SELECT * FROM kustomer_dry_runs WHERE id = $1', [started.id])).rows[0];
+  assert.equal(run.status, 'completed', run.last_error);
+  const job = createKustomerImportJob({ db, importer: createKustomerImporter({ db, vault }), dedupe: (m) => dry.duplicates(m) });
+  const imp = await job.start({ id: null }, run);
+  await job.wait();
+  return { dry: run, imported: await job.get(imp.id), job };
+}
+
+describe('a later sync', () => {
+  test('a conversation imported before gets its new messages and notes, and Kustomer\'s latest status', async () => {
+    const db = await openDb();
+    await seed(db);
+    const k = kustomer();
+    const alice = k.customer({ name: 'Alice', emails: [{ email: 'alice@example.com' }], updatedAt: '2026-05-01T10:00:00Z' });
+    const v = k.conversation(alice, { channel: 'email', at: '2026-05-01T10:00:00Z', status: 'done', notes: ['First note'], msgs: [
+      { dir: 'in', subject: 'Keys', text: 'Where do I leave the keys?', at: '2026-05-01T10:00:00Z', meta: { from: 'alice@example.com', to: ['help@ourco.example'] } },
+      { dir: 'out', subject: 'Re: Keys', text: 'In the lockbox.', at: '2026-05-01T11:00:00Z', meta: { from: 'help@ourco.example', to: ['alice@example.com'] } },
+    ] });
+    const client = createSyntheticKustomer(k.data);
+    const first = await syncOnce(db, client);
+    assert.equal(first.imported.conversations, 1);
+    assert.equal(first.imported.updated, 0);
+    const conv = (await db.query("SELECT * FROM conversations WHERE source = 'kustomer'")).rows[0];
+    assert.equal(conv.source_meta.status, 'done');
+
+    // Since then, in Kustomer: a customer reply, our answer and a note; reopened and given to someone else.
+    k.data.messages.get(v.id).push(
+      laterMessage(v, alice, { dir: 'in', text: 'The lockbox is jammed', at: '2026-06-10T09:00:00Z', meta: { from: 'alice@example.com', to: ['help@ourco.example'] } }),
+      laterMessage(v, alice, { dir: 'out', text: 'Leave them with the concierge.', at: '2026-06-10T09:30:00Z', meta: { from: 'help@ourco.example', to: ['alice@example.com'] } }),
+    );
+    k.data.notes.get(v.id).push({ type: 'note', id: kid('n'), attributes: { body: 'Concierge knows', createdAt: '2026-06-10T09:31:00Z' }, relationships: { conversation: { data: { id: v.id } } } });
+    Object.assign(v.attributes, { status: 'open', updatedAt: '2026-06-10T09:31:00Z', endedAt: undefined });
+    v.relationships.assignedUsers = { data: [{ id: 'u2' }] };
+    alice.attributes.updatedAt = '2026-06-10T09:31:00Z';
+
+    const second = await syncOnce(db, client, { since: '2026-06-01' });
+    assert.equal(second.dry.results.updated_conversations, 1);
+    assert.equal(second.dry.results.missed_messages, 2);
+    assert.equal(second.dry.results.missed_notes, 1);
+    assert.equal(second.dry.results.new_conversations, 0);
+    assert.equal(second.dry.results.open_in_kustomer, 1);
+    const plan = (await db.query('SELECT action, reason FROM kustomer_plan_conversations WHERE run_id = $1', [second.dry.id])).rows[0];
+    assert.equal(plan.action, 'update');
+    assert.match(plan.reason, /2 new messages, 1 new note, status or assignee changed/);
+    assert.equal(second.imported.status, 'completed');
+    assert.equal(second.imported.planned, 1);
+    assert.equal(second.imported.conversations, 0);
+    assert.equal(second.imported.updated, 1);
+    assert.equal(second.imported.messages, 2);
+    assert.equal(second.imported.notes, 1);
+    assert.equal(second.imported.reconcile.updates_planned, 1);
+    const after = (await db.query("SELECT * FROM conversations WHERE source = 'kustomer'")).rows;
+    assert.equal(after.length, 1); // added to, not imported twice
+    assert.equal(after[0].status, 'done'); // the import never opens anything: the cutover does
+    assert.equal(after[0].owner_id, null);
+    assert.equal(after[0].source_meta.status, 'open');
+    assert.deepEqual(after[0].source_meta.assigned_users, ['u2']);
+    assert.equal(new Date(after[0].last_message_at).toISOString(), '2026-06-10T09:30:00.000Z');
+    assert.equal(after[0].last_preview, 'Leave them with the concierge.');
+    assert.equal(Number(after[0].import_run_id), Number(first.imported.id)); // still the first run's conversation
+    const thread = (await db.query("SELECT kind, direction, body, delivery_state FROM messages WHERE conversation_id = $1 AND kind IN ('message', 'note') ORDER BY created_at, id", [conv.id])).rows;
+    assert.deepEqual(thread.map((m) => m.body), ['Where do I leave the keys?', 'First note', 'In the lockbox.', 'The lockbox is jammed', 'Leave them with the concierge.', 'Concierge knows']);
+    assert.ok(thread.filter((m) => m.kind === 'message').every((m) => m.delivery_state === 'historical'));
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM notifications')).rows[0].n, 0); // nobody is told, nothing is sent
+
+    // Nothing new in Kustomer: the next dry run has nothing to add.
+    const third = await syncOnce(db, client, { since: '2026-06-01' });
+    assert.equal(third.dry.results.updated_conversations, 0);
+    assert.equal(third.dry.results.already_imported, 1);
+    assert.equal(third.imported.planned, 0);
+
+    // Rolling back the second run takes away only what it added.
+    const rb = await second.job.rollback({ id: null }, second.imported.id);
+    assert.equal(rb.status, 'rolled_back');
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM conversations WHERE source = 'kustomer'")).rows[0].n, 1);
+    assert.deepEqual((await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind IN ('message', 'note') ORDER BY created_at, id", [conv.id])).rows.map((m) => m.body), ['Where do I leave the keys?', 'First note', 'In the lockbox.']);
+    await db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// The cutover: the inbox's open list made to match Kustomer's.
+describe('the cutover', () => {
+  const CUTOFF = '2026-07-01T00:00:00Z';
+  let db;
+  let k;
+  let client;
+  let cut;
+  let jo;
+  let boss;
+  let live;
+  let conv;
+  let cust;
+  const row = async (id) => (await db.query('SELECT * FROM conversations WHERE id = $1', [id])).rows[0];
+  const imported = async (v) => (await db.query("SELECT * FROM conversations WHERE source = 'kustomer' AND source_id = $1", [v.id])).rows[0];
+
+  before(async () => {
+    db = await openDb();
+    await seed(db);
+    boss = (await db.query("INSERT INTO users (email, name, role) VALUES ('boss@example.com', 'Boss Example', 'admin') RETURNING *")).rows[0];
+    jo = (await db.query("INSERT INTO users (email, name, role) VALUES ('jo@example.com', 'Jo Example', 'agent') RETURNING *")).rows[0];
+    await db.query("INSERT INTO users (email, name, role) VALUES ('sam.portal@example.com', 'Sam Example', 'agent')");
+    // While the team worked in Kustomer, the mailbox's mail also arrived here: open, owned, late.
+    live = {};
+    const inbound = (from, subject, mid, thread, at) => db.tx((q) => svc.ingestInbound(q, { channel: 'email', from, to: 'help@ourco.example', subject, body: `${subject}?`, external_id: `email:${mid}`, thread_key: thread, meta: { message_id: mid }, at: new Date(at) }));
+    live.alice = Number((await inbound('alice@example.com', 'Fridge', '<fridge-1@example.com>', 'gmail:help:t-fridge', '2026-06-20T10:00:00Z')).conversationId);
+    live.bob = Number((await inbound('bob@example.com', 'Invoice', '<invoice-1@example.com>', 'gmail:help:t-invoice', '2026-06-21T10:00:00Z')).conversationId);
+    live.fresh = Number((await inbound('dana@example.com', 'Tomorrow', '<tomorrow-1@example.com>', 'gmail:help:t-tomorrow', '2026-07-02T08:00:00Z')).conversationId);
+    await db.query("UPDATE conversations SET owner_id = $2, sla_due_at = '2026-06-20T11:00:00Z', sla_breached_at = '2026-06-20T11:00:00Z' WHERE id = $1", [live.alice, jo.id]);
+    await db.query("UPDATE conversations SET status = 'snoozed', snooze_until = '2027-01-01T00:00:00Z' WHERE id = $1", [live.bob]);
+    await db.query("INSERT INTO notifications (user_id, kind, conversation_id, text) VALUES ($1, 'sla_breach', $2, 'A reply target was missed')", [jo.id, live.alice]);
+
+    k = kustomer();
+    cust = {
+      alice: k.customer({ name: 'Alice', emails: [{ email: 'alice@example.com' }] }),
+      bob: k.customer({ name: 'Bob', emails: [{ email: 'bob@example.com' }] }),
+      carol: k.customer({ name: 'Carol', emails: [{ email: 'carol@example.org' }] }),
+      erin: k.customer({ name: 'Erin', emails: [{ email: 'erin@example.com' }] }),
+      frank: k.customer({ name: 'Frank', emails: [{ email: 'frank@example.org' }] }),
+    };
+    const email = (c, subject, mid, at, status) => k.conversation(c, { channel: 'email', at, status, msgs: [
+      { dir: 'in', subject, text: `${subject}?`, at, meta: { from: c.attributes.emails[0].email, to: ['help@ourco.example'], messageId: mid } },
+      { dir: 'out', subject: `Re: ${subject}`, text: 'We are on it.', at: new Date(Date.parse(at) + 3_600_000).toISOString(), meta: { from: 'help@ourco.example', to: [c.attributes.emails[0].email] } },
+    ] });
+    conv = {
+      alice: email(cust.alice, 'Fridge', '<fridge-1@example.com>', '2026-06-20T10:00:00Z', 'open'), // open in Kustomer, Jo's
+      bob: email(cust.bob, 'Invoice', '<invoice-1@example.com>', '2026-06-21T10:00:00Z', 'done'), // handled in Kustomer
+      carol: email(cust.carol, 'Quote', '<quote-1@example.org>', '2026-06-22T10:00:00Z', 'snoozed'), // snoozed, nobody's
+      erin: email(cust.erin, 'Late', '<late-1@example.com>', '2026-06-23T10:00:00Z', 'open'), // open at the export, done before the cutover
+      frank: email(cust.frank, 'Gift card', '<gift-1@example.org>', '2026-06-24T10:00:00Z', 'open'), // owner unknown here
+    };
+    const rel = (v, user, queue) => Object.assign(v.relationships, { assignedUsers: { data: user ? [{ id: user }] : [] }, queue: queue ? { data: { id: queue } } : undefined });
+    rel(conv.alice, 'u-jo', 'q-ops');
+    rel(conv.bob, 'u-jo', 'q-ops');
+    rel(conv.carol, null, 'q-sales');
+    rel(conv.erin, 'u-jo', 'q-ops');
+    rel(conv.frank, 'u-sam', 'q-gone');
+    conv.carol.attributes.snooze = { status: 'scheduled', time: '2026-07-03T14:00:00Z' };
+    k.data.users = [{ type: 'user', id: 'u-jo', attributes: { name: 'Jo E.', email: 'JO@example.com' } }, { type: 'user', id: 'u-sam', attributes: { name: 'Sam K.', email: 'sam@kustomer.example' } }];
+    k.data.queues = [{ type: 'queue', id: 'q-ops', attributes: { displayName: 'Operations Queue' } }, { type: 'queue', id: 'q-sales', attributes: { name: 'Sales Queue' } }];
+    client = createSyntheticKustomer(k.data);
+    await syncOnce(db, client);
+    cut = createKustomerCutover({ db, getSource: async () => sourceOf(client) });
+  });
+  after(() => db.close());
+
+  test('the import brings an open conversation over whole, and leaves it done', async () => {
+    const a = await imported(conv.alice);
+    assert.equal(a.status, 'done');
+    assert.equal(a.source_meta.status, 'open');
+    assert.equal(a.source_meta.queue, 'q-ops');
+    // Both messages, although the mailbox also delivered the customer's one here.
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND kind = 'message'", [a.id])).rows[0].n, 2);
+    // Done in Kustomer: the copy the mailbox delivered is not repeated.
+    const b = await imported(conv.bob);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND kind = 'message'", [b.id])).rows[0].n, 1);
+    assert.equal((await imported(conv.carol)).source_meta.snooze_until, '2026-07-03T14:00:00.000Z');
+  });
+
+  test('check: what would be marked done and what stays open, changing nothing', async () => {
+    Object.assign(conv.erin.attributes, { status: 'done' }); // closed in Kustomer after the export
+    const snapshot = JSON.stringify((await db.query('SELECT * FROM conversations ORDER BY id')).rows);
+    const c = await cut.check({ cutoff_at: CUTOFF });
+    assert.equal(c.sync.ready, true, c.sync.problems.join('; '));
+    // With no cutoff given, it is when the last finished export began.
+    const byDefault = await cut.check();
+    assert.equal(byDefault.cutoff_at, new Date(byDefault.sync.last_export_started_at).toISOString());
+    assert.deepEqual(c.warnings, []);
+    assert.equal(c.close.total, 2); // the two live copies; the one from after the cutoff is new work
+    assert.equal(c.close.late, 1);
+    assert.deepEqual(c.close.by_owner.map((o) => [o.name, o.n]), [['Jo Example', 1], ['Unassigned', 1]]);
+    assert.equal(c.newer, 1);
+    assert.equal(c.keep.total, 3);
+    assert.equal(c.keep.closed_since_export, 1); // Erin's: asked again, done in Kustomer now
+    const by = Object.fromEntries(c.keep.rows.map((r) => [r.contact_name, r]));
+    assert.deepEqual(Object.keys(by).sort(), ['Alice', 'Carol', 'Frank']);
+    assert.deepEqual([by.Alice.owner.id, by.Alice.owner.how, by.Alice.queue.name], [Number(jo.id), 'email', 'Operations Queue']);
+    assert.deepEqual([by.Carol.owner, by.Carol.queue.name, by.Carol.snoozed, by.Carol.snooze_until], [null, 'Sales Queue', true, '2026-07-03T14:00:00.000Z']);
+    // Nobody here has Sam's Kustomer email or name, and that queue no longer exists in Kustomer.
+    assert.deepEqual([by.Frank.owner.id, by.Frank.owner.kustomer_name, by.Frank.queue.name, by.Frank.queue.how], [null, 'Sam K.', 'Default Queue', 'default']);
+    assert.ok(c.keep.rows.every((r) => r.verified));
+    assert.equal(JSON.stringify((await db.query('SELECT * FROM conversations ORDER BY id')).rows), snapshot);
+    await assert.rejects(cut.check({ cutoff_at: '2999-01-01T00:00:00Z' }), /future/);
+  });
+
+  test('a check says how far it is, and answers Kustomer already gave are not asked for again', async () => {
+    // Kustomer is asked once per conversation still open there. A second read with the same
+    // answers at hand (a re-check, or Apply after a Check) asks nothing.
+    let asked = 0;
+    const counting = { ...client, get: (path, query) => (/^\/v1\/conversations\/[^/]+$/.test(String(path)) && asked++, client.get(path, query)) };
+    const counted = createKustomerCutover({ db, getSource: async () => sourceOf(counting) });
+    const known = new Map();
+    const steps = [];
+    const first = await counted.check({ cutoff_at: CUTOFF, known, onProgress: (p) => steps.push(`${p.done}/${p.total}`) });
+    assert.ok(asked > 0);
+    assert.equal(known.size, asked);
+    assert.equal(steps[0], `0/${asked}`);
+    assert.equal(steps.at(-1), `${asked}/${asked}`);
+    const before = asked;
+    const second = await counted.check({ cutoff_at: CUTOFF, known });
+    assert.equal(asked, before);
+    assert.deepEqual(second.keep.rows.map((r) => [r.id, r.verified]), first.keep.rows.map((r) => [r.id, r.verified]));
+    // Without answers at hand it asks again: a plain check is always as of now.
+    await counted.check({ cutoff_at: CUTOFF });
+    assert.equal(asked, before * 2);
+  });
+
+  test('keep open only what had a message in the last N days: older ones still open in Kustomer stay done, and are not asked about', async () => {
+    // A real account has thousands of conversations nobody closed in Kustomer; the team's open
+    // list there is a search over recent ones.
+    let asked = 0;
+    const counting = { ...client, get: (path, query) => (/^\/v1\/conversations\/[^/]+$/.test(String(path)) && asked++, client.get(path, query)) };
+    const onJuly1 = createKustomerCutover({ db, getSource: async () => sourceOf(counting), now: () => Date.parse('2026-07-01T00:00:00Z') });
+    const all = await onJuly1.check({ cutoff_at: CUTOFF });
+    assert.deepEqual([all.keep_days, all.keep.not_recent], [null, 0]);
+    asked = 0;
+    // Eight days back from 1 July is 23 June: Alice (20 June) and Carol (22 June) are older.
+    const recent = await onJuly1.check({ cutoff_at: CUTOFF, keep_days: 8 });
+    assert.equal(recent.keep_days, 8);
+    assert.deepEqual(recent.keep.rows.map((r) => r.contact_name), ['Frank']);
+    assert.equal(recent.keep.not_recent, 2);
+    assert.equal(recent.keep.total, all.keep.total - 2);
+    assert.equal(asked, 2); // Erin (closed there since) and Frank; not the two older ones
+    // What is marked done is the same either way: the older ones are already done here.
+    assert.equal(recent.close.total, all.close.total);
+    await assert.rejects(onJuly1.check({ cutoff_at: CUTOFF, keep_days: 0 }), /whole number from 1/);
+    await assert.rejects(onJuly1.check({ cutoff_at: CUTOFF, keep_days: 'soon' }), /whole number from 1/);
+  });
+
+  test('a lead picks who a Kustomer user is when the email and name do not match', async () => {
+    const sam = (await db.query("SELECT id FROM users WHERE email = 'sam.portal@example.com'")).rows[0];
+    await assert.rejects(cut.map(boss, { kind: 'user', kustomer_id: 'u-sam', portal_id: 999_999 }), /No such person/);
+    await cut.map(boss, { kind: 'user', kustomer_id: 'u-sam', portal_id: sam.id });
+    const c = await cut.check({ cutoff_at: CUTOFF });
+    const frank = c.keep.rows.find((r) => r.contact_name === 'Frank');
+    assert.deepEqual([frank.owner.id, frank.owner.name, frank.owner.how], [Number(sam.id), 'Sam Example', 'picked']);
+    assert.equal(c.keep.users.find((u) => u.kustomer_id === 'u-sam').conversations, 1);
+  });
+
+  test('apply, undo, and apply again: the open list is Kustomer\'s', async () => {
+    const before = (await db.query('SELECT * FROM conversations ORDER BY id')).rows;
+    const eventsBefore = (await db.query("SELECT count(*)::int AS n FROM messages WHERE kind = 'event'")).rows[0].n;
+    const run = await cut.apply(boss, { cutoff_at: CUTOFF });
+    assert.deepEqual(run.counts, { closed: 2, late_cleared: 1, notifications_read: 1, opened: 3, snoozed: 1, unassigned: 1, threads: 1, closed_in_kustomer_since_export: 1, excluded: 0, keep_days: null, not_recent: 0, forced: false });
+
+    // The live copies: done, nobody's, not late, with a line saying why. Nothing was sent.
+    for (const id of [live.alice, live.bob]) {
+      const c = await row(id);
+      assert.deepEqual([c.status, c.owner_id, c.sla_due_at, c.sla_breached_at, c.snooze_until], ['done', null, null, null, null]);
+      assert.equal(c.disposition.note, 'Handled in Kustomer before the move');
+      assert.equal((await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event' AND meta->>'type' = 'cutover'", [id])).rows[0].body, 'Marked done at the move from Kustomer: it was handled there');
+    }
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM notifications WHERE read_at IS NULL')).rows[0].n, 0);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE kind = 'message' AND direction = 'out' AND delivery_state <> 'historical'")).rows[0].n, 0);
+    assert.equal((await row(live.fresh)).status, 'open'); // after the cutoff: left alone
+
+    // Open here exactly as in Kustomer: queue and owner, no reply target.
+    const open = (await db.query("SELECT c.id, co.name, q.name AS queue, u.name AS owner, c.sla_due_at, c.source FROM conversations c JOIN contacts co ON co.id = c.contact_id LEFT JOIN queues q ON q.id = c.queue_id LEFT JOIN users u ON u.id = c.owner_id WHERE c.status = 'open' AND c.source = 'kustomer' ORDER BY co.name")).rows;
+    assert.deepEqual(open.map((o) => [o.name, o.queue, o.owner, o.sla_due_at]), [['Alice', 'Operations Queue', 'Jo Example', null], ['Carol', 'Sales Queue', null, null], ['Frank', 'Default Queue', 'Sam Example', null]]);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM conversations WHERE status IN ('open', 'snoozed')")).rows[0].n, 4); // Kustomer's three and the new one
+    const carol = await imported(conv.carol);
+    assert.equal(carol.source_meta.cutover.snoozed, true);
+    assert.match((await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event'", [carol.id])).rows[0].body, /^Open in Kustomer at the move: Sales Queue, unassigned\. Snoozed in Kustomer until /);
+    assert.equal((await imported(conv.erin)).status, 'done');
+    // Alice's takes over the Gmail thread and our address from the live copy.
+    const a = await imported(conv.alice);
+    assert.deepEqual([a.thread_key, a.our_identity, a.their_identity], ['gmail:help:t-fridge', 'help@ourco.example', 'alice@example.com']);
+    assert.equal((await row(live.alice)).thread_key, null);
+
+    // Undo: everything as it was.
+    assert.equal((await cut.list())[0].status, 'applied');
+    const undone = await cut.undo(boss, run.id);
+    assert.deepEqual(undone.undone, { reopened: 2, put_back_to_done: 3, kept_as_changed_since: 0 });
+    const strip = (rows) => rows.map(({ updated_at, ...r }) => r);
+    assert.deepEqual(strip((await db.query('SELECT * FROM conversations ORDER BY id')).rows), strip(before));
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE kind = 'event'")).rows[0].n, eventsBefore);
+    await assert.rejects(cut.undo(boss, run.id), /Already undone/);
+
+    // Apply again, leaving one out by hand; then the customer answers in the old thread.
+    const frank = await imported(conv.frank);
+    const again = await cut.apply(boss, { cutoff_at: CUTOFF, exclude: [Number(frank.id)] });
+    assert.deepEqual([again.counts.closed, again.counts.opened, again.counts.excluded], [2, 2, 1]);
+    assert.equal((await row(frank.id)).status, 'done');
+    const reply = await db.tx((q) => svc.ingestInbound(q, { channel: 'email', from: 'alice@example.com', to: 'help@ourco.example', subject: 'Re: Fridge', body: 'Thanks!', external_id: 'email:<fridge-2@example.com>', thread_key: 'gmail:help:t-fridge', meta: { message_id: '<fridge-2@example.com>' } }));
+    assert.equal(Number(reply.conversationId), Number(a.id)); // on the open conversation, not the copy marked done
+    assert.equal((await row(a.id)).owner_id, jo.id);
+    assert.equal((await row(live.alice)).status, 'done');
+    // An undo now leaves that one alone: someone has touched it since.
+    const second = await cut.undo(boss, again.id);
+    assert.equal(second.undone.kept_as_changed_since, 1);
+    assert.equal((await row(a.id)).status, 'open');
+  });
+
+  test('refused while the import is behind, unless told to go ahead', async () => {
+    // Something new in Kustomer, exported and planned but not imported.
+    k.data.messages.get(conv.bob.id).push(laterMessage(conv.bob, cust.bob, { dir: 'out', text: 'Sent the invoice again.', at: '2026-06-25T10:00:00Z' }));
+    conv.bob.attributes.updatedAt = '2026-06-25T10:00:00Z';
+    cust.bob.attributes.updatedAt = '2026-06-25T10:00:00Z';
+    const exporter = createKustomerExport({ db, vault, getSource: async () => sourceOf(client) });
+    const j = await exporter.create({ id: null }, { kind: 'catchup', since: '2026-06-01' });
+    await exporter.wait(j.id);
+    assert.match((await cut.check({ cutoff_at: CUTOFF })).sync.problems[0], /finished after the dry run started/);
+    const dry = createKustomerDryRun({ db, vault, l27Directory, ourDomains: OURS });
+    await dry.start({ id: null });
+    await dry.wait();
+    const c = await cut.check({ cutoff_at: CUTOFF });
+    assert.equal(c.sync.ready, false);
+    assert.match(c.sync.problems[0], /1 conversations from the latest dry run are not imported yet/);
+    await assert.rejects(cut.apply(boss, { cutoff_at: CUTOFF }), /not imported yet/);
+    const forced = await cut.apply(boss, { cutoff_at: CUTOFF, force: true });
+    assert.equal(forced.counts.forced, true);
+    await cut.undo(boss, forced.id);
+  });
+});
+
+describe('where the full email text is', () => {
+  test('a shape lists field names, kinds and lengths, never the text', () => {
+    const shape = shapeOf({ id: 'm1', attributes: { channel: 'email', size: 5321, preview: 'Hello Ada Example', auto: false, meta: { to: [{ email: 'ada@example.com' }], 'ada@example.com': 'x' } } });
+    assert.deepEqual(shape, [
+      { path: 'id', kind: 'text', length: 2 },
+      { path: 'attributes.channel', kind: 'text', length: 5, value: 'email' },
+      { path: 'attributes.size', kind: 'number', value: 5321 },
+      { path: 'attributes.preview', kind: 'text', length: 17 },
+      { path: 'attributes.auto', kind: 'yes/no', value: false },
+      { path: 'attributes.meta.to', kind: 'list', length: 1 },
+      { path: 'attributes.meta.to[0].email', kind: 'text', length: 15 },
+      { path: 'attributes.meta.(key)', kind: 'text', length: 1 },
+    ]);
+    assert.doesNotMatch(JSON.stringify(shape), /Ada|example\.com/);
+  });
+
+  test('says whether the stored export or the single message has more than the preview', async () => {
+    const db = await openDb();
+    await seed(db);
+    const k = kustomer();
+    const ada = k.customer({ name: 'Ada Example', emails: [{ email: 'ada@example.com' }] });
+    const LONG = 'A long email from Ada Example about the keys at 1 Test St, cut short in the list.';
+    k.conversation(ada, { channel: 'email', at: '2026-12-01T10:00:00Z', msgs: [{ dir: 'in', subject: 'Keys', text: LONG, at: '2026-12-01T10:00:00Z', previewOnly: true, meta: { from: 'ada@example.com', to: ['help@ourco.example'] }, attachments: ['keys.pdf'] }] });
+    k.conversation(ada, { channel: 'sms', at: '2026-12-02T10:00:00Z', msgs: [{ dir: 'in', text: 'A text, not an email', at: '2026-12-02T10:00:00Z' }] });
+    const full = createSyntheticKustomer(k.data);
+    const exporter = createKustomerExport({ db, vault, getSource: async () => sourceOf(full) });
+    const job = await exporter.create({ id: null }, {});
+    await exporter.wait(job.id);
+
+    // The single message carries the text the list left out.
+    const r = await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(full) }).check();
+    assert.equal(r.checked, 1); // the email only
+    assert.equal(r.where, 'message');
+    assert.deepEqual(r.with_fuller_text, { stored: 0, message: 1 });
+    assert.equal(r.samples[0].preview_only, true);
+    assert.equal(r.samples[0].stored.fuller, null);
+    assert.equal(r.samples[0].fetched.fuller.path, 'data.attributes.body');
+    assert.ok(r.samples[0].attachment.fields.some((f) => f.path === 'attributes.contentType' && f.value === 'application/pdf'));
+    assert.doesNotMatch(JSON.stringify(r), /Ada|Test St|keys\.pdf|example\.com/); // nothing of the message itself
+
+    // Kustomer gives the single message no more than the list did.
+    const same = { get: async (path, q) => (/\/v1\/messages\//.test(path) ? { data: [...k.data.messages.values()].flat().find((m) => path.endsWith(m.id)) } : full.get(path, q)) };
+    assert.equal((await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(same) }).check()).where, 'neither');
+
+    // The key may not read single messages.
+    const refused = { get: async (path, q) => { if (/\/v1\/messages\//.test(path)) throw Object.assign(new Error('403'), { status: 403 }); return full.get(path, q); } };
+    const u = await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(refused) }).check();
+    assert.equal(u.where, 'unknown');
+    assert.equal(u.samples[0].fetched.status, 403);
+    await db.close();
+  });
+
+  test('the full text already in the stored export is found there', async () => {
+    const db = await openDb();
+    await seed(db);
+    const k = kustomer();
+    const ada = k.customer({ name: 'Ada Example', emails: [{ email: 'ada@example.com' }] });
+    k.conversation(ada, { channel: 'email', at: '2026-12-01T10:00:00Z', msgs: [{ dir: 'in', text: 'An email whose whole text came with the list.', at: '2026-12-01T10:00:00Z' }] });
+    const client = createSyntheticKustomer(k.data);
+    const exporter = createKustomerExport({ db, vault, getSource: async () => sourceOf(client) });
+    const job = await exporter.create({ id: null }, {});
+    await exporter.wait(job.id);
+    const r = await createKustomerMessageShape({ db, vault, getSource: async () => sourceOf(client) }).check();
+    assert.equal(r.where, 'stored');
+    assert.equal(r.samples[0].stored.fuller.path, 'attributes.body');
+    await db.close();
   });
 });

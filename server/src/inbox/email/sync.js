@@ -8,6 +8,12 @@ import { parseGmailMessage } from './mime.js';
 import { threadKey } from './gmail.js';
 
 const MAX_ATTEMPTS = 3;
+// Mail moved into the inbox (Not spam, Move to Inbox) is read like new mail, unless it was
+// received longer ago than this: moving old archived mail back to the inbox doesn't open tickets.
+const MOVED_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
+// Once per mailbox: read the last 7 days of inbox mail again, for mail rescued from spam before
+// the sync read moves into the inbox. Mail already in the inbox is skipped by its Message-ID.
+const RESCAN_KEY = 'email_inbox_rescan_v1';
 
 /** The UrbanMop address a message was sent to (drives routing: billing@ -> Billing). */
 export function ourAddress(parsed, ours, account) {
@@ -27,6 +33,7 @@ export function skipReason(parsed, ours) {
 export function createEmailSync({ db, client, mailboxes, identify = async () => null, ourIdentities = [], intervalMs = 60_000, log = () => {} }) {
   const ours = new Set([...mailboxes.sendAs.keys(), ...ourIdentities.map((x) => x.toLowerCase())]);
   const attempts = new Map(); // gmail id -> failures, so one bad message can't block a mailbox
+  const gaveUp = new Set(); // ids given up on, until their mailbox's batch is through
   let running = null;
   let lastStart = 0;
 
@@ -42,10 +49,14 @@ export function createEmailSync({ db, client, mailboxes, identify = async () => 
       [account, fields.cursor ?? null, fields.error ?? null, fields.ingested ?? 0],
     );
 
-  async function ingestOne(account, id) {
+  async function ingestOne(account, id, { moved = false, skips = null } = {}) {
     const parsed = parseGmailMessage(await client.message(account, id));
-    const why = skipReason(parsed, ours);
-    if (why) return false;
+    let why = skipReason(parsed, ours);
+    if (!why && moved && parsed.date && Date.now() - parsed.date.getTime() > MOVED_MAX_AGE_MS) why = 'old mail moved to the inbox';
+    if (why) {
+      if (skips) skips[why] = (skips[why] || 0) + 1;
+      return false;
+    }
     const external_id = parsed.messageId ? `email:${parsed.messageId.toLowerCase()}` : `gmail:${account}:${parsed.gmailId}`;
     const dup = (await db.query('SELECT 1 FROM messages WHERE external_id = $1', [external_id])).rows[0];
     if (dup) return false;
@@ -95,6 +106,7 @@ export function createEmailSync({ db, client, mailboxes, identify = async () => 
       let n = 0;
       for (const id of recent.reverse()) n += (await ingestOne(account, id)) ? 1 : 0;
       await save(account, { cursor: String(profile.historyId), ingested: n });
+      await db.query('INSERT INTO workspace_settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING', [`${RESCAN_KEY}:${account}`, JSON.stringify({ at: new Date().toISOString(), first_connection: true })]);
       return n;
     }
     let changes;
@@ -107,20 +119,47 @@ export function createEmailSync({ db, client, mailboxes, identify = async () => 
       const profile = await client.profile(account);
       changes = { ids: (await client.list(account, 'newer_than:7d', 500)).reverse(), historyId: profile.historyId };
     }
+    const moved = new Set(changes.moved || []);
+    const rescanKey = `${RESCAN_KEY}:${account}`;
+    const rescan = !(await db.query('SELECT 1 FROM workspace_settings WHERE key = $1', [rescanKey])).rows[0];
+    if (rescan) {
+      const recent = (await client.list(account, 'newer_than:7d', 500)).reverse();
+      changes = { ...changes, ids: [...recent.filter((id) => !changes.ids.includes(id)), ...changes.ids] };
+    }
     let n = 0;
+    let gone = 0;
+    const skips = {};
     for (const id of changes.ids) {
+      if (gaveUp.has(id)) continue;
       try {
-        n += (await ingestOne(account, id)) ? 1 : 0;
+        n += (await ingestOne(account, id, { moved: moved.has(id), skips })) ? 1 : 0;
         attempts.delete(id);
       } catch (err) {
+        // Deleted from the mailbox since Gmail listed it (a discarded draft, a message someone
+        // deleted): there is nothing to read, and trying again would hold up the mail after it.
+        if (err.status === 404) {
+          gone++;
+          continue;
+        }
         const tries = (attempts.get(id) || 0) + 1;
         attempts.set(id, tries);
         if (tries < MAX_ATTEMPTS) throw err; // retry the batch next tick; ingest is idempotent
         log('error', 'gave up on an email after repeated failures', { mailbox: account, gmail_id: id, error: err.message });
         attempts.delete(id);
+        // Stays given up while the rest of the batch is retried, or two bad messages in one
+        // batch take turns failing and the mailbox never moves on.
+        gaveUp.add(id);
       }
     }
+    if (gone) log('info', 'email no longer in the mailbox: skipped', { mailbox: account, messages: gone });
+    // Why mail in the inbox didn't become a ticket (sent by us, spam, ...): counts only, no addresses.
+    if (Object.keys(skips).length) log('info', 'email not turned into a ticket', { mailbox: account, ...skips });
     await save(account, { cursor: String(changes.historyId), ingested: n });
+    if (rescan) {
+      await db.query('INSERT INTO workspace_settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING', [rescanKey, JSON.stringify({ at: new Date().toISOString(), ingested: n })]);
+      log('info', 'email: read the last 7 days of the inbox again', { mailbox: account, ingested: n });
+    }
+    for (const id of changes.ids) gaveUp.delete(id);
     return n;
   }
 

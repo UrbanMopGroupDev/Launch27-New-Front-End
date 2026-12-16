@@ -77,20 +77,40 @@ export function sheetCells(f) {
  * read "share the sheet", which sent people to re-share a sheet that was already shared when
  * the real cause was the Sheets API being off, a wrong sheet id, or a protected range.
  * access: what the sheet needs to be shared as ('Editor' to add rows, 'Viewer' to read).
+ *
+ * Returns { message, fix }: message is for the person who pressed Submit; fix, when the cause is
+ * outside the portal, is what an admin changes and where (only from Google's answer and the
+ * portal's own settings: the Cloud project is the one Google names, never guessed).
  */
-export function sheetError(status, data = {}, { email, access = 'Editor' } = {}) {
+export function sheetProblem(status, data = {}, { email, access = 'Editor' } = {}) {
   const e = data?.error || {};
   const said = String(e.message || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-  const reasons = [e.status, ...(Array.isArray(e.details) ? e.details.map((d) => d?.reason) : []), ...(Array.isArray(e.errors) ? e.errors.map((d) => d?.reason) : [])].filter(Boolean).join(' ');
+  const details = Array.isArray(e.details) ? e.details : [];
+  const reasons = [e.status, ...details.map((d) => d?.reason), ...(Array.isArray(e.errors) ? e.errors.map((d) => d?.reason) : [])].filter(Boolean).join(' ');
   const tail = said ? ` Google said: "${said}"` : '';
   if (status === 403 && (/SERVICE_DISABLED|accessNotConfigured/i.test(reasons) || /has not been used in project|is disabled|Enable it by visiting/i.test(said))) {
-    return `Google Sheets is turned off for the Google Cloud project behind ${email}. Turn on the "Google Sheets API" for that project in the Google Cloud console (APIs & Services), wait a few minutes, and submit again. Sharing the sheet is not the problem.${tail}`;
+    // Google names the project (ErrorInfo metadata.consumer "projects/<number>", else the text)
+    // and gives the page that turns the API on.
+    const info = details.find((d) => d?.metadata && (d.metadata.consumer || d.metadata.activationUrl)) || {};
+    const project = String(info.metadata?.consumer || '').replace(/^projects\//, '') || /\bproject (\d{4,})\b/.exec(said)?.[1] || null;
+    const linked = String(info.metadata?.activationUrl || '') || /(https:\/\/console\.developers\.google\.com\/apis\/api\/sheets\.googleapis\.com\/[^\s"]*)/.exec(said)?.[1] || '';
+    const url = /^https:\/\/console\.(developers|cloud)\.google\.com\//.test(linked) ? linked : project ? `https://console.cloud.google.com/apis/library/sheets.googleapis.com?project=${encodeURIComponent(project)}` : 'https://console.cloud.google.com/apis/library/sheets.googleapis.com';
+    return {
+      message: `Not added to the sheet: Google Sheets is turned off for the portal's Google account (${email}). An admin turns on the Google Sheets API once in Google Cloud, then press Submit again. Your entries are still in the form. Sharing the sheet is not the problem.`,
+      fix: { kind: 'enable_api', api: 'Google Sheets API', service: 'sheets.googleapis.com', project, account: email, url },
+    };
   }
-  if (status === 403 && /protected/i.test(said)) return `The sheet is shared, but the cells are protected. In the sheet, add ${email} to the people who may edit the protected range (Data > Protect sheets and ranges).${tail}`;
-  if (status === 403) return `Google refused (403). Share the pay adjustments sheet with ${email} as ${access}. If it already is, the cells may be protected, or the Google Workspace admin may block sharing with outside accounts.${tail}`;
-  if (status === 404) return `Google can't find the pay adjustments sheet (404). The sheet id saved in the portal's settings (PAY_ADJUSTMENTS_SHEET_ID) is not the id of a sheet ${email} can open: check that it matches the sheet's address and that the sheet is shared with ${email} as ${access}.${tail}`;
-  if (status === 400 && /Unable to parse range/i.test(said)) return `The sheet has no tab with the name the portal is set to use (PAY_ADJUSTMENTS_RANGE). Check the tab's name.${tail}`;
-  return `Google Sheets ${status}: ${said || 'request failed'}`;
+  if (status === 403 && /protected/i.test(said)) return { message: `The sheet is shared, but the cells are protected. In the sheet, add ${email} to the people who may edit the protected range (Data > Protect sheets and ranges).${tail}`, fix: { kind: 'protected', account: email } };
+  if (status === 403) return { message: `Google refused (403). Share the pay adjustments sheet with ${email} as ${access}. If it already is, the cells may be protected, or the Google Workspace admin may block sharing with outside accounts.${tail}`, fix: { kind: 'share', account: email, access } };
+  if (status === 404) return { message: `Google can't find the pay adjustments sheet (404). The sheet id saved in the portal's settings (PAY_ADJUSTMENTS_SHEET_ID) is not the id of a sheet ${email} can open: check that it matches the sheet's address and that the sheet is shared with ${email} as ${access}.${tail}`, fix: { kind: 'sheet_id', account: email, access } };
+  if (status === 400 && /Unable to parse range/i.test(said)) return { message: `The sheet has no tab with the name the portal is set to use (PAY_ADJUSTMENTS_RANGE). Check the tab's name.${tail}`, fix: { kind: 'range' } };
+  return { message: `Google Sheets ${status}: ${said || 'request failed'}`, fix: null };
+}
+
+/** The same as one line (the sheet reader and the logs). */
+export function sheetError(status, data = {}, opts = {}) {
+  const p = sheetProblem(status, data, opts);
+  return p.fix?.kind === 'enable_api' ? `${p.message} Turn on ${p.fix.api} (${p.fix.service})${p.fix.project ? ` in Google Cloud project ${p.fix.project}` : " in the account's Google Cloud project"}: ${p.fix.url}` : p.message;
 }
 
 export function createSheetWriter({ serviceAccount, fetchImpl = fetch, now = () => Date.now() }) {
@@ -110,7 +130,10 @@ export function createSheetWriter({ serviceAccount, fetchImpl = fetch, now = () 
   async function call(method, url, body) {
     const res = await fetchImpl(url, { method, headers: { authorization: `Bearer ${await token()}`, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(60_000) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw fail(502, sheetError(res.status, data, { email: serviceAccount.client_email, access: 'Editor' }));
+    if (!res.ok) {
+      const p = sheetProblem(res.status, data, { email: serviceAccount.client_email, access: 'Editor' });
+      throw Object.assign(fail(502, p.message), { fix: p.fix, logLine: sheetError(res.status, data, { email: serviceAccount.client_email, access: 'Editor' }) });
+    }
     return data;
   }
   // The next row is the one after the last row with a cleaner's name in column A. (Not the
@@ -133,7 +156,9 @@ export function createSheetWriter({ serviceAccount, fetchImpl = fetch, now = () 
     chain = run.catch(() => {});
     return run;
   }
-  return { addRow };
+  // Reads one cell: proves the account can sign in, the API is on and the sheet opens.
+  const probe = (sheetId, tab) => call('GET', `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(`${tab}!A1:A1`)}`);
+  return { addRow, probe };
 }
 
 export function createAdjustments({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now() }) {
@@ -144,13 +169,44 @@ export function createAdjustments({ db, config, fetchImpl = fetch, log = { info(
   const tab = String(sheet.range || 'Sheet1!A2:I').split('!')[0];
   const writer = live ? createSheetWriter({ serviceAccount: sheet.serviceAccount, fetchImpl, now }) : null;
 
+  // What the last contact with the sheet showed: a problem only an admin can fix (the Sheets API
+  // off, the sheet not shared...) is shown on the form before anyone types, and logged at start-up.
+  let problem = null;
+  let checkedAt = 0;
+  let checking = null;
+  const noteProblem = (err) => {
+    problem = err?.fix ? { message: err.message, fix: err.fix, at: new Date(now()).toISOString() } : null;
+  };
+  async function check() {
+    if (!live) return null;
+    checking ||= writer
+      .probe(sheet.id, tab)
+      .then(() => {
+        if (problem) log.info('pay adjustments sheet: reachable again');
+        problem = null;
+      })
+      .catch((err) => {
+        noteProblem(err);
+        log.warn('pay adjustments sheet: Submit will fail until this is fixed', { error: err.logLine || err.message });
+      })
+      .finally(() => {
+        checkedAt = now();
+        checking = null;
+      });
+    await checking;
+    return problem;
+  }
+
   function meta() {
+    // A known problem is looked at again every 5 minutes, so the form clears once it is fixed.
+    if (live && problem && now() - checkedAt > 5 * 60_000) check().catch(() => {});
     return {
       categories: ADJUSTMENT_CATEGORIES,
       net_impacts: NET_IMPACTS,
       reason_max: REASON_MAX,
       sheet_url: sheet.id ? `https://docs.google.com/spreadsheets/d/${sheet.id}/edit` : null,
       mode: live ? 'live' : isProd ? 'not_set_up' : 'sandbox',
+      problem,
     };
   }
 
@@ -166,14 +222,17 @@ export function createAdjustments({ db, config, fetchImpl = fetch, log = { info(
     }
     try {
       const row = await writer.addRow(sheet.id, tab, sheetCells(f));
+      problem = null;
       await record('sent', row, null);
       log.info('pay adjustment sent to the sheet', { row });
       return { outcome: 'sent', row };
     } catch (err) {
       await record('failed', null, err.message).catch(() => {});
-      log.warn('pay adjustment not sent', { error: err.message });
+      noteProblem(err);
+      checkedAt = now();
+      log.warn('pay adjustment not sent', { error: err.logLine || err.message });
       throw err.status ? err : fail(502, err.message);
     }
   }
-  return { meta, submit };
+  return { meta, submit, check };
 }

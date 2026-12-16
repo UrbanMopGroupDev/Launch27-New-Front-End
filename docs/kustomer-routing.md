@@ -43,8 +43,9 @@ Team members are not in the export by email, so they are set in Support settings
 or Teams. The migration moves members of the five old default teams to the team(s) working
 the same queues: Customer care → (8AM-6PM)Operations Team and Customer Success; Sales →
 Sales Team; Finance → Billing & Financial Operations and Payroll Team; People → HR Team;
-Management → Management Team. Kustomer's capacity per team (5, 7 or 20) has no equivalent:
-capacity here is per agent and channel (Agents tab, Routing policies).
+Management → Management Team. Kustomer's capacity per team (5, 7 or 20) has no exact
+equivalent: here each person has one limit for all channels together (default 7; see
+"Limit per person and refill" below).
 
 ## Rule order
 
@@ -99,6 +100,77 @@ These follow from Kustomer's order and may be worth changing in Support settings
   "new request", to Sales Queue.
 - **Payroll Queue Rule** sends any message mentioning "payroll" (outside info@) to the private
   Payroll Queue.
+
+## Limit per person and refill
+
+Each person holds at most a set number of **open** conversations at once, all channels
+together: an email, a text, a chat and a call each count one (1 email + 2 texts + 2 chats +
+2 calls = 7). Snoozed and done conversations don't count.
+
+- **Limit per person** (Support settings → Routing policies): the default, 7 (`default_limit`).
+- A person's own limit: Support settings → Agents, Limit column (blank uses the default).
+  Stored as `users.capacity.total`. The older per-channel numbers (`default_capacity`,
+  `users.capacity.email|sms|chat|voice`) stay saved but routing no longer reads them.
+
+Waiting conversations go out when:
+
+- a new one arrives, or someone switches to Available (as before);
+- **someone marks one done, snoozes it, or it is moved off them**: the next waiting one goes
+  out straight away (`assignWaiting` in `server/src/inbox/service.js`);
+- **every background tick** (`INBOX_WORKER_INTERVAL_MS`, 30 s): waiting conversations go to
+  anyone Available with room, most urgent first (priority, reply due, oldest), up to 100 a
+  tick. This covers raised limits and anything missed.
+
+Manual queues are never pushed. A conversation someone put back with Unassign doesn't go
+straight back to them; the next free person gets it.
+
+## Take over and reassign
+
+Anyone active on the Residential team can move any open or snoozed conversation they can see,
+whoever owns it, as in Kustomer (`POST /api/conversations/:id/assign`; the owner-or-supervisor
+check is gone). A switched-off account (Support settings → Agents, Active off) gets 403.
+
+- **Take over** (conversation header, when someone else owns it): one click, it's yours.
+- **Reassign**: a searchable list of the Residential team, plus **Unassigned** (back to the
+  queue), with an optional reason or note.
+- **Select → Reassign** in the inbox list moves several at once
+  (`POST /api/conversations/bulk/assign`; ones that can't be moved are listed).
+- **Who is offered:** active people whose home business is Residential or both (`brand` on the
+  user; `ASSIGNABLE_SQL` in `server/src/inbox/service.js`). Commercial-only staff work on
+  Commercial's own platform, aren't listed and are refused by the server.
+- **Done conversations:** reopen first, then reassign.
+- **Restricted queues** (HR, Payroll) stay as they are: you can only move what you can see.
+- **Record:** the timeline says what happened ("Grace took over from Jesse", "Reassigned from
+  Jesse to Sam by Grace", "Returned to the queue from Jesse by Grace", plus the note), stamped
+  with the time. The event and the audit log (`conversation.assigned`) keep
+  `previous_assignee_id`, `new_assignee_id`, `changed_by` and the reason. No migration: both
+  tables already hold this.
+- **Who is told:** the new owner and the previous owner get an in-app notice (not the person who
+  made the change). No email or Slack.
+- **Routing:** a reassigned conversation keeps its new owner when the client writes again;
+  routing only picks an owner for conversations with none.
+
+## Hand off to Commercial
+
+Commercial works on its own platform, so a Residential conversation that belongs to Commercial
+is handed off by email rather than reassigned (`server/src/inbox/handoff.js`).
+
+- **Reassign → Hand off to another team → Commercial**: an optional note, then **See the email**
+  shows exactly what goes out, then **Send to Commercial**.
+- The email goes to **support@urbanmop.ca** from the conversation's own address (an email
+  conversation), else info@. It holds who handed it off and their note, the client's name, phones
+  and emails, and every message, call and internal note, oldest first (the last 200). Files aren't
+  attached; their names are listed.
+- The conversation is then marked done here (Other · Escalated, "Handed off to Commercial
+  (support@urbanmop.ca): note"), with a timeline entry and an audit row (`conversation.handoff`).
+  The owner, if someone else, gets an in-app notice. If the client writes again, it reopens here as
+  usual.
+- If the email doesn't go out, nothing changes and the person sees why.
+- Dev and QA record the email as a test message and send nothing.
+- Open and snoozed conversations only; the same people who can reassign can hand off.
+- `POST /api/conversations/:id/handoff/preview` and `POST /api/conversations/:id/handoff`
+  (`{ target: 'commercial', note }`). Teams are listed in `HANDOFF_TARGETS`; Sales
+  (sales@urbanmop.ca) is one line there once Sales has cut over.
 
 ## Agents added ahead of sign-in
 

@@ -83,6 +83,16 @@ describe('migrations', () => {
     await db.close();
   });
 
+  // Applied migrations are recorded by number: two files with one number (e.g. one added on
+  // develop and one on a hotfix to main) can't both apply, and stop every deploy.
+  test('every migration has its own number', () => {
+    const seen = new Map();
+    for (const m of loadMigrations()) {
+      assert.ok(!seen.has(m.version), `${m.name} and ${seen.get(m.version)} share number ${m.version}: give the one not yet in production the next free number`);
+      seen.set(m.version, m.name);
+    }
+  });
+
   test('statement splitting ignores semicolons in comments', () => {
     assert.deepEqual(splitStatements('CREATE TABLE a (id int); -- note; here\nCREATE TABLE b (id int, -- x; y\n v int);'), ['CREATE TABLE a (id int)', 'CREATE TABLE b (id int, \n v int)']);
   });

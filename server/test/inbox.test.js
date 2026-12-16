@@ -234,6 +234,9 @@ describe('inbox service', () => {
   });
 
   test('going offline hands work back to the queue', async () => {
+    // Earlier tests leave the agent holding open conversations; clear them so they have room
+    // under the limit (all channels together).
+    await db.query("UPDATE conversations SET status = 'done' WHERE owner_id = $1", [agent.id]);
     await db.tx((q) => svc.setPresence(q, agent, 'available'));
     const r = await ingest({ channel: 'email', from: 'off@example.com', to: UM.info, subject: 'Off', body: 'x', at: t0 });
     assert.equal(Number((await conv(r.conversationId)).owner_id), Number(agent.id));
@@ -272,6 +275,98 @@ describe('inbox service', () => {
     assert.ok(dup.duplicate);
   });
 
+  test('the agent who takes or makes a call owns the conversation, even when someone else had it', async () => {
+    const owner = (id) => conv(id).then((c) => (c.owner_id == null ? null : Number(c.owner_id)));
+    const notes = async (userId, convId) => (await db.query("SELECT text FROM notifications WHERE user_id = $1 AND conversation_id = $2 AND kind = 'assigned'", [userId, convId])).rows.map((r) => r.text);
+    // Someone else has the conversation (routing gave it to them); our agent answers the call.
+    const missed = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a1', direction: 'inbound', from: '613-555-0271', to: '613-691-9880', result: 'missed', started_at: at(1).toISOString() }));
+    await db.query('UPDATE conversations SET owner_id = $2 WHERE id = $1', [missed.conversationId, agent2.id]);
+    await db.query("UPDATE users SET presence = 'available' WHERE id = $1", [agent2.id]);
+    try {
+      const answered = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a2', direction: 'inbound', from: '613-555-0271', to: '613-691-9880', result: 'answered', duration_seconds: 50, started_at: at(2).toISOString() }));
+      assert.equal(answered.conversationId, missed.conversationId);
+      assert.equal(await owner(answered.conversationId), Number(agent.id));
+      const ev = await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event' ORDER BY id DESC LIMIT 1", [answered.conversationId]);
+      assert.equal(ev.rows[0].body, 'Assigned to Alex Agent (took the call)');
+      assert.deepEqual(await notes(agent2.id, answered.conversationId), ['Alex Agent took the call with this person, so the conversation is theirs now']);
+
+      // A new caller while someone else is next in line: the one who answered gets it, not routing's pick.
+      const fresh = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a3', direction: 'inbound', from: '613-555-0272', to: '613-691-9880', result: 'answered', duration_seconds: 30, started_at: at(3).toISOString() }));
+      assert.equal(await owner(fresh.conversationId), Number(agent.id));
+      assert.deepEqual(await notes(agent2.id, fresh.conversationId), []);
+
+      // An outbound call (a call back) on a conversation someone else has: the caller gets it.
+      await db.query('UPDATE conversations SET owner_id = $2 WHERE id = $1', [fresh.conversationId, agent2.id]);
+      const out = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a4', direction: 'outbound', from: '613-691-9880', to: '613-555-0272', result: 'no_answer', started_at: at(4).toISOString() }));
+      assert.equal(out.conversationId, fresh.conversationId);
+      assert.equal(await owner(fresh.conversationId), Number(agent.id));
+
+      // Already theirs: nothing changes, nobody is told.
+      const again = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a5', direction: 'outbound', from: '613-691-9880', to: '613-555-0272', result: 'answered', duration_seconds: 90, started_at: at(5).toISOString() }));
+      assert.equal(await owner(again.conversationId), Number(agent.id));
+      assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND body LIKE 'Assigned to Alex Agent%'", [fresh.conversationId])).rows[0].n, 2);
+    } finally {
+      await db.query("UPDATE users SET presence = 'offline' WHERE id = $1", [agent2.id]);
+    }
+  });
+
+  test('a missed call is top priority, and goes back to the queue when its owner is not available', async () => {
+    const first = await ingest({ channel: 'sms', from: '613-555-0273', to: UM.smsOttawa, body: 'Hello', at: t0 }, { lookup: { name: 'Ada Example', roles: ['customer'], identities: [] } });
+    const call = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-b0', direction: 'outbound', from: '613-691-9880', to: '613-555-0273', result: 'answered', duration_seconds: 60, started_at: at(1).toISOString() }));
+    assert.notEqual(call.conversationId, first.conversationId);
+    // The owner is available: they keep it, and it jumps the line.
+    await db.query("UPDATE users SET presence = 'available' WHERE id = $1", [agent.id]);
+    try {
+      const m1 = await db.tx((q) => svc.logCall(q, agent2, { call_id: 'own-b1', direction: 'inbound', from: '613-555-0273', to: '613-691-9880', result: 'missed', started_at: at(2).toISOString() }));
+      assert.equal(m1.conversationId, call.conversationId);
+      const c1 = await conv(m1.conversationId);
+      assert.equal(Number(c1.owner_id), Number(agent.id));
+      assert.equal(c1.priority, 5);
+      assert.ok(c1.sla_due_at);
+    } finally {
+      await db.query("UPDATE users SET presence = 'offline' WHERE id = $1", [agent.id]);
+    }
+    // The owner is offline or busy: back to the queue for whoever is free.
+    const m2 = await db.tx((q) => svc.logCall(q, agent2, { call_id: 'own-b2', direction: 'inbound', from: '613-555-0273', to: '613-691-9880', result: 'missed', started_at: at(3).toISOString() }));
+    const c2 = await conv(m2.conversationId);
+    assert.equal(c2.owner_id, null);
+    assert.equal(c2.priority, 5);
+    const ev = await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event' ORDER BY id DESC LIMIT 1", [m2.conversationId]);
+    assert.equal(ev.rows[0].body, 'Returned to the queue: missed call, Alex Agent is not available');
+  });
+
+  test('a call is its own conversation: never filed in the person\'s text or email, and a callback joins the missed call', async () => {
+    const text = await ingest({ channel: 'sms', from: '613-555-0166', to: UM.smsOttawa, body: 'Can someone call me about Friday?', at: t0 });
+    const before = await conv(text.conversationId);
+    assert.ok(before.awaiting_reply_since);
+    // Calling them while their text is open starts a call conversation; the text is left as it was.
+    const out = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-1', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'no_answer', started_at: at(1).toISOString() }));
+    assert.notEqual(out.conversationId, text.conversationId);
+    const callConv = await conv(out.conversationId);
+    assert.equal(callConv.channel, 'voice');
+    assert.equal(Number(callConv.contact_id), Number(before.contact_id));
+    assert.equal(Number(callConv.owner_id), Number(agent.id));
+    assert.equal(callConv.last_preview, 'Outbound call to Cleaner Two, no answer');
+    const after = await conv(text.conversationId);
+    assert.equal(String(after.awaiting_reply_since), String(before.awaiting_reply_since));
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND kind = 'call'", [text.conversationId])).rows[0].n, 0);
+    // They call back and nobody picks up: the same call conversation, now waiting on us.
+    const missed = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-2', direction: 'inbound', from: '613-555-0166', to: '613-691-9880', result: 'missed', started_at: at(2).toISOString() }));
+    assert.equal(missed.conversationId, out.conversationId);
+    assert.ok((await conv(out.conversationId)).sla_due_at);
+    // Our callback reaches them: same conversation, clock stopped.
+    const back = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-3', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'answered', duration_seconds: 200, started_at: at(3).toISOString() }));
+    assert.equal(back.conversationId, out.conversationId);
+    assert.equal((await conv(out.conversationId)).sla_due_at, null);
+    assert.equal((await conv(out.conversationId)).last_preview, 'Outbound call to Cleaner Two, answered, 3 min');
+    // Once that one is done, the next call starts a new conversation.
+    await db.query("UPDATE conversations SET status = 'done', done_at = now() WHERE id = $1", [out.conversationId]);
+    const next = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-4', direction: 'outbound', from: '613-691-9880', to: '613-555-0166', result: 'answered', duration_seconds: 20, started_at: at(4).toISOString() }));
+    assert.notEqual(next.conversationId, out.conversationId);
+    assert.notEqual(next.conversationId, text.conversationId);
+    assert.equal((await conv(next.conversationId)).last_preview, 'Outbound call to Cleaner Two, answered, under a minute');
+  });
+
   test('an outbound call says who was called, and a call from a customer\'s page lands on that customer', async () => {
     // A number nobody named: the call line has no name to give.
     const plain = await db.tx((q) => svc.logCall(q, agent, { call_id: 'name-1', direction: 'outbound', from: '613-691-9880', to: '613-555-0187', result: 'answered', duration_seconds: 60, started_at: at(5).toISOString() }));
@@ -286,12 +381,12 @@ describe('inbox service', () => {
     // A shared home line: the number is on Jane's contact, but the agent pressed Call on Bob's
     // page. The call goes on Bob's timeline (a new contact from his Launch27 record), named Bob.
     const bob = { name: 'Bob Smith', roles: ['customer'], l27_customer_id: 9102, identities: [{ kind: 'email', value: 'bob@example.com' }] };
-    const shared = await db.tx((q) => svc.logCall(q, agent, { call_id: 'name-3', direction: 'outbound', from: '613-691-9880', to: '613-555-0188', result: 'answered', duration_seconds: 60, started_at: at(7).toISOString() }, { called: { l27_customer_id: 9102, name: 'Bob Smith', info: bob } }));
+    const shared = await db.tx((q) => svc.logCall(q, agent, { call_id: 'name-3', direction: 'outbound', from: '613-691-9880', to: '613-555-0188', result: 'no_answer', started_at: at(7).toISOString() }, { called: { l27_customer_id: 9102, name: 'Bob Smith', info: bob } }));
     const sc = await conv(shared.conversationId);
     const bobContact = (await db.query('SELECT * FROM contacts WHERE l27_customer_id = 9102')).rows[0];
     assert.equal(Number(sc.contact_id), Number(bobContact.id));
     assert.notEqual(Number(sc.contact_id), Number(kc.contact_id));
-    assert.equal(sc.last_preview, 'Outbound call to Bob Smith, answered, 1 min');
+    assert.equal(sc.last_preview, 'Outbound call to Bob Smith, no answer');
     // The number stays Jane's (one contact per number).
     assert.equal(Number((await svc.identityOwner(db, 'phone', '613-555-0188')).id), Number(kc.contact_id));
     // Calling a number nobody has from a customer's page: it joins that customer.
@@ -452,6 +547,14 @@ describe('/api end to end', () => {
     } while (next && pages < 10);
     assert.equal(pages, 3);
     assert.deepEqual(seen, [ids[4], ids[3], ids[2], ids[1], ids[0]]);
+    // The first page counts them all by status and names who has each (the timeline's cards).
+    await db.query("UPDATE conversations SET status = 'open', owner_id = (SELECT id FROM users ORDER BY id LIMIT 1) WHERE id = $1", [ids[4]]);
+    const first = (await api(`/api/contacts/${who.id}/conversations?limit=2`)).body;
+    assert.deepEqual(first.counts, { open: 1, snoozed: 0, done: 4 });
+    assert.equal(first.rows[0].status, 'open');
+    assert.ok('owner_name' in first.rows[0] && 'queue_name' in first.rows[0] && 'snooze_until' in first.rows[0]);
+    assert.equal((await api(`/api/contacts/${who.id}/conversations?limit=2&before=${encodeURIComponent(first.next)}`)).body.counts, undefined); // later pages: rows only
+    await db.query("UPDATE conversations SET status = 'done', owner_id = NULL WHERE id = $1", [ids[4]]); // as it was, for the tests after this one
     assert.equal((await api('/api/contacts/abc/conversations')).status, 400);
   });
 
@@ -538,6 +641,12 @@ describe('/api end to end', () => {
     assert.equal((await as('/api/admin/settings', { assign_on_reply: false }, 'PUT')).status, 200);
     assert.equal((await as('/api/admin/canned', { shortcut: 'hi', title: 'Hello', body: 'Hi {{first_name}}' }, 'PUT')).status, 200);
     assert.equal((await as(`/api/users/${me.body.id}`, { capacity: { sms: 4 } }, 'PATCH')).status, 200);
+    // A person's name (what the team sees on assignments and in Searches) can be put right; it is tidied, never emptied.
+    assert.equal((await as(`/api/users/${me.body.id}`, { name: '  Alex   Example ' }, 'PATCH')).status, 200);
+    assert.equal((await as('/api/me')).body.name, 'Alex Example');
+    assert.equal((await as(`/api/users/${me.body.id}`, { name: '   ' }, 'PATCH')).status, 200);
+    assert.equal((await as('/api/me')).body.name, 'Alex Example');
+    assert.equal((await as(`/api/users/${me.body.id}`, { name: me.body.name }, 'PATCH')).status, 200); // as it was
 
     // Who can see private queues stays with admins.
     assert.equal((await as(`/api/users/${me.body.id}`, { role: 'admin' }, 'PATCH')).status, 403);
@@ -635,6 +744,41 @@ describe('/api end to end', () => {
     assert.equal((await api('/api/contacts', { name: 'Bad', roles: ['boss'] })).status, 400);
     // "Who is this?" is gone from the inbox counts.
     assert.ok(!('needs_match' in (await api('/api/counts')).body));
+  });
+
+  test("searches: a teammate's inbox and the team counts show only what the person asking may see", async () => {
+    const boss = (await api('/api/me')).body;
+    const login = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'alex.agent@urbanmop.ca', password: 'x' }) });
+    const agentCookie = login.headers.get('set-cookie').split(';')[0];
+    const as = async (path) => (await (await fetch(`${base}${path}`, { headers: { cookie: agentCookie } })).json());
+    const agent = await as('/api/me');
+    // Two conversations owned by the admin: one in Operations, one in the restricted Payroll queue.
+    const ops = await api('/api/simulate/inbound', { channel: 'sms', from: '613-555-0721', to: UM.smsOttawa, body: 'Can I move my visit?' });
+    const pay = await api('/api/simulate/inbound', { channel: 'email', from: 'ada.example@example.com', to: UM.payroll, subject: 'My hours', body: 'A question about my hours' });
+    const ids = [ops.body.conversationId, pay.body.conversationId];
+    const before = (await db.query('SELECT id, status, owner_id FROM conversations WHERE id = ANY($1::bigint[])', [ids])).rows;
+    await db.query("UPDATE conversations SET status = 'open', owner_id = $2 WHERE id = ANY($1::bigint[])", [ids, boss.id]);
+    const payrollQueue = (await db.query("SELECT queue_id FROM conversations WHERE id = $1", [pay.body.conversationId])).rows[0].queue_id;
+    assert.equal((await db.query('SELECT restricted FROM queues WHERE id = $1', [payrollQueue])).rows[0].restricted, true);
+
+    const mine = (await api(`/api/conversations?view=owner:${boss.id}`)).body.map((c) => Number(c.id));
+    assert.ok(ids.every((id) => mine.includes(Number(id))), 'the admin sees both');
+    assert.deepEqual(mine.sort(), (await api('/api/conversations?view=mine')).body.map((c) => Number(c.id)).sort(), "my own inbox as a teammate's search is the Mine list");
+    const seen = (await as(`/api/conversations?view=owner:${boss.id}`)).map((c) => Number(c.id));
+    assert.ok(seen.includes(Number(ops.body.conversationId)));
+    assert.ok(!seen.includes(Number(pay.body.conversationId)), 'an agent outside Payroll never sees the restricted one');
+    assert.deepEqual((await api('/api/conversations?view=owner:nobody')).body, []);
+
+    const counts = (await api('/api/counts')).body;
+    assert.equal(counts.open, (await api('/api/conversations?view=all')).body.length);
+    assert.equal(counts.team.find((t) => Number(t.id) === Number(boss.id)).open, mine.length);
+    assert.equal(counts.team.find((t) => Number(t.id) === Number(boss.id)).open, counts.mine);
+    const agentCounts = await as('/api/counts');
+    assert.equal(agentCounts.team.find((t) => Number(t.id) === Number(boss.id)).open, seen.length);
+    assert.ok(agentCounts.team.some((t) => Number(t.id) === Number(agent.id)), 'everyone active is listed, with or without open work');
+    assert.ok(counts.team.every((t) => t.name), 'each has a name to show');
+
+    for (const b of before) await db.query('UPDATE conversations SET status = $2, owner_id = $3 WHERE id = $1', [b.id, b.status, b.owner_id]); // as it was
   });
 
   test('contacts: every detail can be edited; an email on another contact is refused, then merged', async () => {

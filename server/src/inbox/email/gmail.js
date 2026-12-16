@@ -110,18 +110,30 @@ export function createGmailClient({ auth, fetchImpl = fetch, now = () => Date.no
 
   return {
     profile: (account) => call(account, 'GET', '/profile'),
-    /** New INBOX message ids since a history id. Throws GmailError 404 when the id is too old. */
+    /**
+     * INBOX message ids since a history id: mail that arrived in the inbox, and mail moved into
+     * it (Not spam, Move to Inbox), which Gmail records as a label change, not a new message.
+     * `moved` lists the ids that only came in by a move. Throws GmailError 404 when the id is too old.
+     */
     async changes(account, startHistoryId) {
       const ids = [];
+      const arrived = new Set();
       let pageToken;
       let historyId = startHistoryId;
       do {
-        const page = await call(account, 'GET', '/history', { query: { startHistoryId, historyTypes: 'messageAdded', labelId: 'INBOX', maxResults: 500, pageToken } });
-        for (const h of page.history || []) for (const a of h.messagesAdded || []) if (a.message?.id && !ids.includes(a.message.id)) ids.push(a.message.id);
+        const page = await call(account, 'GET', '/history', { query: { startHistoryId, historyTypes: ['messageAdded', 'labelAdded'], labelId: 'INBOX', maxResults: 500, pageToken } });
+        for (const h of page.history || []) {
+          for (const a of h.messagesAdded || []) {
+            if (!a.message?.id) continue;
+            arrived.add(a.message.id);
+            if (!ids.includes(a.message.id)) ids.push(a.message.id);
+          }
+          for (const a of h.labelsAdded || []) if (a.message?.id && (a.labelIds || []).includes('INBOX') && !ids.includes(a.message.id)) ids.push(a.message.id);
+        }
         historyId = page.historyId || historyId;
         pageToken = page.nextPageToken;
       } while (pageToken && ids.length < 2000);
-      return { ids, historyId };
+      return { ids, moved: ids.filter((id) => !arrived.has(id)), historyId };
     },
     async list(account, q, max = 100) {
       const page = await call(account, 'GET', '/messages', { query: { q, maxResults: max, labelIds: 'INBOX' } });

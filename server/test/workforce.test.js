@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db/index.js';
 import { seed, UM } from '../src/inbox/seed.js';
 import * as svc from '../src/inbox/service.js';
-import { capacityFor, normalizeCapacity, validateSettings, DEFAULT_SETTINGS } from '../src/inbox/workforce.js';
+import { limitFor, normalizeCapacity, validateSettings, DEFAULT_SETTINGS } from '../src/inbox/workforce.js';
 
 describe('workforce: statuses, teams, capacity, routing modes', () => {
   let db;
@@ -62,14 +62,49 @@ describe('workforce: statuses, teams, capacity, routing modes', () => {
     assert.equal((await db.query('SELECT count(*)::int AS n FROM conversations WHERE owner_id = $1 AND status = $2', [ana.id, 'open'])).rows[0].n, 0);
   });
 
-  test('capacity per channel: a full agent is skipped', async () => {
+  test('one limit for all channels together: a full agent is skipped', async () => {
     await resetWork();
-    await db.query(`UPDATE users SET capacity = '{"sms": 1}' WHERE id = $1`, [ana.id]);
+    await db.query(`UPDATE users SET capacity = '{"total": 2}' WHERE id = $1`, [ana.id]);
+    await setStatus(ana, 'available');
+    const a = await text();
+    const e = await db.tx((q) => svc.ingestInbound(q, { channel: 'email', from: `ada${phone++}@example.com`, to: UM.info, subject: 'Hi', body: 'Hi' }, { now: t0 }));
+    const b = await text();
+    assert.equal(Number(await owner(a)), Number(ana.id));
+    assert.equal(Number(await owner(e)), Number(ana.id), 'an email counts toward the same limit');
+    assert.equal(await owner(b), null, 'Ana is at her limit: one text and one email');
+    await db.query(`UPDATE users SET capacity = '{}' WHERE id = $1`, [ana.id]);
+  });
+
+  test('refill: closing or snoozing hands out the next waiting conversation; the worker sweeps the rest', async () => {
+    await resetWork();
+    await setStatus(ben, 'offline');
+    await db.query(`UPDATE users SET capacity = '{"total": 1}' WHERE id = $1`, [ana.id]);
     await setStatus(ana, 'available');
     const a = await text();
     const b = await text();
+    const c = await text();
     assert.equal(Number(await owner(a)), Number(ana.id));
-    assert.equal(await owner(b), null, 'Ana is at her text capacity');
+    assert.equal(await owner(b), null, 'waiting: Ana is full');
+    // Marking done gives Ana the next waiting one straight away (oldest first).
+    await db.tx((q) => svc.updateConversation(q, ana, a.conversationId, { status: 'done', disposition: { audience: 'customer', reason: 'question', outcome: 'resolved' } }));
+    assert.equal(Number(await owner(b)), Number(ana.id), 'done refills');
+    assert.equal(await owner(c), null);
+    // Snoozing does too.
+    await db.tx((q) => svc.updateConversation(q, ana, b.conversationId, { status: 'snoozed', snooze_until: new Date(Date.now() + 3_600_000).toISOString() }));
+    assert.equal(Number(await owner(c)), Number(ana.id), 'snooze refills');
+    // Raising the limit: the worker's next tick hands out what is waiting.
+    const d = await text();
+    assert.equal(await owner(d), null);
+    await db.query(`UPDATE users SET capacity = '{"total": 3}' WHERE id = $1`, [ana.id]);
+    const r = await db.tx((q) => svc.tick(q, new Date()));
+    assert.ok(r.refilled >= 1);
+    assert.equal(Number(await owner(d)), Number(ana.id), 'the sweep fills the new room');
+    // Unassign puts it back for someone else: the sweep doesn't hand it straight back to Ana.
+    await db.tx((q) => svc.assign(q, ana, d.conversationId, null));
+    await db.tx((q) => svc.tick(q, new Date()));
+    assert.equal(await owner(d), null, 'not back to the person who unassigned it');
+    await setStatus(ben, 'available');
+    assert.equal(Number(await owner(d)), Number(ben.id), 'the next free person gets it');
     await db.query(`UPDATE users SET capacity = '{}' WHERE id = $1`, [ana.id]);
   });
 
@@ -130,10 +165,43 @@ describe('workforce: statuses, teams, capacity, routing modes', () => {
   test('settings and capacity validation', () => {
     assert.deepEqual(validateSettings({ auto_offline_idle_minutes: '20', assign_on_reply: 0 }), { auto_offline_idle_minutes: 20, assign_on_reply: false });
     assert.throws(() => validateSettings({ nope: 1 }), /Unknown setting/);
+    // Text opener: one line, a trailing space kept so the agent types straight on; empty is off.
+    assert.deepEqual(validateSettings({ sms_opener: "  Hi {{first_name}},\nit's {{my_first_name}}.   " }), { sms_opener: "Hi {{first_name}}, it's {{my_first_name}}. " });
+    assert.deepEqual(validateSettings({ sms_opener: '   ' }), { sms_opener: '' });
+    assert.throws(() => validateSettings({ sms_opener: 'x'.repeat(121) }), /up to 120/);
+    assert.match(DEFAULT_SETTINGS.sms_opener, /\{\{first_name\}\}.*\{\{my_first_name\}\}/);
     assert.throws(() => validateSettings({ reopen_window_hours: -1 }), /0 or more/);
     assert.deepEqual(normalizeCapacity({ sms: '4', chat: '' }), { sms: 4 });
+    assert.deepEqual(normalizeCapacity({ total: '5' }), { total: 5 });
     assert.throws(() => normalizeCapacity({ email: 500 }), /0–99/);
-    assert.equal(capacityFor({ capacity: { sms: 2 } }, 'sms', DEFAULT_SETTINGS), 2);
-    assert.equal(capacityFor({ capacity: {} }, 'chat', DEFAULT_SETTINGS), 3);
+    assert.throws(() => normalizeCapacity({ total: 100 }), /0–99/);
+    assert.equal(DEFAULT_SETTINGS.default_limit, 7);
+    assert.equal(limitFor({ capacity: { total: 2 } }, DEFAULT_SETTINGS), 2);
+    assert.equal(limitFor({ capacity: { sms: 2 } }, DEFAULT_SETTINGS), 7, 'old per-channel numbers are ignored');
+    assert.equal(limitFor({ capacity: {} }, { ...DEFAULT_SETTINGS, default_limit: 4 }), 4);
+    assert.deepEqual(validateSettings({ default_limit: '9' }), { default_limit: 9 });
+    assert.throws(() => validateSettings({ default_limit: 120 }), /0–99/);
+  });
+
+  test('Unassigned puts a conversation back in the queue without handing it straight back', async () => {
+    await resetWork();
+    await setStatus(ben, 'offline');
+    await setStatus(ana, 'available');
+    const r = await text();
+    assert.equal(Number(await owner(r)), Number(ana.id));
+    // Ana is the only one free: it waits unassigned instead of bouncing back to her.
+    await db.tx((q) => svc.assign(q, ana, r.conversationId, null));
+    assert.equal(await owner(r), null);
+    const said = (await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event' ORDER BY id DESC LIMIT 1", [r.conversationId])).rows[0].body;
+    assert.match(said, /^Returned to the queue by Ana/);
+    // With someone else free, Unassigned goes to them, not back to the person it came from.
+    await setStatus(ben, 'available');
+    const r2 = await text();
+    const first = Number(await owner(r2));
+    const other = first === Number(ana.id) ? ben : ana;
+    await db.tx((q) => svc.assign(q, first === Number(ana.id) ? ana : ben, r2.conversationId, null));
+    assert.equal(Number(await owner(r2)), Number(other.id));
+    await setStatus(ben, 'offline');
+    await setStatus(ana, 'offline');
   });
 });

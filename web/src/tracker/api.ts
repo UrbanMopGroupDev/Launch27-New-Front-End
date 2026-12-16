@@ -54,12 +54,16 @@ export interface ComplaintRecord {
   deleted_at?: string | null;
   deleted_by?: number | null;
   deleted_by_name?: string | null;
-  [field: string]: string | number | null | undefined;
+  cleaners?: ComplaintCleaner[];
+  [field: string]: string | number | null | undefined | ComplaintCleaner[];
 }
+// A cleaner on a complaint: a Launch27 cleaner (id) or a name typed in that isn't linked (id null).
+export interface ComplaintCleaner { id: number | null; name: string }
+export const cleanersOf = (r: ComplaintRecord): ComplaintCleaner[] => (Array.isArray(r.cleaners) ? r.cleaners : []);
 export interface ComplaintComment { id: number; body: string; created_at: string; author_id: number | null; author: string | null }
 export interface ComplaintDetail { record: ComplaintRecord; comments: ComplaintComment[]; existing?: boolean }
 export interface ComplaintList { view: { slug: string; name: string }; sort: string; dir: 'asc' | 'desc'; rows: ComplaintRecord[] }
-export type ComplaintPatch = Record<string, string | number | null>;
+export type ComplaintPatch = Record<string, string | number | null | { id?: number; name?: string }[]>;
 export interface PositiveFeedback {
   conversation_id: number;
   flagged_at: string;
@@ -187,7 +191,9 @@ export interface HighComplainer {
   retention: CustomerProfile['retention'];
 }
 
-export interface AdjustmentMeta { categories: string[]; net_impacts: string[]; reason_max: number; sheet_url: string | null; mode: 'live' | 'sandbox' | 'not_set_up' }
+/** What an admin changes when the sheet refuses for a reason outside the portal (from Google's answer). */
+export interface SheetFix { kind: 'enable_api' | 'protected' | 'share' | 'sheet_id' | 'range'; api?: string; service?: string; project?: string | null; account?: string; url?: string; access?: string }
+export interface AdjustmentMeta { categories: string[]; net_impacts: string[]; reason_max: number; sheet_url: string | null; mode: 'live' | 'sandbox' | 'not_set_up'; problem?: { message: string; fix: SheetFix; at: string } | null }
 export interface AdjustmentForm {
   cleaner_name: string; amount: string; category: string; reason: string; customer_name: string; net_impact: string;
   submitted_by: string; approved_by: string; customer_address: string; service_date: string;

@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { PinnedNotes } from '../components/PinnedNotes';
+import { GoogleReviewStatus } from '../components/GoogleReviewStatus';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { l27, l27All } from '../api';
@@ -85,8 +86,8 @@ const windowLabel = (b: Booking) => {
   const a = fmtTime(new Date(s.windowStart).toISOString());
   return s.windowEnd > s.windowStart ? `${a}–${fmtTime(new Date(s.windowEnd).toISOString())}` : a;
 };
-const RATING = ['Unhappy', 'Okay', 'Happy'];
-const TONE = ['neg', 'warn', 'ok'];
+export const RATING = ['Unhappy', 'Okay', 'Happy'];
+export const TONE = ['neg', 'warn', 'ok'];
 const compactMoney = (n: number) => (n >= 1000 ? `$${(n / 1000).toFixed(1)}k` : fmtMoney(n));
 const wholeMoney = (n: number) => fmtMoney(n).replace(/\.\d\d$/, '');
 
@@ -130,6 +131,9 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
         <section className="rail-block">
           <PinnedNotes customerId={cid} compact who={first(name)} />
         </section>
+        <section className="rail-block">
+          <GoogleReviewStatus customerId={cid} compact />
+        </section>
         <section className="rail-block kpis3">
           <Kpi label="Lifetime" value={loading ? '…' : compactMoney(ins.spend)} />
           <Kpi label="Cleans" value={loading ? '…' : String(ins.completed)} />
@@ -146,6 +150,7 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
             !loading && <div className="muted small">No visits yet.</div>
           )}
         </section>
+        <UpcomingBookings upcoming={data.upcoming.data || []} loading={data.upcoming.isLoading} />
         <HomeAccess customer={c} addresses={data.addresses.data} next={ins.next || ins.live || ins.last} compact />
         <section className="rail-block">
           <div className="eyebrow">Other conversations</div>
@@ -218,6 +223,9 @@ function CustomerView({ cid, contact, conversationId, pinnedBookingId, onInsert,
 
       <section className="card pn-card">
         <PinnedNotes customerId={cid} who={first(name)} />
+      </section>
+      <section className="card pn-card">
+        <GoogleReviewStatus customerId={cid} />
       </section>
 
       <div className="c360-cols">
@@ -742,6 +750,33 @@ export function Story({ past = [], contactId, customer, loading = false, current
   );
 }
 
+// Beside a conversation: what is booked next, each date a link that opens the booking in a new
+// tab (the conversation stays where it is). The next four show; the rest open on a click.
+export function UpcomingBookings({ upcoming, loading = false }: { upcoming: Booking[]; loading?: boolean }) {
+  const [all, setAll] = useState(false);
+  const rows = all ? upcoming : upcoming.slice(0, 4);
+  return (
+    <section className="rail-block">
+      <div className="eyebrow">Upcoming bookings{upcoming.length ? ` · ${upcoming.length}${upcoming.length >= 50 ? '+' : ''}` : ''}</div>
+      {loading && <div className="muted small">Loading…</div>}
+      {!loading && !upcoming.length && <div className="muted small">Nothing booked.</div>}
+      {rows.map((b) => (
+        <Link key={b.id} to={`/bookings/${b.id}`} target="_blank" rel="noreferrer" className="up-row small" title="Opens the booking in a new tab">
+          <span className="up-date">
+            {dayLabel(b.service_date)} · {fmtTime(b.service_date)}
+          </span>
+          <span className={b.teams?.length ? 'muted' : 'warn'}>{b.teams?.map((t) => t.title).join(', ') || 'No cleaner yet'}</span>
+        </Link>
+      ))}
+      {upcoming.length > 4 && (
+        <button type="button" className="link small" onClick={() => setAll(!all)} aria-expanded={all}>
+          {all ? 'Show fewer' : `Show all ${upcoming.length}${upcoming.length >= 50 ? '+' : ''}`}
+        </button>
+      )}
+    </section>
+  );
+}
+
 function ComingUp({ upcoming }: { upcoming: Booking[] }) {
   const [all, setAll] = useState(false);
   const rows = all ? upcoming : upcoming.slice(0, 3);
@@ -927,6 +962,9 @@ function LinkToLaunch27({ contact, hideHistory = false }: { contact: Contact; hi
       </section>
       <section className="rail-block">
         <PinnedNotes contactId={contact.id} compact />
+      </section>
+      <section className="rail-block">
+        <GoogleReviewStatus contactId={contact.id} compact />
       </section>
       {!hideHistory && (
         <section className="rail-block">

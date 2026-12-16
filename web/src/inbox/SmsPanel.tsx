@@ -1,9 +1,10 @@
 // Support settings → Channels → Text messages: Twilio, the SMS provider.
 // Credentials live in Railway (never on this screen); admins can check, disconnect and reconnect.
-import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type ChannelStatus, type SmsProviderStatus } from './api';
 import { ago, displayIdentity } from './util';
+import { textOpener } from './opener';
 
 const LABEL = { twilio: 'Twilio' } as const;
 const when = (iso: string | null | undefined) => (iso ? ago(iso) : 'never');
@@ -137,5 +138,32 @@ function ProviderPanel({ p, sandbox, isAdmin }: { p: SmsProviderStatus; sandbox:
         <p className="muted small">Only admins can check, disconnect or reconnect SMS.</p>
       )}
     </section>
+  );
+}
+
+// How the first text in a conversation starts. Put in the reply box for the agent to carry on
+// from; later texts in the same conversation have none. Empty turns it off.
+export function TextOpener({ canEdit }: { canEdit: boolean }) {
+  const qc = useQueryClient();
+  const wf = useQuery({ queryKey: ['inbox', 'workforce'], queryFn: inbox.workforce });
+  const current = wf.data?.settings.sms_opener ?? '';
+  const [value, setValue] = useState(current);
+  useEffect(() => setValue(current), [current]);
+  const save = useMutation({ mutationFn: () => inbox.saveSettings({ sms_opener: value }), onSuccess: () => qc.invalidateQueries({ queryKey: ['inbox'] }) });
+  const example = textOpener(value, { contactFirstName: 'Ada', agentName: 'Grace' });
+  return (
+    <div className="policy-row text-opener">
+      <div className="grow">
+        <div className="strong">Text opener</div>
+        <div className="muted small">
+          How the first text we send in a conversation starts. It is put in the reply box for the agent to carry on from, and they can change it. Later texts in the same conversation have none.
+          {' '}<code>{'{{first_name}}'}</code> is the person's first name, <code>{'{{my_first_name}}'}</code> the agent's. Leave it empty for no opener.
+        </div>
+        {value.trim() && <div className="small">Reads as: <i>{example || 'nothing, until the agent has a name (Agents tab)'}</i></div>}
+      </div>
+      <input className="text-opener-input" value={value} disabled={!canEdit} maxLength={120} placeholder="No opener" onChange={(e) => setValue(e.target.value)} aria-label="Text opener" />
+      {canEdit && <button type="button" className="secondary" disabled={value.trim() === current.trim() || save.isPending} onClick={() => save.mutate()}>Save</button>}
+      {save.isError && <div className="error small">{(save.error as Error).message}</div>}
+    </div>
   );
 }
