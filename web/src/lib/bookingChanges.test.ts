@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Booking, BookingComment } from '../types';
-import { changeText, filterEvents, launch27Events, mergeEvents, outcomeLabel, sourceLabel, whoText, type ChangeEvent } from './bookingChanges';
+import { changeText, filterEvents, historyEvents, launch27Events, mergeEvents, outcomeLabel, sourceLabel, whoText, withHistory, type ChangeEvent } from './bookingChanges';
 
 // Made-up people throughout.
 const booking = (over: Record<string, unknown> = {}) => ({ id: 700, created_at: '2026-12-01T15:00:00Z', created_by: { id: 1, name: 'Sam Example' }, ...over }) as unknown as Booking;
@@ -90,5 +90,56 @@ describe('booking changes: wording', () => {
     expect(filterEvents(list, 'all').map((e) => e.id)).toEqual(['a', 'b', 'c']);
     expect(filterEvents(list, 'changes').map((e) => e.id)).toEqual(['a', 'c']);
     expect(filterEvents(list, 'messages').map((e) => e.id)).toEqual(['b']);
+  });
+});
+
+describe('booking changes: Launch27’s own Changes list', () => {
+  const item = (over: Record<string, unknown> = {}) => ({ who: { id: 9, type: 'Tenant::Customer', name: 'Ada Example' }, what: { title: 'Updated Booking', info: null, details: [{ title: 'Tip', old: null, new: '20.00' }] }, when: '2026-12-15T18:00:00Z', ...over });
+
+  it('a tip the client added: who (client), amount, when', () => {
+    const [e] = historyEvents([item()]);
+    expect(e).toMatchObject({ source: 'launch27', kind: 'tip', what: 'Tip added', who: 'Ada Example (client)', at: '2026-12-15T18:00:00Z', changes: [{ field: 'Tip', to: '$20.00' }] });
+  });
+
+  it('a tip changed or removed by the office shows old → new', () => {
+    const changed = historyEvents([item({ who: { id: 1, type: 'Tenant::Admin', name: 'Kim Example' }, what: { title: 'Updated Booking', details: [{ title: 'Tip', old: '10.00', new: '20.00' }] } })])[0];
+    expect(changed).toMatchObject({ what: 'Tip changed', who: 'Kim Example (office)', changes: [{ field: 'Tip', from: '$10.00', to: '$20.00' }] });
+    const removed = historyEvents([item({ what: { title: 'Updated Booking', details: [{ title: 'Tip', old: '10.00', new: '0.00' }] } })])[0];
+    expect(removed.what).toBe('Tip removed');
+  });
+
+  it('other changes keep Launch27’s title and fields; entries without a time are skipped', () => {
+    const out = historyEvents([
+      item({ who: { type: 'Tenant::Team', name: 'Bea Sample' }, what: { title: 'Updated Booking', details: [{ title: 'Service_date', old: '2026-12-20 09:00', new: '2026-12-21 09:00' }] } }),
+      item({ who: null, what: { title: 'The "Booking confirmation" email was sent', details: [] } }),
+      item({ when: null }),
+    ], 50);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ id: expect.stringMatching(/^l27h-50-/), kind: 'edit', who: 'Bea Sample (cleaner)', changes: [{ field: 'Service date', from: '2026-12-20 09:00', to: '2026-12-21 09:00' }] });
+    expect(out[1]).toMatchObject({ kind: 'message', who: null });
+  });
+
+  it('with the history read, the booking’s own created line is not listed twice', () => {
+    const facts = launch27Events(booking(), []);
+    const hist = historyEvents([item({ who: { type: 'Tenant::Admin', name: 'Sam Example' }, what: { title: 'Created Booking', details: [] }, when: '2026-12-01T15:01:00Z' })]);
+    const out = withHistory(facts, hist);
+    expect(out.filter((e) => e.kind === 'created')).toHaveLength(1);
+    expect(out[0].id).toMatch(/^l27h-/);
+  });
+});
+
+describe('booking changes: a tip saved here is one line', () => {
+  it('the platform line keeps who and outcome, and takes Launch27’s amount before', () => {
+    const platform = [ev({ id: 'p1', kind: 'charge', what: 'Tip set', changes: [{ field: 'Tip', to: '$15.00' }], at: '2026-12-16T17:19:00Z' })];
+    const l27 = historyEvents([{ who: { type: 'Tenant::Admin', name: 'Kim Example' }, what: { title: 'Updated Booking', details: [{ title: 'Tip', old: '5.00', new: '15.00' }] }, when: '2026-12-16T17:19:05Z' }]);
+    const out = mergeEvents(platform, l27);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ source: 'platform', what: 'Tip changed', who: 'Kim Example', changes: [{ field: 'Tip', from: '$5.00', to: '$15.00' }] });
+  });
+
+  it('a different amount, or a refused save, stays separate', () => {
+    const l27 = historyEvents([{ who: { type: 'Tenant::Customer', name: 'Ada Example' }, what: { title: 'Updated Booking', details: [{ title: 'Tip', old: null, new: '20.00' }] }, when: '2026-12-16T17:19:05Z' }]);
+    expect(mergeEvents([ev({ kind: 'charge', what: 'Tip set', changes: [{ field: 'Tip', to: '$15.00' }], at: '2026-12-16T17:19:00Z' })], l27)).toHaveLength(2);
+    expect(mergeEvents([ev({ kind: 'charge', what: 'Tip set', outcome: 'refused', changes: [{ field: 'Tip', to: '$20.00' }], at: '2026-12-16T17:19:00Z' })], l27)).toHaveLength(2);
   });
 });

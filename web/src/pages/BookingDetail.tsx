@@ -6,6 +6,7 @@ import { crewFor, recommendedMinutes, type CatalogParam, type CatalogService } f
 import type { Booking, BookingComment, Charge } from '../types';
 import { BookingActions } from '../components/BookingActions';
 import { BookingChanges } from '../components/BookingChanges';
+import { TipEditor } from '../components/TipEditor';
 import { CallButton } from '../components/CallButton';
 import { CustomerTags } from '../components/CustomerTags';
 import { PinnedNotes } from '../components/PinnedNotes';
@@ -217,6 +218,7 @@ export function BookingDetailPage() {
             <Line label="Before tax" value={s.revenue ?? 0} strong />
             {s.tax?.tax_amount !== undefined && <Line label={`HST ${s.tax?.tax_percent ?? ''}%`} value={s.tax.tax_amount} />}
             {!!s.tip && <Line label="Tip" value={s.tip} />}
+            <TipEditor booking={b} canWrite={canWrite} />
             {!!di.giftcard_amount && <Line label="Gift card" value={-di.giftcard_amount} />}
             <div className="rc-line total">
               <span>Total</span>

@@ -3,8 +3,11 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ContactConversation, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
 import { fmtDateTime, fmtTime } from '../format';
+import { l27 } from '../api';
+import type { Booking } from '../types';
+import { bookingVars, groupByFolder, insertAt, searchReplies, usesBooking } from './savedReplies';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
 import { useContactConversations } from './Customer360';
@@ -1046,10 +1049,28 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   }, [slash, meta.data, channel]);
   // Variables in the message ({{ customer.firstName }}, {{first_name}}...): what each will be
   // sent as, and any the portal can't fill, which the server refuses to send.
-  const vars = useMemo(() => templateVars({ contactName: detail.contact?.name, userName: me.data?.name }), [detail.contact?.name, me.data?.name]);
+  // Saved replies picker (the button in the reply box): search by name, folder or text.
+  const [showReplies, setShowReplies] = useState(false);
+  const [replyQ, setReplyQ] = useState('');
+  const cursorAt = useRef<{ start: number; end: number } | null>(null);
+  // {{booking_date}}, {{booking_time}}, {{booking}}: the conversation's booking, else the
+  // customer's next one. Looked up only when a message or the picker needs it.
+  const wantBooking = mode === 'reply' && (showReplies || usesBooking(text));
+  const bookingId = c.l27_booking_id;
+  const customerId = detail.contact?.roles.includes('customer') ? detail.contact?.l27_customer_id : null;
+  const linked = useQuery({ queryKey: ['booking', String(bookingId)], queryFn: () => l27<Booking>(`/v1/staff/bookings/${bookingId}`), enabled: wantBooking && !!bookingId, staleTime: 60_000 });
+  const nextBooking = useQuery({
+    queryKey: ['customer', String(customerId), 'next-booking'],
+    queryFn: () => l27<Booking[]>('/v1/staff/bookings', { customers: customerId!, options: 'not_completed', sort: 'asc', limit: 1 }),
+    enabled: wantBooking && !bookingId && !!customerId,
+    staleTime: 60_000,
+  });
+  const bookingDate = bookingId ? linked.data?.service_date : nextBooking.data?.[0]?.service_date;
+  const vars = useMemo(() => ({ ...templateVars({ contactName: detail.contact?.name, userName: me.data?.name }), ...bookingVars(bookingDate) }), [detail.contact?.name, me.data?.name, bookingDate]);
   const hasVars = mode === 'reply' && text.includes('{{');
   const willFill = hasVars ? filledVariables(text, vars) : [];
   const cantFill = hasVars ? unfilledVariables(text, vars) : [];
+  const otherUnfilled = cantFill.filter((v) => !/^booking/.test(templateKey(v.replace(/^\{\{|\}\}$/g, '')) || ''));
   const pick = (body: string) => {
     const filled = fillTemplate(body, vars);
     // A saved reply brings its own greeting: it replaces an opener nothing was added to.
@@ -1060,6 +1081,29 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
     setTyped(true);
     area.current?.focus();
   };
+  // From the picker: the reply goes where the cursor was (or replaces the selection).
+  const pickAtCursor = (body: string) => {
+    const filled = fillTemplate(body, vars);
+    const at = cursorAt.current ?? { start: text.length, end: text.length };
+    const onlyOpenerNow = !!opener && text.trim() === opener.trim();
+    const next = onlyOpenerNow || !text.trim() ? { value: filled, cursor: filled.length } : insertAt(text, filled, at.start, at.end);
+    sendKey.current = null;
+    setText(next.value);
+    setTyped(true);
+    setShowReplies(false);
+    setReplyQ('');
+    requestAnimationFrame(() => {
+      area.current?.focus();
+      area.current?.setSelectionRange(next.cursor, next.cursor);
+    });
+  };
+  const openReplies = () => {
+    const el = area.current;
+    cursorAt.current = el ? { start: el.selectionStart ?? text.length, end: el.selectionEnd ?? text.length } : null;
+    setShowReplies((v) => !v);
+    setReplyQ('');
+  };
+  const replyList = showReplies && meta.data ? searchReplies(meta.data.canned, channel, replyQ) : [];
 
   const send = async () => {
     setBusy(true);
@@ -1208,7 +1252,12 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
       {error && <div className="error small">{error}</div>}
       {optedOut && <div className="error small">This number replied STOP. Texts are blocked until they text START.</div>}
       {willFill.length > 0 && !cantFill.length && <div className="muted small composer-vars">{willFill.map((v) => <span key={v.written}><code>{v.written}</code> will be sent as <b>{v.value || '(nothing)'}</b></span>)}</div>}
-      {cantFill.length > 0 && <div className="error small composer-vars">{cantFill.join(', ')} {cantFill.length === 1 ? "isn't a variable the portal can fill in" : "aren't variables the portal can fill in"}: replace {cantFill.length === 1 ? 'it' : 'them'} before sending. For the person's first name use <code>{'{{first_name}}'}</code> or <code>{'{{ customer.firstName }}'}</code>.</div>}
+      {cantFill.length > otherUnfilled.length && (
+        <div className="error small composer-vars">
+          {bookingId || customerId ? ((bookingId ? linked : nextBooking).isLoading ? 'Looking up the booking…' : bookingId ? "Couldn't read the linked booking's date: type the date and time instead." : 'They have no upcoming booking: type the date and time instead.') : 'No booking to take the date and time from: link a booking to this conversation, or type them instead.'}
+        </div>
+      )}
+      {otherUnfilled.length > 0 && <div className="error small composer-vars">{otherUnfilled.join(', ')} {otherUnfilled.length === 1 ? "isn't a variable the portal can fill in" : "aren't variables the portal can fill in"}: replace {otherUnfilled.length === 1 ? 'it' : 'them'} before sending. For the person's first name use <code>{'{{first_name}}'}</code> or <code>{'{{ customer.firstName }}'}</code>.</div>}
       <input ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
       <input ref={imagePicker} type="file" accept={NOTE_IMAGE_TYPES.join(',')} multiple hidden onChange={(e) => { addNoteImages(e.target.files); e.target.value = ''; }} />
       {mode === 'note' && (noteImages.length > 0 || imageNote) && (
@@ -1242,12 +1291,48 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
       {dragging && (mode === 'note'
         ? <div className="composer-drop" aria-hidden="true"><Icon name="image" size={22} /><b>Drop to add to the note</b><span>Pictures only, up to {NOTE_IMAGES_MAX}; only your team sees them</span></div>
         : <div className="composer-drop" aria-hidden="true"><Icon name="clip" size={22} /><b>Drop to attach</b><span>{channel === 'email' ? 'Up to 10 files, 18 MB together' : 'The reply will be sent as an email'}</span></div>)}
+      {mode === 'reply' && showReplies && (
+        <div className="replies-pop" role="dialog" aria-label="Saved replies">
+          <input
+            type="search"
+            autoFocus
+            placeholder="Search saved replies by name, folder or text…"
+            aria-label="Search saved replies"
+            value={replyQ}
+            onChange={(e) => setReplyQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { e.preventDefault(); setShowReplies(false); area.current?.focus(); }
+              if (e.key === 'Enter' && replyList[0]) { e.preventDefault(); pickAtCursor(replyList[0].body); }
+            }}
+          />
+          <div className="replies-list">
+            {(replyQ.trim() ? [[null, replyList] as const] : groupByFolder(replyList)).map(([folder, rows]) => (
+              <div key={folder || '-'}>
+                {!replyQ.trim() && <div className="replies-folder small muted">{folder || 'No folder'}</div>}
+                {rows.map((x) => (
+                  <button key={x.id} type="button" className="replies-item" onClick={() => pickAtCursor(x.body)} title={fillTemplate(x.body, vars)}>
+                    <span><b>{x.title}</b> <span className="muted small">/{x.shortcut}{replyQ.trim() && x.folder ? ` · ${x.folder}` : ''}</span></span>
+                    <span className="muted small replies-preview">{x.body}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+            {!replyList.length && <p className="muted small">{replyQ ? 'Nothing matches.' : `No saved replies for ${CHANNEL_LABEL[channel].toLowerCase()} yet.`} <Link to="/inbox-settings?tab=canned">Add one</Link></p>}
+          </div>
+        </div>
+      )}
       <div className="composer-foot">
         {mode === 'reply' && !attachLocked && (
           <button type="button" className="composer-attach" onClick={() => picker.current?.click()} title="Attach files (or drop them here, or paste a screenshot)" aria-label="Attach files">
             <Icon name="clip" size={18} />
             <span className="composer-attach-label">Attach</span>
             {files.length > 0 && <span className="composer-attach-count">{files.length}</span>}
+          </button>
+        )}
+        {mode === 'reply' && (
+          <button type="button" className={showReplies ? 'composer-attach active' : 'composer-attach'} onMouseDown={(e) => e.preventDefault()} onClick={openReplies} title="Saved replies (or type / in the message)" aria-label="Saved replies" aria-expanded={showReplies}>
+            <Icon name="note" size={18} />
+            <span className="composer-attach-label">Saved replies</span>
           </button>
         )}
         {mode === 'note' && (
