@@ -302,6 +302,9 @@ const SETTING_LABEL: Record<string, string> = {
   require_disposition: 'ask for reason and outcome',
   alert_on_long_away: 'alert on long statuses',
   settings_editors: 'who can change settings',
+  stall_alert_count: 'Unassigned alert: how many',
+  stall_alert_minutes: 'Unassigned alert: waiting over',
+  stall_alert_every_minutes: 'Unassigned alert: repeat every',
 };
 const QUEUE_FIELD: Record<string, string> = { routing_mode: 'routing', default_sla_id: 'reply target', schedule_id: 'hours', overflow_minutes: 'overflow time', overflow_queue_id: 'overflow queue', priority_boost: 'priority', restricted: 'private', name: 'name', description: 'description' };
 

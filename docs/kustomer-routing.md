@@ -189,3 +189,31 @@ in is left as they are.
 The migration writes the old rule list and old teams (members and queues) to the change
 history (`audit_log`, actions `rules.replaced` and `teams.replaced`, `detail.before`),
 visible to supervisors at `/api/audit?object_type=routing_rules` and `?object_type=teams`.
+
+## When nothing is being assigned
+
+Routing gives a waiting (open, unassigned) conversation to someone who is **Available**, **works its
+queue** (on a team that works it, or added to it directly) and is **under their limit**. It tries when
+the message arrives and again on every worker run (about once a minute). The **Unassigned** view
+shows every queue you can see, including queues you don't work, so a conversation can sit there
+while you are Available: it is waiting for someone who works *its* queue.
+
+**Supervisor › Routing check** (`GET /api/supervisor/routing`, `server/src/inbox/routing-health.js`)
+says why each waiting conversation isn't assigned:
+
+| Reason | What to do |
+| --- | --- |
+| Nobody works this queue | Add a team (or a person) to the queue in Support settings → Teams / Agents |
+| Nobody Available on this queue | Someone who works it sets Available |
+| Everyone Available is at their limit | Close or hand back work, or raise the limit (Agents tab) |
+| Manual queue | Someone takes it by hand, or change the queue's routing |
+| Put back by the only person Available | Unassign doesn't hand it straight back; someone else takes it |
+| No queue | The worker puts it in Default Queue on its next run |
+
+It also lists each person with their status, open / limit and the queues they get work from.
+
+**Stall alert.** When 10 or more conversations have waited over 15 minutes while someone is
+Available, supervisors and admins get a notification (linking to the Routing check, at most once an
+hour) and the server logs `routing stalled` with the reasons. The three numbers are in Support
+settings → Routing policies (`stall_alert_count`, `stall_alert_minutes`,
+`stall_alert_every_minutes`; a count of 0 turns it off).

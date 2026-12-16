@@ -78,6 +78,10 @@ export interface WorkspaceSettings {
   settings_editors: SettingsEditors;
   email_from_name: string;
   sms_opener: string;
+  /** Unassigned stall alert: how many waiting, over how many minutes, repeated at most every N minutes (0 = off). */
+  stall_alert_count: number;
+  stall_alert_minutes: number;
+  stall_alert_every_minutes: number;
 }
 export type SettingsEditors = 'everyone' | 'supervisors' | 'admins';
 
@@ -849,6 +853,8 @@ export const inbox = {
   search: (q: string) => call<{ contacts: (Pick<Contact, 'id' | 'name' | 'roles' | 'l27_customer_id' | 'l27_team_id'> & { identities: string | null })[]; conversations: { id: number; channel: Channel; status: Status; subject: string | null; contact_name: string | null; snippet: string | null; last_message_at: string }[] }>('GET', `/search${qs({ q })}`),
   notifications: () => call<Notification[]>('GET', '/notifications'),
   readNotifications: () => call<void>('POST', '/notifications/read'),
+  /** Why each waiting conversation isn't assigned, and who works which queue (supervisors and admins). */
+  routingCheck: () => call<RoutingCheck>('GET', '/supervisor/routing'),
   supervisor: () => call<{ queues: { id: number; name: string; slug: string; open: number; unassigned: number; breached: number; oldest_waiting: string | null; done_today: number }[]; agents: { id: number; name: string | null; email: string; presence: Presence; role: string; open: number; breached: number; done_today: number; status_id: number | null; status: string | null; status_kind: StatusKind | null; status_color: string | null; status_max: number | null; status_since: string | null; away_minutes_today: number }[]; first_response: { median_minutes: number | null; n: number } }>('GET', '/supervisor'),
   rules: () => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('GET', '/admin/rules'),
   saveRules: (rules: Rule[]) => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('PUT', '/admin/rules', { rules }),
@@ -865,3 +871,13 @@ export const inbox = {
   rememberCallerChoice: (phone: string, customerId: number) => call<{ saved: boolean }>('PUT', '/caller-choice', { phone, l27_customer_id: customerId }),
   lookup: (kind: 'phone' | 'email', value: string, simulated = false) => call<{ contacts: Contact[]; open: { id: number; channel: Channel; subject: string | null }[]; l27: { name: string; roles: Role[]; l27_customer_id?: number | null; l27_team_id?: number | null } | null }>('GET', `/lookup${qs({ kind, value, ...(simulated ? { simulated: '1' } : {}) })}`),
 };
+
+export type RoutingReason = 'no_queue' | 'manual_queue' | 'no_members' | 'nobody_available' | 'all_full' | 'only_returner' | 'assignable';
+export interface RoutingCheck {
+  waiting: number;
+  reasons: Partial<Record<RoutingReason, number>>;
+  no_queue: number;
+  queues: { id: number; name: string; routing_mode: string; waiting: number; members: number; available: number; with_room: number; reasons: Partial<Record<RoutingReason, number>> }[];
+  agents: { id: number; name: string; status: string | null; available: boolean; load: number; limit: number; room: number; queues: string[] }[];
+  conversations: { id: number; channel: string; queue: string | null; waiting_since: string; sla_due_at: string | null; reason: RoutingReason; why: string }[];
+}
