@@ -434,7 +434,9 @@ export async function autoAssign(q, conv) {
 // l27Shared: Launch27 customer ids that share the sender's number (the lookup couldn't tell
 // which one it is). The sender gets their own contact, not linked to any of them, and the
 // conversation notes the ids so an agent can link the right one.
-export async function ingestInbound(q, input, { lookup = null, now = new Date(), l27Shared = null } = {}) {
+// handledBy (calls): the agent who answered the call. The conversation is theirs, whoever had it.
+// urgent (calls): a missed call. Top priority; an owner who isn't available loses it to the queue.
+export async function ingestInbound(q, input, { lookup = null, now = new Date(), l27Shared = null, handledBy = null, urgent = false } = {}) {
   const channel = input.channel;
   if (!['email', 'sms', 'voice', 'chat'].includes(channel)) throw new InboxError(400, `Unknown channel: ${channel}`);
   if (input.external_id) {
@@ -545,9 +547,22 @@ export async function ingestInbound(q, input, { lookup = null, now = new Date(),
   );
 
   // 6. Hand it to someone
+  if (urgent) conv = await one(q, 'UPDATE conversations SET priority = 5 WHERE id = $1 RETURNING *', [conv.id]);
   if (conv.status === 'open') {
-    if (conv.owner_id) await notify(q, conv.owner_id, 'reply', conv.id, `New ${channel} from ${contact?.name || from}`);
-    else conv = await autoAssign(q, conv);
+    if (handledBy) conv = await giveToCaller(q, conv, handledBy, 'took the call');
+    else {
+      if (urgent && conv.owner_id) {
+        // A missed call needs a call back now: if its owner isn't available, the next person is.
+        const ownerId = conv.owner_id;
+        const owner = await one(q, 'SELECT name, email, presence FROM users WHERE id = $1', [ownerId]);
+        if (owner?.presence !== 'available') {
+          conv = await one(q, 'UPDATE conversations SET owner_id = NULL, updated_at = now() WHERE id = $1 RETURNING *', [conv.id]);
+          await event(q, conv.id, `Returned to the queue: missed call, ${owner?.name || owner?.email || 'the owner'} is not available`, { type: 'assigned', from: ownerId, to: null, by: 'missed_call' });
+        }
+      }
+      if (conv.owner_id) await notify(q, conv.owner_id, 'reply', conv.id, `New ${channel} from ${contact?.name || from}`);
+      else conv = await autoAssign(q, conv);
+    }
   }
   return { conversationId: conv.id, messageId: msg.id, isNew, reopened, contactId: contact?.id ?? null };
 }
@@ -610,6 +625,18 @@ async function findThreadRow(q, { channel, from, to, contactId, threadKey, refer
 }
 
 // ---------- calls (RingCentral widget events) ----------
+
+// The agent who answered or made a call owns the conversation, even when someone else had it
+// (they are told). Calls are logged by the agent's own phone in the portal, so we know who.
+async function giveToCaller(q, conv, user, why) {
+  if (Number(conv.owner_id) === Number(user.id)) return conv;
+  const before = conv.owner_id;
+  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [conv.id, user.id]);
+  const who = user.name || user.email;
+  await event(q, conv.id, `Assigned to ${who} (${why})`, { type: 'assigned', from: before ?? null, to: user.id, by: user.id, reason: why }, user.id);
+  if (before) await notify(q, before, 'assigned', conv.id, `${who} ${why} with this person, so the conversation is theirs now`);
+  return updated;
+}
 
 // "Outbound call to Jane Smith, answered, 4 min": the line in the thread and on the card.
 // An outbound call names who was called.
@@ -681,16 +708,18 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
   }
   if (direction === 'in') {
     const summary = callSummary(direction, call);
-    const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now });
+    const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now, handledBy: !missed && user ? user : null, urgent: missed });
     await q.query("UPDATE messages SET kind = 'call', meta = meta || $2::jsonb WHERE id = $1", [res.messageId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, agent_id: user?.id })]);
     if (!missed && user) {
-      // Answered: the agent who took it owns it and the SLA clock stops.
-      await q.query("UPDATE conversations SET owner_id = COALESCE(owner_id, $2), awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1", [res.conversationId, user.id]);
+      // Answered: the agent who took it owns it (ingestInbound gave it to them) and the SLA clock stops.
+      await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1', [res.conversationId]);
     } else if (missed) {
       const voice = await one(q, "SELECT id FROM sla_policies WHERE slug = 'voice'");
       const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [res.conversationId]);
-      if (voice && !conv.sla_due_at) {
-        await q.query('UPDATE conversations SET sla_policy_id = $2, sla_due_at = $3 WHERE id = $1', [conv.id, voice.id, await slaDue(q, voice.id, new Date(call.started_at || now))]);
+      // The callback target; a reply target already due sooner stays.
+      const due = voice ? await slaDue(q, voice.id, new Date(call.started_at || now)) : null;
+      if (due && (!conv.sla_due_at || new Date(conv.sla_due_at) > due)) {
+        await q.query('UPDATE conversations SET sla_policy_id = $2, sla_due_at = $3 WHERE id = $1', [conv.id, voice.id, due]);
       }
     }
     return res;
@@ -706,6 +735,9 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
   if (!conv) {
     const ops = await one(q, "SELECT id FROM queues WHERE slug = 'operations'");
     conv = await one(q, "INSERT INTO conversations (contact_id, channel, our_identity, their_identity, queue_id, owner_id, routed_by) VALUES ($1,'voice',$2,$3,$4,$5,'Outbound call') RETURNING *", [contact.id, normalizePhone(ours), phone, ops?.id, user?.id ?? null]);
+  } else if (user) {
+    // Whoever calls the person (a call back included) owns their conversation.
+    conv = await giveToCaller(q, conv, user, 'made the call');
   }
   const msg = await one(
     q,
