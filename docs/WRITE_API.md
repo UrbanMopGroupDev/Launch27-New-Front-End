@@ -82,6 +82,14 @@ of a recurring series. `POST /v1/staff/bookings/:id/restore` undoes it (not yet 
 
 Returns the full customer.
 
+## Tip: `PUT /v1/staff/bookings/:id/tip`
+
+Body `{ "tip": 15 }` (dollars; 0 removes the tip), as Launch27's staff app sends it (`SaveTipService`:
+the amount must be a number 0 or more). Answers with the booking (`summary.tip`). Used by the
+booking page's Tip, which reads the booking back to check the amount (docs/booking-changes.md › Tips).
+Built from Launch27's own code; the first live save is the first live test, and the read-back says
+plainly if Launch27 holds another amount.
+
 ## Not yet tested
 
 Defined in the admin app, same pattern (see `docs/API.md` for the read side):
@@ -90,7 +98,7 @@ Defined in the admin app, same pattern (see `docs/API.md` for the read side):
 | --- | --- |
 | Assign cleaners | `POST /v1/staff/bookings/assign/teams` |
 | Complete, restore | `POST /v1/staff/bookings/:id/complete`, `/restore` |
-| Charge, tip, late-cancel fee | `POST /v1/staff/bookings/:id/charges`, `PUT …/tip`, `PUT …/cancellation_fee` |
+| Charge, late-cancel fee | `POST /v1/staff/bookings/:id/charges`, `PUT …/cancellation_fee` |
 | Edit this and future bookings in a series | `POST /v1/staff/bookings/:id/future` |
 | Cleaner availability (a date, time off) | `POST /v1/staff/teams/:id/availability` with dated rows |
 | Cleaner usual weekly hours (Default availability) | `POST /v1/staff/teams/:id/availability` with weekly rows (`date: null`). **Guarded**: refused against the live Launch27 until checked against a recording; see below |

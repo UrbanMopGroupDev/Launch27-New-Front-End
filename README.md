@@ -35,7 +35,7 @@ real messages; only production touches the real Launch27.
 | [docs/late-alerts.md](docs/late-alerts.md) | Late / not checked in: what is flagged on Dispatch and Time tracking, how often it is read, the optional Slack post |
 | [docs/deployment.md](docs/deployment.md) | Branch flow, CI/CD, QA approval, GitHub + Railway settings, rollback, domains |
 | [docs/database.md](docs/database.md) | Migrations, failed-migration plan, indexing, backups, restore |
-| [docs/booking-changes.md](docs/booking-changes.md) | Booking page › Changes: who did what to a booking, what is listed, and what Launch27's own Changes list still needs |
+| [docs/booking-changes.md](docs/booking-changes.md) | Booking page › Changes: who did what to a booking, with Launch27's own Changes list; Tip: add, change or remove a tip in Launch27 (your own login), checked after saving |
 | [docs/security.md](docs/security.md) | Secrets, sessions, least privilege, log redaction |
 | [docs/email.md](docs/email.md) | Email channel: Gmail setup, threading, sandbox in dev/QA, troubleshooting |
 | [docs/time-off.md](docs/time-off.md) | Cleaner report › Reliability: time off in days and notice in days, what counts and where it comes from |
