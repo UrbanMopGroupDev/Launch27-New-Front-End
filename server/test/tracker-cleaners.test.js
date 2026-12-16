@@ -141,7 +141,7 @@ describe('Several cleaners on one complaint', () => {
       const [a, b, c] = teams;
       const names = [a, b, c].map(cleanerTitle);
 
-      const made = await call('/api/tracker/complaints', 'POST', { title: 'Missed Areas : two cleaners', cleaners: [{ id: a.id, name: 'Not This Name' }, { id: b.id }] });
+      const made = await call('/api/tracker/complaints', 'POST', { title: 'Missed Areas : two cleaners', customer_name: 'Ada Example', complaint_notes: 'Missed the kitchen', complaint_type: 'Quality of Cleaning', cleaners: [{ id: a.id, name: 'Not This Name' }, { id: b.id }] });
       assert.equal(made.status, 201);
       assert.deepEqual(made.body.record.cleaners, [{ id: a.id, name: names[0] }, { id: b.id, name: names[1] }]);
       assert.equal(made.body.record.cleaner_name, `${names[0]}, ${names[1]}`);
