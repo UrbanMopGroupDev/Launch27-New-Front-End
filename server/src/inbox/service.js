@@ -10,6 +10,8 @@ import { signatureHtml, signatureText } from './email/signature.js';
 import { formatEmailBody } from './email/format.js';
 import { fillTemplate, templateVars } from './templates.js';
 import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
+import { holdOutbound } from './outbox.js';
+import { checkStall } from './routing-health.js';
 
 const DAY = 24 * 3600_000;
 export const REOPEN_WINDOW = { email: 14 * DAY, sms: 2 * DAY, voice: 2 * DAY, chat: 2 * DAY };
@@ -819,7 +821,11 @@ export async function signatureFor(q, user) {
 }
 
 // cc (email): more addresses to copy, each checked.
-export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [] }, { connectors = {} } = {}) {
+// holdMs: wait this long before it goes (docs/inbox-undo-send.md). The staff routes always pass the 60 s hold: the
+// message is saved as "scheduled" and the outbox sends it when the time is up, unless someone unsends it first.
+// 0 sends at once (this function's own tests).
+export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [] }, { connectors = {}, holdMs = 0, now = new Date() } = {}) {
+  const typedText = body;
   const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [convId]);
   if (!conv) throw new InboxError(404, 'Conversation not found');
   // The composer sends one key per message: a repeated request returns the first one, unsent again.
@@ -879,6 +885,26 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
     body = sig ? `${formatted.text}\n\n${signatureText(sig)}` : formatted.text;
     fromName = (await getSettings(q)).email_from_name || null;
   }
+  const outgoing = { channel: ch, from: fromId, to: target, cc: copies, subject: emailSubject, body, html, fromName, thread, attachments: files };
+  const keep = { attachments: files.length ? files.map((f) => ({ filename: f.filename, type: f.type, size: f.data.length })) : undefined, cc: copies.length ? copies : undefined };
+  if (holdMs > 0) {
+    // Held: saved now (the key's unique index stops a second copy), sent by the outbox when the time is up. The reply
+    // box is cleared (the text left it); everything that counts it as a reply (SLA, last message, the thread's
+    // subject) happens when it actually goes.
+    const sendAt = new Date(now.getTime() + holdMs);
+    const held = await one(
+      q,
+      `INSERT INTO messages (conversation_id, kind, direction, channel, from_addr, to_addr, subject, body, author_id, delivery_state, meta)
+       VALUES ($1,'message','out',$2,$3,$4,$5,$6,$7,'scheduled',$8::jsonb)
+       ON CONFLICT (conversation_id, (meta->>'idempotency_key')) WHERE meta ? 'idempotency_key' DO NOTHING RETURNING *`,
+      [convId, ch, fromId, target, emailSubject, body, user.id, json({ ...keep, ...(key ? { idempotency_key: key } : {}), send_at: sendAt.toISOString(), typed: String(typedText).slice(0, 20_000) })],
+    );
+    if (!held) return one(q, "SELECT * FROM messages WHERE conversation_id = $1 AND meta->>'idempotency_key' = $2", [convId, key]);
+    await holdOutbound(q, { messageId: held.id, sendAt, kind: 'reply', payload: outgoing });
+    await q.query('UPDATE conversations SET draft = NULL, draft_at = NULL, updated_at = now() WHERE id = $1', [convId]);
+    await audit(q, user.id, 'message.scheduled', 'conversation', convId, { message_id: held.id, channel: ch, to: target, send_at: sendAt.toISOString() });
+    return held;
+  }
   // Saved first as "sending" (the key's unique index stops a second copy), then handed to the
   // provider; it only shows as sent once the provider has accepted it.
   const reserved = await one(
@@ -889,26 +915,42 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
     [convId, ch, fromId, target, emailSubject, body, user.id, json(key ? { idempotency_key: key } : {})],
   );
   if (!reserved) return one(q, "SELECT * FROM messages WHERE conversation_id = $1 AND meta->>'idempotency_key' = $2", [convId, key]);
-  const result = await sendOutbound({ channel: ch, from: fromId, to: target, cc: copies, subject: emailSubject, body, html, fromName, thread, attachments: files }, connectors);
+  const result = await sendOutbound(outgoing, connectors);
   // The sent email's Gmail id and mailbox, so its files can be downloaded later like received ones.
   const msg = await one(
     q,
     `UPDATE messages SET delivery_state = $2, external_id = $3, meta = meta || $4::jsonb WHERE id = $1 RETURNING *`,
-    [reserved.id, result.state, result.external_id || null, json({ provider: result.provider, note: result.note, message_id: result.message_id || undefined, mailbox: result.mailbox || undefined, gmail_id: result.provider === 'gmail' ? result.provider_id || undefined : undefined, attachments: files.length ? files.map((f) => ({ filename: f.filename, type: f.type, size: f.data.length })) : undefined, cc: copies.length ? copies : undefined })],
+    [reserved.id, result.state, result.external_id || null, json({ ...resultMeta(result), ...keep })],
   );
+  await afterReplySent(q, msg, result);
+  return msg;
+}
+
+/** What a send result adds to the message's meta. */
+export const resultMeta = (result) => ({ provider: result.provider, note: result.note, message_id: result.message_id || undefined, mailbox: result.mailbox || undefined, gmail_id: result.provider === 'gmail' ? result.provider_id || undefined : undefined });
+
+/**
+ * A reply has gone (or was tried): the conversation counts it. Run when it is sent at once, and by the outbox when a
+ * held one goes (clearDraft false: whatever was typed since stays in the box). msg: the message row (its state already
+ * set); result: what sendOutbound answered.
+ */
+export async function afterReplySent(q, msg, result, { clearDraft = true } = {}) {
+  const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [msg.conversation_id]);
+  if (!conv) return;
+  const ch = msg.channel;
   // The first email in a conversation names its subject and Gmail thread, so replies find it.
   if (ch === 'email' && conv.channel === 'email') {
-    await q.query('UPDATE conversations SET subject = COALESCE(subject, $2), thread_key = COALESCE(thread_key, $3) WHERE id = $1', [convId, emailSubject, result.thread_key || null]);
+    await q.query('UPDATE conversations SET subject = COALESCE(subject, $2), thread_key = COALESCE(thread_key, $3) WHERE id = $1', [conv.id, msg.subject, result.thread_key || null]);
   }
   await q.query(
     `UPDATE conversations SET first_response_at = COALESCE(first_response_at, now()), awaiting_reply_since = NULL,
-            sla_due_at = NULL, sla_warned_at = NULL, last_message_at = now(), last_preview = $2, draft = NULL, draft_at = NULL,
-            owner_id = CASE WHEN $4 THEN COALESCE(owner_id, $3) ELSE owner_id END, status = CASE WHEN status = 'snoozed' THEN 'open' ELSE status END, updated_at = now()
+            sla_due_at = NULL, sla_warned_at = NULL, last_message_at = now(), last_preview = $2,
+            draft = CASE WHEN $5 THEN NULL ELSE draft END, draft_at = CASE WHEN $5 THEN NULL ELSE draft_at END,
+            owner_id = CASE WHEN $4 AND $3::bigint IS NOT NULL THEN COALESCE(owner_id, $3) ELSE owner_id END, status = CASE WHEN status = 'snoozed' THEN 'open' ELSE status END, updated_at = now()
      WHERE id = $1`,
-    [convId, body.slice(0, 160), user.id, (await getSettings(q)).assign_on_reply],
+    [conv.id, String(msg.body || '').slice(0, 160), msg.author_id ?? null, (await getSettings(q)).assign_on_reply, clearDraft],
   );
-  await audit(q, user.id, 'message.sent', 'conversation', convId, { message_id: msg.id, channel: ch, to: target, state: result.state });
-  return msg;
+  await audit(q, msg.author_id, 'message.sent', 'conversation', conv.id, { message_id: msg.id, channel: ch, to: msg.to_addr, state: result.state });
 }
 
 // @mentions: @jane matches jane@urbanmop.ca or a user named Jane; @operations notifies a queue's members.
@@ -1286,7 +1328,13 @@ export async function setPresence(q, user, presence) {
 
 // ---------- background tick: snoozes and SLA alarms ----------
 
-export async function tick(q, now = new Date()) {
+// When the routing stall alert last went out (one server process).
+let lastStallAlertAt = null;
+export function resetStallAlert() {
+  lastStallAlertAt = null;
+}
+
+export async function tick(q, now = new Date(), { log = null } = {}) {
   const woke = await many(q, "UPDATE conversations SET status = 'open', snooze_until = NULL, updated_at = now() WHERE status = 'snoozed' AND snooze_until <= $1 RETURNING *", [now]);
   for (const c of woke) {
     await event(q, c.id, 'Snooze ended', { type: 'woken' });
@@ -1317,6 +1365,17 @@ export async function tick(q, now = new Date()) {
     const targets = new Set([c.owner_id, ...(await supervisors(q)).map((s) => s.id)].filter(Boolean));
     for (const id of targets) await notify(q, id, 'sla_breach', c.id, 'A reply target was missed');
   }
+  // A waiting conversation with no queue is never looked at by routing (its queue was removed,
+  // or it was opened with none): it goes to the Default Queue so someone gets it.
+  const queueless = await many(
+    q,
+    `UPDATE conversations SET queue_id = (SELECT id FROM queues WHERE slug = 'fallback'), updated_at = now()
+     WHERE status = 'open' AND owner_id IS NULL AND queue_id IS NULL AND merged_into_id IS NULL
+       AND EXISTS (SELECT 1 FROM queues WHERE slug = 'fallback') RETURNING id`,
+  );
+  for (const c of queueless) await event(q, c.id, 'Put in Default Queue: it had no queue, so routing could not give it to anyone', { type: 'routed', rule: 'No queue' });
   const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors, assignWaiting });
-  return { woke: woke.length, warned: warn.length, breached: breached.length, ...wf };
+  const stall = await checkStall(q, { now, supervisors, log, lastAlertAt: lastStallAlertAt });
+  if (stall) lastStallAlertAt = now;
+  return { woke: woke.length, warned: warn.length, breached: breached.length, queueless: queueless.length, stalled: !!stall, ...wf };
 }

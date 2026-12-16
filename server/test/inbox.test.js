@@ -465,7 +465,8 @@ describe('/api end to end', () => {
   before(async () => {
     db = await openDb();
     await seed(db);
-    server = createApp(config, { fetchImpl, db }).listen(0);
+    // Sending at once: these tests are about sending itself; the 60 s hold has its own (inbox-undo-send.test.js).
+    server = createApp(config, { fetchImpl, db, sendHoldMs: 0 }).listen(0);
     base = `http://127.0.0.1:${server.address().port}`;
     const res = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@urbanmop.ca', password: 'x' }) });
     cookie = res.headers.get('set-cookie').split(';')[0];

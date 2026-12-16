@@ -182,7 +182,7 @@ the tracker is exactly as described above; nothing below applies.
 | Status rules, delete, restore | `server/src/tracker/service.js` |
 | Routes | `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore` |
 | Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
-| Table changes | `server/migrations/0069_complaint_delete.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
+| Table changes | `server/migrations/0071_complaint_delete.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
 | Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |
 
 **One status.** "Mark done" is gone. **Update status** asks one question:

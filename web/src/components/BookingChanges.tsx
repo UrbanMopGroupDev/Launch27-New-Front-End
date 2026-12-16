@@ -1,14 +1,18 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import type { Booking, BookingComment } from '../types';
+import { l27 } from '../api';
 import { fmtDateTime } from '../format';
 import { Icon } from './Icon';
-import { changeText, fetchBookingChanges, filterEvents, launch27Events, mergeEvents, outcomeLabel, sourceLabel, whoText, type ChangeEvent, type ChangeFilter } from '../lib/bookingChanges';
+import {
+  changeText, fetchBookingChanges, filterEvents, historyEvents, HISTORY_PAGE, launch27Events, mergeEvents, outcomeLabel, sourceLabel, whoText, withHistory,
+  type ChangeEvent, type ChangeFilter, type L27HistoryItem,
+} from '../lib/bookingChanges';
 
 const ICON: Record<string, 'calendar' | 'users' | 'close' | 'note' | 'sms' | 'email' | 'check' | 'money' | 'repeat' | 'file'> = {
   edit: 'calendar', moved: 'calendar', assign: 'users', cleaner_changed: 'users', cancel: 'close', cancelled: 'close', comment: 'note',
-  created: 'file', complete: 'check', restore: 'repeat', charge: 'money',
+  created: 'file', complete: 'check', restore: 'repeat', charge: 'money', tip: 'money',
 };
 const FILTERS: [ChangeFilter, string][] = [['all', 'Everything'], ['changes', 'Changes'], ['messages', 'Messages sent']];
 
@@ -16,7 +20,18 @@ const FILTERS: [ChangeFilter, string][] = [['all', 'Everything'], ['changes', 'C
 export function BookingChanges({ booking, comments }: { booking: Booking; comments: BookingComment[] | null | undefined }) {
   const [filter, setFilter] = useState<ChangeFilter>('all');
   const platform = useQuery({ queryKey: ['booking', String(booking.id), 'changes'], queryFn: () => fetchBookingChanges(booking.id), refetchInterval: 60_000 });
-  const all = mergeEvents(platform.data?.events || [], launch27Events(booking, comments));
+  // Launch27's own Changes list, read with the signed-in person's login, 50 at a time.
+  const history = useInfiniteQuery({
+    queryKey: ['booking', String(booking.id), 'l27-history'],
+    queryFn: ({ pageParam }) => l27<L27HistoryItem[]>(`/v1/staff/bookings/${booking.id}/history`, { offset: pageParam, limit: HISTORY_PAGE }).then((items) => ({ offset: pageParam, items: Array.isArray(items) ? items : [] })),
+    initialPageParam: 0,
+    getNextPageParam: (last) => (last.items.length < HISTORY_PAGE ? undefined : last.offset + HISTORY_PAGE),
+    retry: false,
+    refetchInterval: 60_000,
+  });
+  const fromHistory = (history.data?.pages || []).flatMap((p) => historyEvents(p.items, p.offset));
+  const bookingFacts = launch27Events(booking, comments);
+  const all = mergeEvents(platform.data?.events || [], history.data ? withHistory(bookingFacts, fromHistory) : bookingFacts);
   const events = filterEvents(all, filter);
   return (
     <section className="card story bk-changes">
@@ -30,14 +45,18 @@ export function BookingChanges({ booking, comments }: { booking: Booking; commen
         </div>
       </div>
       {platform.error && <div className="error">Couldn't load the platform's record: {(platform.error as Error).message}</div>}
-      {platform.isLoading && <div className="muted">Loading…</div>}
-      {!platform.isLoading && !events.length && <div className="muted">Nothing recorded{filter === 'all' ? '' : ' of this kind'}.</div>}
+      {(platform.isLoading || history.isLoading) && <div className="muted">Loading…</div>}
+      {!platform.isLoading && !history.isLoading && !events.length && <div className="muted">Nothing recorded{filter === 'all' ? '' : ' of this kind'}.</div>}
       {events.map((e) => <ChangeRow key={e.id} e={e} />)}
-      {platform.data && !platform.data.launch27_history.available && (
+      {history.hasNextPage && (
+        <button type="button" className="link small" disabled={history.isFetchingNextPage} onClick={() => history.fetchNextPage()}>
+          {history.isFetchingNextPage ? 'Loading…' : 'Load older changes from Launch27'}
+        </button>
+      )}
+      {history.error && (
         <p className="bk-changes-note small">
-          <Icon name="alert" /> <span><b>Not everything Launch27 knows is here yet.</b> Listed: everything done from this platform, who created and cancelled the booking, its comments, and date, time or cleaner
-          changes made in Launch27 (seen within a few minutes, without who made them). Other edits made directly in Launch27, and the emails and texts Launch27 itself sent, are still only in
-          Launch27's Changes tab.</span>
+          <Icon name="alert" /> <span><b>Launch27's own Changes list couldn't be read</b> ({(history.error as Error).message}). Listed: everything done from this platform, who created and cancelled the booking,
+          its comments, and date, time or cleaner changes made in Launch27. Other edits made directly in Launch27 (such as a tip a client added) are in Launch27's Changes tab.</span>
         </p>
       )}
     </section>
@@ -59,8 +78,8 @@ function ChangeRow({ e }: { e: ChangeEvent }) {
           {bad && <span className="chip neg">{bad}</span>}
         </div>
         {e.detail && <div className="small pre">{e.detail}</div>}
-        {e.changes.map((c) => (
-          <div key={c.field} className="small bk-change-line">
+        {e.changes.map((c, i) => (
+          <div key={`${c.field}-${i}`} className="small bk-change-line">
             <span className="muted">{c.field}:</span> {c.from !== undefined && <><span className="was">{c.from}</span> → </>}<b title={changeText(c)}>{c.to}</b>
           </div>
         ))}

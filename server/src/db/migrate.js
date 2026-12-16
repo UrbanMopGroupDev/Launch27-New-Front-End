@@ -49,10 +49,10 @@ async function ensureTable(db) {
 }
 
 // Migrations given a new number after they had applied somewhere: old name -> new name. Two
-// branches once both added a 0063; the one not in production moved to 0069 (same SQL). A
+// branches once both added a 0063; the one not in production moved to 0071 (same SQL). A
 // database that recorded the old number has its record moved to the new one, only when the
 // file's checksum is the one recorded, so the record always describes the same SQL.
-export const RENUMBERED = { '0063_complaint_delete': '0069_complaint_delete' };
+export const RENUMBERED = { '0063_complaint_delete': '0071_complaint_delete' };
 
 async function followRenumbered(db, migrations) {
   for (const [from, to] of Object.entries(RENUMBERED)) {
