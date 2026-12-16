@@ -4,8 +4,9 @@
 //   2. Changes the planner noticed in Launch27 between two reads (schedule_changes: moved,
 //      cleaner changed, cancelled): what it was and what it became. Who made them is not known.
 //   3. Texts and emails sent from the platform in a conversation linked to the booking.
-// Read only. Nothing here calls Launch27. Launch27's own Changes list has no recorded endpoint
-// yet (docs/booking-changes.md), so `launch27_history.available` is false and the page says so.
+// Read only. Nothing here calls Launch27. Launch27's own Changes list
+// (GET /v1/staff/bookings/:id/history) is read by the booking page with the signed-in person's
+// own login and merged in there (docs/booking-changes.md).
 // The booking's own facts (created by, cancelled by, comments) are added by the page, which
 // already has the booking loaded.
 
@@ -75,7 +76,13 @@ export function describeWrite(row, { prev = null, teamName = (id) => `Cleaner #$
   if (tail === 'complete') return { kind: 'complete', what: 'Marked complete', changes: [] };
   if (tail === 'comments') return { kind: 'comment', what: m === 'DELETE' ? 'Comment removed' : 'Comment added', changes: [] };
   if (tail === 'charges') return { kind: 'charge', what: 'Charge made', changes: [] };
-  if (tail === 'tip') return { kind: 'charge', what: 'Tip changed', changes: [] };
+  if (tail === 'tip') {
+    // Launch27's tip request is { tip } (0 removes it). The amount before is in Launch27's own
+    // Changes list, which the booking page shows next to this line.
+    const tip = Number(req.tip);
+    if (!Number.isFinite(tip)) return { kind: 'charge', what: 'Tip changed', changes: [] };
+    return { kind: 'charge', what: tip > 0 ? 'Tip set' : 'Tip removed', changes: [{ field: 'Tip', to: `$${tip.toFixed(2)}` }] };
+  }
   if (tail === 'cancellation_fee') return { kind: 'charge', what: 'Cancellation fee changed', changes: [] };
   if ((tail === '' && m === 'PUT') || tail === 'future') {
     const series = tail === 'future' || req.is_mass_update === true;
@@ -87,6 +94,8 @@ export function describeWrite(row, { prev = null, teamName = (id) => `Cleaner #$
     } else {
       // The first edit from the platform: there is nothing to compare with, so say what was saved.
       changes = HEADLINE.filter((f) => now[f]).map((f) => ({ field: f, to: now[f] }));
+      // Money is always shown: a tip saved with the edit.
+      if (now.Tip && Number(now.Tip) > 0) changes.push({ field: 'Tip', to: `$${Number(now.Tip).toFixed(2)}` });
     }
     return { kind: 'edit', what: series ? 'Booking edited (this and the rest of the series)' : 'Booking edited', changes, compared: !!was };
   }
@@ -164,7 +173,7 @@ export function createBookingChanges({ db, schedule = null }) {
               c.id AS conversation_id, ct.name AS contact_name, ct.l27_team_id, ct.l27_customer_id
          FROM messages m JOIN conversations c ON c.id = m.conversation_id
          LEFT JOIN users u ON u.id = m.author_id LEFT JOIN contacts ct ON ct.id = c.contact_id
-        WHERE c.l27_booking_id = $1 AND m.kind = 'message' AND m.direction = 'out' ORDER BY m.created_at, m.id`, [id])).rows;
+        WHERE c.l27_booking_id = $1 AND m.kind = 'message' AND m.direction = 'out' AND COALESCE(m.delivery_state, '') <> 'cancelled' ORDER BY m.created_at, m.id`, [id])).rows;
     for (const m of sent) {
       const to = m.l27_team_id ? 'the cleaner' : m.l27_customer_id ? 'the customer' : 'a contact';
       const ch = m.channel === 'sms' ? 'Text' : m.channel === 'email' ? 'Email' : m.channel ? `${m.channel[0].toUpperCase()}${m.channel.slice(1)} message` : 'Message';
@@ -181,8 +190,9 @@ export function createBookingChanges({ db, schedule = null }) {
     events.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
     return {
       events,
-      // Launch27's own Changes list (every edit and every notification it sent) is not read yet.
-      launch27_history: { available: false, why: 'not_recorded' },
+      // Launch27's own Changes list is read by the booking page with the person's own login
+      // (GET /v1/staff/bookings/:id/history) and merged in there.
+      launch27_history: { available: true, read_by: 'browser' },
     };
   }
   return { list };

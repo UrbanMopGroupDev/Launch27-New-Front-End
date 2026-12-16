@@ -78,6 +78,10 @@ export interface WorkspaceSettings {
   settings_editors: SettingsEditors;
   email_from_name: string;
   sms_opener: string;
+  /** Unassigned stall alert: how many waiting, over how many minutes, repeated at most every N minutes (0 = off). */
+  stall_alert_count: number;
+  stall_alert_minutes: number;
+  stall_alert_every_minutes: number;
 }
 export type SettingsEditors = 'everyone' | 'supervisors' | 'admins';
 
@@ -328,6 +332,8 @@ export interface Contact {
 
 export type ContactConversation = NonNullable<Contact['conversations']>[number] & { owner_id?: number | null; owner_name?: string | null; queue_name?: string | null; snooze_until?: string | null; source?: string | null };
 export interface ConversationDetail {
+  /** The server's clock when this was read (the countdown on a message waiting to go follows it). */
+  server_time?: string;
   conversation: Conversation;
   messages: Message[];
   contact: Contact | null;
@@ -345,6 +351,8 @@ export interface Canned {
   title: string;
   body: string;
   channels: Channel[];
+  folder?: string | null;
+  source?: 'portal' | 'kustomer';
 }
 
 export type ChannelState = 'live' | 'sandbox' | 'not_connected';
@@ -602,6 +610,9 @@ export interface KustomerReviewCounts {
   by_match: Record<string, number>;
   set?: number;
 }
+export interface KustomerSavedReplyRow { kustomer_id: string; name: string; folder: string | null; channels: Channel[]; body?: string; unmapped: string[]; action: 'new' | 'update' | 'unchanged' | 'skip'; why: string | null; id: number | null; shortcut: string | null }
+export interface KustomerSavedRepliesCheck { source: 'kustomer' | 'synthetic'; total: number; new: number; update: number; unchanged: number; skip: number; fields: string[]; unmapped: { placeholder: string; replies: string[] }[]; rows: KustomerSavedReplyRow[] }
+export interface KustomerSavedRepliesImport { added: number; updated: number; unchanged: number; skipped: number; total: number; unmapped: { placeholder: string; replies: string[] }[] }
 export interface KustomerReviewCheck extends KustomerReviewCounts { waiting_people: { kustomer_customer_id: string; name: string | null; status: ReviewStatus }[] }
 export interface KustomerReviewRun {
   id: number;
@@ -784,6 +795,8 @@ export const inbox = {
   kustomerDryRun: () => call<KustomerDryRun>('POST', '/admin/kustomer/dry-runs'),
   kustomerMatches: (match: string | null, offset = 0) => call<{ run: KustomerDryRun | null; rows: KustomerMatch[] }>('GET', `/admin/kustomer/matches?limit=100&offset=${offset}${match ? `&match=${match}` : ''}`),
   kustomerConversations: (kid: string) => call<KustomerPlanConversation[]>('GET', `/admin/kustomer/customers/${encodeURIComponent(kid)}/conversations`),
+  kustomerSavedRepliesCheck: () => call<KustomerSavedRepliesCheck>('POST', '/admin/kustomer/saved-replies/check'),
+  kustomerSavedRepliesImport: () => call<KustomerSavedRepliesImport>('POST', '/admin/kustomer/saved-replies/import'),
   kustomerImport: () => call<KustomerImport>('POST', '/admin/kustomer/imports'),
   kustomerImportAction: (id: number, action: 'stop' | 'resume' | 'rollback') => call<KustomerImport>('POST', `/admin/kustomer/imports/${id}/${action}`),
   kustomerPurge: () => call<{ purged: boolean }>('POST', '/admin/kustomer/purge'),
@@ -809,6 +822,8 @@ export const inbox = {
   counts: () => call<Counts>('GET', '/counts'),
   list: (params: { view?: string; status?: string; channel?: string; role?: string; q?: string; contact_id?: number; booking_id?: number; sort?: 'newest' | 'oldest' | 'due'; since?: string }) => call<ConversationRow[]>('GET', `/conversations${qs(params)}`),
   get: (id: number) => call<ConversationDetail>('GET', `/conversations/${id}`),
+  // Undo send (docs/inbox-undo-send.md): cancel a message in its 60 s; answers with what was typed.
+  unsend: (id: number, messageId: number) => call<{ message: Message; typed: string | null }>('POST', `/conversations/${id}/messages/${messageId}/unsend`),
   reply: (id: number, body: { body: string; channel?: Channel; to?: string; subject?: string; from?: string; cc?: string[]; idempotency_key?: string; attachments?: { filename: string; type: string; data: string }[] }) => call<Message>('POST', `/conversations/${id}/messages`, body),
   note: (id: number, body: string, images?: { filename: string; type: string; data: string }[]) => call<Message>('POST', `/conversations/${id}/notes`, { body, images }),
   editNote: (id: number, noteId: number, body: string, pictures?: { add?: { filename: string; type: string; data: string }[]; remove?: number[] }) => call<Message>('PATCH', `/conversations/${id}/notes/${noteId}`, { body, add_images: pictures?.add, remove_images: pictures?.remove }),
@@ -849,6 +864,8 @@ export const inbox = {
   search: (q: string) => call<{ contacts: (Pick<Contact, 'id' | 'name' | 'roles' | 'l27_customer_id' | 'l27_team_id'> & { identities: string | null })[]; conversations: { id: number; channel: Channel; status: Status; subject: string | null; contact_name: string | null; snippet: string | null; last_message_at: string }[] }>('GET', `/search${qs({ q })}`),
   notifications: () => call<Notification[]>('GET', '/notifications'),
   readNotifications: () => call<void>('POST', '/notifications/read'),
+  /** Why each waiting conversation isn't assigned, and who works which queue (supervisors and admins). */
+  routingCheck: () => call<RoutingCheck>('GET', '/supervisor/routing'),
   supervisor: () => call<{ queues: { id: number; name: string; slug: string; open: number; unassigned: number; breached: number; oldest_waiting: string | null; done_today: number }[]; agents: { id: number; name: string | null; email: string; presence: Presence; role: string; open: number; breached: number; done_today: number; status_id: number | null; status: string | null; status_kind: StatusKind | null; status_color: string | null; status_max: number | null; status_since: string | null; away_minutes_today: number }[]; first_response: { median_minutes: number | null; n: number } }>('GET', '/supervisor'),
   rules: () => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('GET', '/admin/rules'),
   saveRules: (rules: Rule[]) => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('PUT', '/admin/rules', { rules }),
@@ -865,3 +882,13 @@ export const inbox = {
   rememberCallerChoice: (phone: string, customerId: number) => call<{ saved: boolean }>('PUT', '/caller-choice', { phone, l27_customer_id: customerId }),
   lookup: (kind: 'phone' | 'email', value: string, simulated = false) => call<{ contacts: Contact[]; open: { id: number; channel: Channel; subject: string | null }[]; l27: { name: string; roles: Role[]; l27_customer_id?: number | null; l27_team_id?: number | null } | null }>('GET', `/lookup${qs({ kind, value, ...(simulated ? { simulated: '1' } : {}) })}`),
 };
+
+export type RoutingReason = 'no_queue' | 'manual_queue' | 'no_members' | 'nobody_available' | 'all_full' | 'only_returner' | 'assignable';
+export interface RoutingCheck {
+  waiting: number;
+  reasons: Partial<Record<RoutingReason, number>>;
+  no_queue: number;
+  queues: { id: number; name: string; routing_mode: string; waiting: number; members: number; available: number; with_room: number; reasons: Partial<Record<RoutingReason, number>> }[];
+  agents: { id: number; name: string; status: string | null; available: boolean; load: number; limit: number; room: number; queues: string[] }[];
+  conversations: { id: number; channel: string; queue: string | null; waiting_since: string; sla_due_at: string | null; reason: RoutingReason; why: string }[];
+}

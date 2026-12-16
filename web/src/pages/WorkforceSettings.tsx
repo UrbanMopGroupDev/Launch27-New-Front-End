@@ -521,7 +521,7 @@ function ScheduleCard({ schedule, canEdit, isNew }: { schedule: Schedule; canEdi
 
 // ---------- Routing policies ----------
 
-const POLICIES: { key: keyof WorkspaceSettings; label: string; help: string; kind: 'bool' | 'minutes' | 'hours' }[] = [
+const POLICIES: { key: keyof WorkspaceSettings; label: string; help: string; kind: 'bool' | 'minutes' | 'hours' | 'conversations' }[] = [
   { key: 'offline_returns_work', label: 'Going offline hands work back', help: "An agent's open and snoozed conversations return to their queues when they go Offline (Kustomer's default).", kind: 'bool' },
   { key: 'auto_offline_idle_minutes', label: 'Set idle agents offline after', help: 'Agents whose app has been closed this long (e.g. left without signing out) switch to Offline and their work goes back to the queues. 0 turns it off.', kind: 'minutes' },
   { key: 'pull_waiting_on_available', label: 'Becoming available picks up waiting work', help: 'Switching to Available assigns unassigned conversations from your queues, most urgent first.', kind: 'bool' },
@@ -530,6 +530,9 @@ const POLICIES: { key: keyof WorkspaceSettings; label: string; help: string; kin
   { key: 'reopen_window_hours', label: 'Reopen window', help: 'How long after "done" a reply goes back to the same agent.', kind: 'hours' },
   { key: 'require_disposition', label: 'Ask for reason and outcome when marking done', help: 'Audience, reason and outcome are required before a conversation can be marked done.', kind: 'bool' },
   { key: 'alert_on_long_away', label: 'Tell supervisors when a status runs long', help: "Supervisors are notified once when someone passes a status's time limit (e.g. a 15-minute break).", kind: 'bool' },
+  { key: 'stall_alert_count', label: 'Tell supervisors when Unassigned piles up', help: 'When this many conversations wait unassigned while someone is Available, supervisors and admins are notified (Supervisor › Routing check says why). 0 turns it off.', kind: 'conversations' },
+  { key: 'stall_alert_minutes', label: 'Counting conversations waiting over', help: 'Only conversations waiting at least this long count toward the alert above.', kind: 'minutes' },
+  { key: 'stall_alert_every_minutes', label: 'Repeat the Unassigned alert at most every', help: 'While it stays piled up, the alert repeats no more often than this.', kind: 'minutes' },
 ];
 
 export function PoliciesSettings({ canEdit, isAdmin }: { canEdit: boolean; isAdmin: boolean }) {
