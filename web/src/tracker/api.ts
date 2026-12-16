@@ -18,6 +18,8 @@ export interface TrackerMeta {
   playbook: boolean;
   // Off: exactly Kustomer's tracker. On (TRACKER_EXTRAS): playbook card, What we did, credits, closing rules.
   extras: boolean;
+  // How long a deleted complaint can be restored (days).
+  restore_days?: number;
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
 // One complaint. The picklist and text fields are keyed by TrackerField.key.
@@ -42,6 +44,10 @@ export interface ComplaintRecord {
   conversation_subject?: string | null;
   conversation_channel?: string | null;
   cleaners?: ComplaintCleaner[];
+  // Set on a deleted complaint (only the Deleted view lists them).
+  deleted_at?: string | null;
+  deleted_by?: number | null;
+  deleted_by_name?: string | null;
   [field: string]: string | number | null | undefined | ComplaintCleaner[];
 }
 // A cleaner on a complaint: a Launch27 cleaner (id) or a name typed in that isn't linked (id null).
@@ -197,6 +203,8 @@ export const tracker = {
   patch: (id: number, body: ComplaintPatch) => call<ComplaintDetail>('PATCH', `/tracker/complaints/${id}`, body),
   bulk: (ids: number[], patch: ComplaintPatch) => call<{ updated: number }>('POST', '/tracker/complaints/bulk', { ids, patch }),
   comment: (id: number, body: string) => call<ComplaintComment>('POST', `/tracker/complaints/${id}/comments`, { body }),
+  remove: (id: number) => call<{ id: number; deleted: boolean }>('DELETE', `/tracker/complaints/${id}`),
+  restore: (id: number) => call<ComplaintDetail>('POST', `/tracker/complaints/${id}/restore`),
   forConversation: (id: number) => call<ConversationComplaints>('GET', `/tracker/conversations/${id}`),
   forContact: (id: number) => call<(Pick<ComplaintRecord, 'id' | 'title' | 'state' | 'created_at'> & { status: string | null; original_service_date: string | null })[]>('GET', `/tracker/contacts/${id}/complaints`),
   positive: () => call<PositiveFeedback[]>('GET', '/tracker/positive-feedback'),

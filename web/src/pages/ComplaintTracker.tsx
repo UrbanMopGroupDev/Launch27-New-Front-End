@@ -8,6 +8,7 @@ import { fmtDateTime } from '../format';
 import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
+import { DeleteDialog, DeletedBanner } from '../tracker/DeleteComplaint';
 import { tracker, cleanersOf, type ComplaintCleaner, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
@@ -86,6 +87,7 @@ function KustomerLoad({ meta }: { meta: TrackerMeta }) {
 function cell(r: ComplaintRecord, key: string) {
   const v = r[key];
   if (key === 'created_at') return fmtDateTime(r.created_at);
+  if (key === 'deleted_at') return v ? fmtDateTime(String(v)) : '—';
   if (key === 'ltv_of_client') return money(v);
   if (key === 'due_date' || key === 'original_service_date' || key === 'closed_date') return day(v);
   if (key === 'manager_impact_assessment') return v === null || v === undefined || v === '' ? '—' : money(String(v).replace(/[$,\s]/g, ''));
@@ -112,7 +114,10 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
   useEffect(() => setPicked(new Set()), [view.slug]);
   const rows = list.data?.rows || [];
   const portal = view.slug === 'um-portal-required';
-  const columns = useMemo(() => [...meta.columns, ...(view.columns || [])], [meta.columns, view.columns]);
+  // Deleted complaints can only be opened and restored, one at a time.
+  const selectable = view.slug !== 'deleted';
+  // The Deleted list leads with when and by whom; other views add their columns after Kustomer's.
+  const columns = useMemo(() => (view.slug === 'deleted' ? [...(view.columns || []), ...meta.columns] : [...meta.columns, ...(view.columns || [])]), [meta.columns, view.columns, view.slug]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (qq) => qq.queryKey[1] !== 'meta' });
   const bulk = useMutation({
     mutationFn: (patch: ComplaintPatch) => tracker.bulk([...picked], patch),
@@ -148,6 +153,7 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
         </div>
       </header>
       {creating && <NewComplaint onCancel={() => setCreating(false)} onMade={(id) => navigate(`/complaint-tracking/${id}`)} />}
+      {view.slug === 'deleted' && <p className="muted small">Deleted in the last {meta.restore_days ?? 30} days. Open one to see what it was and restore it (whoever deleted it, a supervisor or an admin).</p>}
       {picked.size > 0 && (
         <div className="ct-bulk actions">
           <b>{picked.size} selected</b>
@@ -168,7 +174,7 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
         <table className="ct-table">
           <thead>
             <tr>
-              <th className="ct-check"><input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((r) => r.id)))} /></th>
+              <th className="ct-check">{selectable && <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((r) => r.id)))} />}</th>
               {header('title', 'Complaint')}
               {portal && header('rating_days_left', 'Rating link')}
               {columns.map((c) => header(c.key, c.label))}
@@ -177,7 +183,7 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
           <tbody>
             {rows.map((r) => (
               <tr key={r.id} className={picked.has(r.id) ? 'picked' : undefined}>
-                <td className="ct-check"><input type="checkbox" aria-label={`Select ${r.title}`} checked={picked.has(r.id)} onChange={() => toggle(r.id)} /></td>
+                <td className="ct-check">{selectable && <input type="checkbox" aria-label={`Select ${r.title}`} checked={picked.has(r.id)} onChange={() => toggle(r.id)} />}</td>
                 <td>
                   <Link to={`/complaint-tracking/${r.id}`} className="ct-title">{r.title}</Link>
                   {r.state !== 'open' && <span className={`status-pill ${r.state}`}>{STATE_LABEL[r.state]}</span>}
@@ -776,14 +782,28 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   const detail = useQuery({ queryKey: ['tracker', 'record', id], queryFn: () => tracker.get(id) });
   const [snoozing, setSnoozing] = useState(false);
   const [until, setUntil] = useState('');
+  const [asking, setAsking] = useState<'delete' | null>(null);
+  const refreshLists = () => queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (q) => q.queryKey[1] === 'counts' || q.queryKey[1] === 'list' });
   const save = useMutation({
     mutationFn: (patch: ComplaintPatch) => tracker.patch(id, patch),
     onSuccess: (d) => {
       queryClient.setQueryData(['tracker', 'record', id], d);
-      queryClient.invalidateQueries({ queryKey: ['tracker'], predicate: (q) => q.queryKey[1] === 'counts' || q.queryKey[1] === 'list' });
+      refreshLists();
       setSnoozing(false);
     },
   });
+  const remove = useMutation({
+    mutationFn: () => tracker.remove(id),
+    onSuccess: () => {
+      setAsking(null);
+      queryClient.invalidateQueries({ queryKey: ['tracker', 'record', id] });
+      refreshLists();
+    },
+  });
+  const ask = (what: 'delete' | null) => {
+    remove.reset();
+    setAsking(what);
+  };
   const byPanel = useMemo(() => meta.panels.map((p) => ({ ...p, fields: meta.fields.filter((f) => f.panel === p.key) })), [meta]);
   // After a refused close, the fields it asked for are outlined until they're filled.
   const closeNeeds = save.error && /close/i.test((save.error as Error).message) && detail.data ? missingCloseKeys(detail.data.record) : [];
@@ -791,6 +811,8 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   if (detail.error || !detail.data) return <div className="error">{(detail.error as Error)?.message || 'Complaint not found'}</div>;
   const r = detail.data.record;
   const mine = me.data && r.assigned_user_id === me.data.id;
+  const deleted = !!r.deleted_at;
+  const lead = me.data?.role === 'admin' || me.data?.role === 'supervisor';
   const tomorrow9 = () => {
     const t = new Date();
     t.setDate(t.getDate() + 1);
@@ -802,10 +824,10 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
       <div className="crumbs small"><Link to="/complaint-tracking">Complaint Tracking</Link> / #{r.id}</div>
       <header className="ct-record-head">
         <div className="ct-record-title">
-          <TitleInput value={r.title} onSave={(title) => save.mutate({ title })} />
+          <TitleInput value={r.title} disabled={deleted} onSave={(title) => save.mutate({ title })} />
           <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>
         </div>
-        <div className="actions">
+        {!deleted && <div className="actions">
           {r.state !== 'done' && <button className="secondary" onClick={() => setSnoozing(!snoozing)}>Snooze</button>}
           {r.state !== 'done' ? <button onClick={() => save.mutate({ state: 'done' })}>Mark done</button> : <button className="secondary" onClick={() => save.mutate({ state: 'open' })}>Reopen</button>}
           {!mine && <button className="secondary" onClick={() => save.mutate({ assigned_user_id: 'me' })}>Assign to me</button>}
@@ -815,8 +837,11 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
               {meta.users.map((u) => <option key={u.id} value={u.id}>{u.name || u.email}</option>)}
             </select>
           </label>
-        </div>
+          <button className="link ct-delete" title={`For a complaint made by mistake or a duplicate. It can be restored for ${meta.restore_days ?? 30} days.`} onClick={() => ask('delete')}>Delete</button>
+        </div>}
       </header>
+      {deleted && <DeletedBanner record={r} days={meta.restore_days ?? 30} canRestore={lead || (!!me.data && Number(r.deleted_by) === me.data.id)} />}
+      {asking === 'delete' && <DeleteDialog record={r} days={meta.restore_days ?? 30} busy={remove.isPending} error={remove.error ? (remove.error as Error).message : null} onDelete={() => remove.mutate()} onClose={() => ask(null)} />}
       {snoozing && (
         <div className="inline-panel">
           <div className="actions">
@@ -838,10 +863,10 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {r.l27_booking_id ? <> · <Link to={`/bookings/${r.l27_booking_id}`}>Booking #{r.l27_booking_id}</Link></> : null}
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
-      <CustomerCard id={id} record={r} />
-      {meta.playbook && <WorkedBefore id={id} record={r} />}
-      {meta.extras && <LogDecision id={id} users={meta.users} />}
-      <div className="ct-panels">
+      {!deleted && <CustomerCard id={id} record={r} />}
+      {meta.playbook && !deleted && <WorkedBefore id={id} record={r} />}
+      {meta.extras && !deleted && <LogDecision id={id} users={meta.users} />}
+      <fieldset className="ct-panels" disabled={deleted}>
         {byPanel.map((p) => (
           <section key={p.key} className="card ct-panel">
             <h2>{p.label}</h2>
@@ -855,16 +880,16 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
             ))}
           </section>
         ))}
-      </div>
-      <Comments id={id} comments={detail.data.comments} users={meta.users} />
+      </fieldset>
+      {!deleted && <Comments id={id} comments={detail.data.comments} users={meta.users} />}
     </div>
   );
 }
 
-function TitleInput({ value, onSave }: { value: string; onSave: (v: string) => void }) {
+function TitleInput({ value, disabled = false, onSave }: { value: string; disabled?: boolean; onSave: (v: string) => void }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  return <input className="ct-title-input" aria-label="Title" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => (text.trim() && text !== value ? onSave(text.trim()) : setText(value))} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
+  return <input className="ct-title-input" aria-label="Title" value={text} readOnly={disabled} onChange={(e) => setText(e.target.value)} onBlur={() => (text.trim() && text !== value ? onSave(text.trim()) : setText(value))} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
 }
 
 // Internal comments. Typing @ offers the team; the person mentioned gets a notification.

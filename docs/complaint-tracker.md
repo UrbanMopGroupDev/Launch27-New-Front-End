@@ -128,6 +128,16 @@ customer, same full name). Clicking a row opens their latest complaint.
 The list has Kustomer's columns, sortable, with tick boxes for bulk actions (assign to me, mark
 done, set status).
 
+**Delete.** "Delete" on a complaint (for one made by mistake, or a duplicate) asks first, then
+takes it out of every view, count, the Customer card, High complaint frequency, the Inbox strip
+and the complaints reports. Nothing is erased: it moves to **Deleted (last 30 days)**, where whoever
+deleted it, a supervisor or an admin can open it and press "Restore it" for 30 days. A deleted
+complaint can't be changed or commented on until it is restored. Deleting doesn't touch Kustomer,
+and the Kustomer refresh leaves a deleted complaint deleted (it counts as edited here). Making a
+complaint from the same conversation again makes a new one. Every delete and restore is in the
+audit log. `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore`;
+the `deleted_at` / `deleted_by` columns come from migration 0071.
+
 **From a conversation.** "Complaint" in the conversation toolbar opens the complaint already
 made for that conversation, or makes one (customer, cleaner, booking and lifetime spend filled
 in) and opens it. It replaces the old inline complaint panel; the conversation keeps its
