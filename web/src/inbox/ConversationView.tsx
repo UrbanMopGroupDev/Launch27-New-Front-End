@@ -1030,7 +1030,6 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
     const q = slash[2].toLowerCase();
     return meta.data.canned.filter((x) => (!x.channels.length || x.channels.includes(channel)) && (x.shortcut.includes(q) || x.title.toLowerCase().includes(q))).slice(0, 6);
   }, [slash, meta.data, channel]);
-  const me = useInboxMe();
   // Variables in the message ({{ customer.firstName }}, {{first_name}}...): what each will be
   // sent as, and any the portal can't fill, which the server refuses to send.
   const vars = useMemo(() => templateVars({ contactName: detail.contact?.name, userName: me.data?.name }), [detail.contact?.name, me.data?.name]);

@@ -560,12 +560,6 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.send(data);
   }));
 
-  // Change an internal note after it was added (its author, a supervisor or an admin).
-  r.patch('/conversations/:id/notes/:noteId', wrap(async (req, res) => {
-    await loadConversation(req, req.params.id);
-    res.json(await db.tx((q) => svc.editNote(q, req.user, req.params.id, req.params.noteId, req.body?.body)));
-  }));
-
   // System lines for things done elsewhere, e.g. "Rescheduled booking #123 to Thu 1pm".
   r.post('/conversations/:id/events', wrap(async (req, res) => {
     await loadConversation(req, req.params.id);
