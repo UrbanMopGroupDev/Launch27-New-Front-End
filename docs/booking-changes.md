@@ -22,35 +22,53 @@ a few minutes later are one line (the platform's, which knows who).
 Never shown: the customer's details and payment fields from a saved booking request. Service and
 frequency changes show as "changed" (their values are Launch27 ids).
 
-## What is not listed yet: Launch27's own Changes list
+## Launch27's own Changes list
 
-Launch27's booking screen has its own Changes tab: every edit made in Launch27, by whom, and
-every email and text Launch27 sent. **The platform cannot read it yet.** The request Launch27's
-screen makes for that tab has never been recorded: the API catalog (`docs/api-catalog.json`) has
-the booking, its comments, its invitations and its series, and nothing for change history. The
-request is not guessed.
+The tab also reads **Launch27's own Changes list** for the booking, the same list Launch27's booking
+screen shows: `GET /v1/staff/bookings/:id/history?offset=&limit=50` (its staff app's
+`Booking.history`, read from Launch27's own code on 2026-12-16). Each entry has **who**
+(`who.name` and `who.type`: shown as client, cleaner or office), **what** (`what.title` and
+`what.details[]` with `old` and `new`) and **when**. So every change Launch27 recorded is listed,
+including ones made outside the platform: a tip a client added online, a note, a price, an extra, an
+email Launch27 sent. It is read in the browser through the `/l27` pass-through with the signed-in
+person's own Launch27 login (nothing is stored), 50 at a time (**Load older changes from Launch27**).
+Since it is Launch27's own record, there is nothing to backfill: older changes are there too.
 
-So today, an edit made directly in Launch27 that is not a date, time, cleaner or cancellation
-change (a note, a price, an extra), and Launch27's own notifications, are only in Launch27. The
-tab says so at the bottom.
+If Launch27 refuses it, the tab says so at the bottom and lists the rest as before. The booking's
+own "created" and "cancelled" lines are dropped when the history already has them.
 
-**To add it:** run `npm run capture` signed in to Launch27, open a booking that has a few changes,
-and click its Changes tab (and the Emails log), so the requests land in the catalog. Then the
-reader goes in `server/src/inbox/booking-changes.js` as one more read-only source, and
-`launch27_history.available` becomes true.
+## Tips
+
+**Add tip / Change tip** under the tip on the booking's price (when Launch27 allows it: its
+`actions.edit_tip`, so also on a completed visit):
+
+1. Type the amount in dollars (empty or 0 removes the tip). Next shows the booking, client, date,
+   cleaners and the tip **old → new** to check; Launch27 shares a tip between the booking's
+   cleaners.
+2. **Save tip** sends Launch27's own tip request, `PUT /v1/staff/bookings/:id/tip` with `{ "tip": 15 }`
+   (its staff app's `SaveTipService`), **with the signed-in person's own Launch27 login**, so
+   Launch27 records it under their name. It goes in the write log like every write.
+3. The booking is then **read back from Launch27** and its `summary.tip` compared with the amount.
+   Only then does the page say "Saved in Launch27 and checked". A refusal, a different amount, or a
+   booking that can't be read back is said plainly, with the amount Launch27 shows.
+
+In Changes, a tip saved here is one line (the platform's, with who and whether Launch27 took it) with
+Launch27's amount before. Code: `web/src/lib/tip.ts` (`parseTip`, `saveTip`),
+`web/src/components/TipEditor.tsx`.
 
 ## Rules
 
-- Read only. The tab sends nothing to Launch27 and changes nothing.
+- The tab itself is read only: it sends nothing to Launch27 and changes nothing (Tip is on the Booking tab).
 - Everyone signed in can see it, like the booking page itself.
 - `GET /api/bookings/:id/changes` reads only the platform's database (`l27_writes`,
-  `schedule_changes`, `messages`). The booking's own facts are added in the browser from the
-  booking the page has already loaded.
+  `schedule_changes`, `messages`). The booking's own facts and Launch27's Changes list are added in
+  the browser.
 
 ## In the code
 
 - `server/src/inbox/booking-changes.js`: `describeWrite` (a write-log line in words),
   `createBookingChanges().list`, the route.
-- `web/src/lib/bookingChanges.ts`: `launch27Events` (created, cancelled, comments), `mergeEvents`.
+- `web/src/lib/bookingChanges.ts`: `launch27Events` (created, cancelled, comments), `historyEvents`
+  (Launch27's Changes list), `withHistory`, `mergeEvents`.
   `web/src/components/BookingChanges.tsx`: the tab. `web/src/pages/BookingDetail.tsx`: the tabs.
-- Tests: `server/test/booking-changes.test.js`, `web/src/lib/bookingChanges.test.ts`.
+- Tests: `server/test/booking-changes.test.js`, `web/src/lib/bookingChanges.test.ts`, `web/src/lib/tip.test.ts`.
