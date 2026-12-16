@@ -1,5 +1,5 @@
 // The customer behind a complaint, at a glance: have they complained before, how often for how
-// much they book (the high-complainer flag), how they sound, what they're worth, what we've
+// much they book (the complaint frequency flag), how they sound, what they're worth, what we've
 // given them before, whether it keeps being the same cleaner, and whether they stayed after
 // past complaints. Shown on every complaint (docs/complaint-tracker.md, "Customer").
 //
@@ -13,10 +13,13 @@ export const TONE_LABEL = { mild: 'Calm', frustrated: 'Frustrated', angry: 'Angr
 // Higher is worse, for "how bad is it" and for the trend.
 export const TONE_RANK = { mild: 0, frustrated: 1, angry: 2, threat_leave: 3, threat_review: 3 };
 
-// High complainer, by rate: complaints per 10 cleans over the last 12 months.
-//   high:  2+ complaints and 1+ per 10 cleans   watch: 2+ complaints and 0.5+ per 10 cleans
-// With no Launch27 cleans to compare against, by count: high 3+, watch 2.
-export const LEVEL_RULES = { min_complaints: 2, high_per10: 1, watch_per10: 0.5, count_high: 3, count_watch: 2 };
+// Complaint frequency, by rate: separate bookings with complaints per 10 completed cleans over
+// the last 12 months. Complaints about the same original service count as one booking
+// (serviceKeys). Only customers with 5+ completed Launch27 cleans in the 12 months are
+// classified; with fewer, or none matched, there is no classification.
+//   high ("High complaint frequency"):      3+ bookings with complaints and 1+ per 10 cleans
+//   watch ("Elevated complaint frequency"): 2+ bookings with complaints and 0.5+ per 10 cleans
+export const LEVEL_RULES = { min_cleans: 5, high_bookings: 3, watch_bookings: 2, high_per10: 1, watch_per10: 0.5 };
 
 const amount = (v) => {
   const n = Number(String(v ?? '').replace(/[$,\s]/g, ''));
@@ -36,8 +39,30 @@ export function toneOf({ customerText = '', notes = '', title = '', channel = nu
 }
 
 /**
+ * The original service each complaint is about, so that complaints about the same visit count
+ * once: its Original Service Date; else the date of its Launch27 booking (from another of the
+ * customer's complaints that has both, else from the visit history); else the booking alone;
+ * else the complaint on its own. Returns complaint id -> key.
+ */
+export function serviceKeys(complaints, visits = null) {
+  const day = (v) => (v ? String(v).slice(0, 10) : null);
+  const bookingDay = new Map();
+  for (const v of visits || []) if (Number(v.id) && v.date) bookingDay.set(Number(v.id), day(v.date));
+  // A complaint's own date wins over the visit's: a complaint about a re-clean carries the
+  // re-clean's booking but the original service's date.
+  for (const c of complaints) if (Number(c.l27_booking_id) && day(c.original_service_date)) bookingDay.set(Number(c.l27_booking_id), day(c.original_service_date));
+  const out = new Map();
+  for (const c of complaints) {
+    const booking = Number(c.l27_booking_id) || null;
+    const d = day(c.original_service_date) || (booking && bookingDay.get(booking)) || null;
+    out.set(Number(c.id), d ? `d:${d}` : booking ? `b:${booking}` : `c:${c.id}`);
+  }
+  return out;
+}
+
+/**
  * Pure: the profile from the complaint, the customer's other complaints and their Launch27
- * visits (12 months, oldest first; each { date, at, teams: [{name}], revenue, freq }).
+ * visits (12 months, oldest first; each { id, date, at, teams: [{name}], revenue, freq }).
  */
 export function buildCustomerProfile({ record, complaints, visits = null, today, matchedBy = [] }) {
   const t = Date.parse(`${today}T12:00:00Z`);
@@ -47,20 +72,25 @@ export function buildCustomerProfile({ record, complaints, visits = null, today,
   const others = all.filter((c) => Number(c.id) !== Number(record.id));
   const inYear = all.filter((c) => dateOf(c) && Date.parse(`${dateOf(c)}T12:00:00Z`) >= yearAgo);
 
-  // How often, for how much they book.
+  // How often, for how much they book: separate bookings with complaints per 10 completed cleans.
+  // The visit history holds past, active bookings with a cleaner on them, i.e. completed cleans.
+  const keys = serviceKeys(all, visits);
+  const bookings12 = new Set(inYear.map((c) => keys.get(Number(c.id)))).size;
   const yearVisits = visits ? visits.filter((v) => v.at >= yearAgo && v.at <= t) : null;
   const cleans12 = yearVisits ? yearVisits.length : null;
-  const per10 = cleans12 ? r1((inYear.length / cleans12) * 10) : null;
+  const classified = (cleans12 || 0) >= LEVEL_RULES.min_cleans;
+  const per10 = classified ? r1((bookings12 / cleans12) * 10) : null;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const what = `${plural(bookings12, 'booking', 'bookings')} with complaints${inYear.length !== bookings12 ? ` (${plural(inYear.length, 'complaint', 'complaints')})` : ''}`;
   let level = 'normal';
   let basis;
-  if (cleans12) {
-    if (inYear.length >= LEVEL_RULES.min_complaints && per10 >= LEVEL_RULES.high_per10) level = 'high';
-    else if (inYear.length >= LEVEL_RULES.min_complaints && per10 >= LEVEL_RULES.watch_per10) level = 'watch';
-    basis = `${inYear.length} ${inYear.length === 1 ? 'complaint' : 'complaints'} in ${cleans12} cleans over 12 months (${per10} per 10 cleans)`;
+  if (classified) {
+    if (bookings12 >= LEVEL_RULES.high_bookings && per10 >= LEVEL_RULES.high_per10) level = 'high';
+    else if (bookings12 >= LEVEL_RULES.watch_bookings && per10 >= LEVEL_RULES.watch_per10) level = 'watch';
+    basis = `${what} in ${cleans12} completed cleans over 12 months (${per10} per 10 cleans)`;
   } else {
-    if (inYear.length >= LEVEL_RULES.count_high) level = 'high';
-    else if (inYear.length >= LEVEL_RULES.count_watch) level = 'watch';
-    basis = `${inYear.length} ${inYear.length === 1 ? 'complaint' : 'complaints'} in 12 months (no Launch27 cleans to compare against)`;
+    const have = cleans12 ? `Only ${plural(cleans12, 'completed clean', 'completed cleans')} in 12 months` : 'No completed Launch27 cleans matched';
+    basis = `${have} (${LEVEL_RULES.min_cleans} needed to classify). ${what[0].toUpperCase()}${what.slice(1)} in 12 months`;
   }
   const gaps = [];
   for (let i = 1; i < all.length; i++) {
@@ -142,11 +172,12 @@ export function buildCustomerProfile({ record, complaints, visits = null, today,
       total: all.length,
       before: others.length,
       last_12m: inYear.length,
+      bookings_12m: bookings12,
       first: all.length ? dateOf(all[0]) : null,
       typical_gap_days: typicalGapDays,
       list: all.map((c) => ({ id: Number(c.id), date: dateOf(c), title: c.title, status: c.status, type: c.complaint_type || null, cleaner: c.cleaner_name || null, resolution: c.final_resolution_category || null, mia: amount(c.manager_impact_assessment), tone: c.tone || null, current: Number(c.id) === Number(record.id) })),
     },
-    level: { level, basis, per10, cleans_12m: cleans12, rules: LEVEL_RULES },
+    level: { level, classified, basis, per10, cleans_12m: cleans12, bookings_12m: bookings12, complaints_12m: inYear.length, rules: LEVEL_RULES },
     sentiment: { this: thisTone ? { tone: thisTone, label: TONE_LABEL[thisTone], source: all.find((c) => Number(c.id) === Number(record.id))?.tone_source || null } : null, worst: worst ? { tone: worst, label: TONE_LABEL[worst] } : null, trend },
     value,
     given,
