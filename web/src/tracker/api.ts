@@ -18,6 +18,8 @@ export interface TrackerMeta {
   playbook: boolean;
   // Off: exactly Kustomer's tracker. On (TRACKER_EXTRAS): playbook card, What we did, credits, closing rules.
   extras: boolean;
+  // How long a deleted complaint can be restored (days).
+  restore_days?: number;
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
 // One complaint. The picklist and text fields are keyed by TrackerField.key.
@@ -42,6 +44,10 @@ export interface ComplaintRecord {
   conversation_subject?: string | null;
   conversation_channel?: string | null;
   cleaners?: ComplaintCleaner[];
+  // Set on a deleted complaint (only the Deleted view lists them).
+  deleted_at?: string | null;
+  deleted_by?: number | null;
+  deleted_by_name?: string | null;
   [field: string]: string | number | null | undefined | ComplaintCleaner[];
 }
 // A cleaner on a complaint: a Launch27 cleaner (id) or a name typed in that isn't linked (id null).
@@ -132,10 +138,11 @@ export interface CustomerProfile {
   l27_customer_id: number | null;
   contact_id: number | null;
   complaints: {
-    total: number; before: number; last_12m: number; first: string | null; typical_gap_days: number | null;
+    total: number; before: number; last_12m: number; bookings_12m: number; first: string | null; typical_gap_days: number | null;
     list: { id: number; date: string | null; title: string; status: string | null; type: string | null; cleaner: string | null; resolution: string | null; mia: number | null; tone: ToneKey | null; current: boolean }[];
   };
-  level: { level: 'high' | 'watch' | 'normal'; basis: string; per10: number | null; cleans_12m: number | null };
+  // high = "High complaint frequency", watch = "Elevated complaint frequency" (server/src/tracker/customer.js).
+  level: { level: 'high' | 'watch' | 'normal'; classified: boolean; basis: string; per10: number | null; cleans_12m: number | null; bookings_12m: number; complaints_12m: number };
   sentiment: { this: { tone: ToneKey; label: string; source: string | null } | null; worst: { tone: ToneKey; label: string } | null; trend: 'worse' | 'better' | 'same' | null };
   value: { ltv: number | null; revenue_12m: number | null; cleans_12m: number | null; first_clean_in_window: string | null; client_12m_plus: boolean | null; plan: string | null; last_clean: string | null };
   given: { complaints_with_cost: number; total_mia: number; by_resolution: Record<string, number> };
@@ -149,7 +156,7 @@ export interface HighComplainer {
   contact_id: number | null;
   l27_customer_id: number | null;
   level: CustomerProfile['level'];
-  complaints: { total: number; last_12m: number; typical_gap_days: number | null };
+  complaints: { total: number; last_12m: number; bookings_12m: number; typical_gap_days: number | null };
   tone: CustomerProfile['sentiment']['this'];
   worst_tone: CustomerProfile['sentiment']['worst'];
   given: { total_mia: number };
@@ -196,6 +203,8 @@ export const tracker = {
   patch: (id: number, body: ComplaintPatch) => call<ComplaintDetail>('PATCH', `/tracker/complaints/${id}`, body),
   bulk: (ids: number[], patch: ComplaintPatch) => call<{ updated: number }>('POST', '/tracker/complaints/bulk', { ids, patch }),
   comment: (id: number, body: string) => call<ComplaintComment>('POST', `/tracker/complaints/${id}/comments`, { body }),
+  remove: (id: number) => call<{ id: number; deleted: boolean }>('DELETE', `/tracker/complaints/${id}`),
+  restore: (id: number) => call<ComplaintDetail>('POST', `/tracker/complaints/${id}/restore`),
   forConversation: (id: number) => call<ConversationComplaints>('GET', `/tracker/conversations/${id}`),
   forContact: (id: number) => call<(Pick<ComplaintRecord, 'id' | 'title' | 'state' | 'created_at'> & { status: string | null; original_service_date: string | null })[]>('GET', `/tracker/contacts/${id}/complaints`),
   positive: () => call<PositiveFeedback[]>('GET', '/tracker/positive-feedback'),

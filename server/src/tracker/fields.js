@@ -91,6 +91,8 @@ const statusIs = (s) => `lower(r.status) = '${s.toLowerCase()}'`;
 
 // The day closing started to need the cost: complaints closed from then on wait for a manager.
 export const MANAGER_REVIEW_FROM = '2026-11-27';
+// How long a deleted complaint can be restored.
+export const RESTORE_DAYS = 30;
 
 // Kustomer's saved searches under "Complaint Tracking", in its order, with its filters.
 // `where` is fixed SQL (no user input). `sort` is the view's own order when the user picks none.
@@ -112,6 +114,8 @@ export const VIEWS = [
   { slug: 'no-mia-categories', name: 'No MIA Categories yet', where: empty('mia_categories') },
   { slug: 'um-portal-positive', name: 'Input to UM Portal - Positive Feedback', kind: 'conversations' },
   { slug: 'resolved-internal', name: 'Complaint Resolved | For Internal Investigation', where: statusIs('Complaint Resolved | For Internal Investigation') },
+  // Deleted in the last 30 days: can still be restored. The only view that shows deleted ones.
+  { slug: 'deleted', deleted: true, name: 'Deleted (last 30 days)', where: `r.deleted_at > now() - interval '${RESTORE_DAYS} days'`, sort: 'deleted_at' },
 ];
 
 // The list's columns, as in Kustomer's complaint searches.
@@ -131,6 +135,10 @@ export const LIST_COLUMNS = [
 ];
 // Extra columns a view shows after Kustomer's.
 export const VIEW_COLUMNS = {
+  deleted: [
+    { key: 'deleted_at', label: 'Deleted' },
+    { key: 'deleted_by_name', label: 'Deleted by' },
+  ],
   'manager-review': [
     { key: 'closed_date', label: 'Closed Date' },
     { key: 'case_closed_by', label: 'Case Closed By' },

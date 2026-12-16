@@ -2583,6 +2583,15 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-title-input:hover, .ct-title-input:focus { border-color: var(--border); background: var(--panel); }
 .ct-meta { margin-bottom: 12px; line-height: 1.9; }
 .ct-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px; align-items: start; }
+fieldset.ct-panels { border: 0; margin: 0; padding: 0; min-width: 0; }
+/* Delete a complaint: the warning, the link, and the banner on a deleted one. */
+.ct-dialog { width: min(600px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
+.ct-dialog h2 { margin: 0 0 4px; }
+.ct-dialog p { margin: 0 0 10px; }
+.ct-delete-what { border-left: 3px solid var(--danger); background: #fdf5f5; border-radius: 0 6px 6px 0; padding: 8px 12px; margin: 8px 0 12px; }
+button.link.ct-delete { color: var(--danger); margin-left: 6px; }
+.ct-deleted { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #fdecea; color: var(--danger-ink, #991b1b); border-radius: 8px; padding: 10px 14px; margin: 8px 0 12px; }
+.ct-deleted-error { font-weight: 600; }
 .ct-panel label, .ct-panel .field-like { margin-bottom: 10px; }
 /* A field with several controls of its own (so it can't be a <label>), laid out like one. */
 .field-like { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
