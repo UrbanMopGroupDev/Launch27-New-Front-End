@@ -133,6 +133,35 @@ export function displayIdentity(value?: string | null) {
   return m ? `(${m[1]}) ${m[2]}-${m[3]}` : value || '';
 }
 
+// The reply box starts as a one-line "Reply…" bar; opening or closing it is remembered for this
+// browser tab's session (sessionStorage), across conversations. Closing it never clears a draft.
+export const composerOpen = {
+  get(): boolean {
+    try {
+      return sessionStorage.getItem('composer:open') === '1';
+    } catch {
+      return false;
+    }
+  },
+  set(open: boolean) {
+    try {
+      sessionStorage.setItem('composer:open', open ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+/** What the collapsed bar says about an unsent draft: null when there is none. */
+export function draftSummary(text: string, files = 0, opener?: string | null): string | null {
+  const t = text.trim();
+  const written = t && !(opener && t === opener.trim()) ? t.replace(/\s+/g, ' ') : '';
+  if (!written && !files) return null;
+  const words = written.length > 70 ? `${written.slice(0, 70).trimEnd()}…` : written;
+  const extra = files ? `${files} file${files === 1 ? '' : 's'}` : '';
+  return [words, extra].filter(Boolean).join(' · ');
+}
+
 // localStorage can be missing or throw (private windows); drafts are a convenience only.
 export const drafts = {
   get(key: string) {

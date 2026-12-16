@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ContactConversation, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { l27 } from '../api';
 import type { Booking } from '../types';
@@ -983,6 +983,19 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
     } else if (!openerDue && !typed && onlyOpener) setText(''); // moved to email or a note: it was for a text
   }, [openerDue, typed, text, opener, onlyOpener]);
 
+  // Collapsed to a "Reply…" bar unless opened this session (or just started here). Collapsing
+  // only hides the box: the text, files and pictures stay, and the draft is saved as before.
+  const [open, setOpen] = useState(() => startedEmpty || composerOpen.get());
+  const expand = (as?: 'reply' | 'note') => {
+    if (as) setMode(as);
+    setOpen(true);
+    composerOpen.set(true);
+    requestAnimationFrame(() => area.current?.focus());
+  };
+  const collapse = () => {
+    setOpen(false);
+    composerOpen.set(false);
+  };
   // A conversation just started from "New conversation": the cursor is already in the reply box.
   useEffect(() => {
     if (startedEmpty) area.current?.focus();
@@ -994,7 +1007,8 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
       setText((cur) => (cur && !(opener && cur.trim() === opener.trim()) ? `${cur}${cur.endsWith(' ') ? '' : ' '}${t}` : t));
       setTyped(true);
       setMode('reply');
-      area.current?.focus();
+      setOpen(true);
+      requestAnimationFrame(() => area.current?.focus());
     },
   }));
   useEffect(() => {
@@ -1129,14 +1143,32 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   // eslint-disable-next-line no-control-regex -- detecting non-GSM (non-ASCII) characters
   const segments = channel === 'sms' ? Math.max(1, Math.ceil(text.length / (/[^\x00-\x7F]/.test(text) ? 67 : 153))) : 0;
 
+  const draft = draftSummary(text, files.length + noteImages.length, opener);
+
   return (
     <div
-      className={`composer${mode === 'note' ? ' note-mode' : ''}${dragging ? ' dragging' : ''}`}
-      onDragEnter={(e) => { if (!hasFiles(e) || (attachLocked && mode !== 'note')) return; e.preventDefault(); dragDepth.current += 1; setDragging(true); }}
+      className={`composer${mode === 'note' ? ' note-mode' : ''}${dragging ? ' dragging' : ''}${open ? '' : ' collapsed'}`}
+      onDragEnter={(e) => { if (!hasFiles(e) || (attachLocked && mode !== 'note')) return; e.preventDefault(); dragDepth.current += 1; setDragging(true); setOpen(true); }}
       onDragOver={(e) => { if (hasFiles(e) && (!attachLocked || mode === 'note')) e.preventDefault(); }}
       onDragLeave={(e) => { if (!hasFiles(e)) return; dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
       onDrop={(e) => { if (!hasFiles(e) || (attachLocked && mode !== 'note')) return; e.preventDefault(); dragDepth.current = 0; setDragging(false); if (mode === 'note') addNoteImages(e.dataTransfer.files); else addFiles(e.dataTransfer.files); }}
     >
+      {!open && (
+        <div className="composer-bar">
+          <button type="button" className="composer-bar-reply" onClick={() => expand()} aria-label={draft ? 'Open the reply box: you have a draft' : 'Open the reply box'}>
+            <Icon name={mode === 'note' ? 'note' : channel === 'email' ? 'email' : 'sms'} size={16} />
+            {draft ? (
+              <>
+                <span className="composer-draft-pill">Draft</span>
+                <span className="composer-bar-text">{draft}</span>
+              </>
+            ) : (
+              <span className="composer-bar-text muted">{mode === 'note' ? 'Internal note…' : `Reply by ${channel === 'email' ? 'email' : 'text'}…`}</span>
+            )}
+          </button>
+          {mode !== 'note' && !draft && <button type="button" className="link small" onClick={() => expand('note')}>Internal note</button>}
+        </div>
+      )}
       <div className="composer-tabs">
         {(['sms', 'email'] as const).map((ch) => (
           <button key={ch} type="button" role="tab" aria-selected={mode === 'reply' && channel === ch} className={mode === 'reply' && channel === ch ? 'tab active' : 'tab'} onClick={() => { setMode('reply'); if (channel !== ch) { setChannel(ch); setTo(''); setFrom(''); } }}>
@@ -1163,6 +1195,9 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
             </select>
           </div>
         )}
+        <button type="button" className="composer-collapse" onClick={collapse} title={draft ? 'Hide the reply box (your draft is kept)' : 'Hide the reply box'} aria-label="Hide the reply box">
+          <Icon name="chevron-down" size={16} />
+        </button>
       </div>
       {emailLocked && <div className="notice small" role="status">Email is read-only: emails can't be sent from this platform. Reply by text, or add an internal note.</div>}
       {mode === 'reply' && needsSubject && !emailLocked && <input className="full" placeholder="Subject" aria-label="Email subject" value={subject} onChange={(e) => setSubject(e.target.value)} />}
