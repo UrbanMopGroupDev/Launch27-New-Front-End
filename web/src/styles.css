@@ -2904,3 +2904,14 @@ body.ws-resizing iframe { pointer-events: none; }
 /* Hand off to another team (Reassign panel) */
 .handoff { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border, #e3e7ef); border-radius: 8px; margin: 4px 0; }
 .handoff-preview pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #f7f8fb; padding: 8px; border-radius: 6px; margin: 6px 0 0; }
+
+/* The reply box, collapsed to a one-line bar (the box stays mounted, hidden, so nothing typed is lost). */
+.composer.collapsed > :not(.composer-bar) { display: none; }
+.composer-bar { display: flex; align-items: center; gap: 12px; padding: 6px 12px 6px 6px; }
+.composer-bar-reply { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; text-align: left; cursor: text; }
+.composer-bar-reply:hover, .composer-bar-reply:focus-visible { background: var(--hover, rgba(0,0,0,.04)); }
+.composer-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-draft-pill { flex: none; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #fff4d6; color: #8a5a00; }
+.composer:not(.collapsed) > .composer-tabs { padding-right: 44px; }
+.composer-collapse { position: absolute; top: 8px; right: 8px; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--muted, #6b7280); cursor: pointer; }
+.composer-collapse:hover { background: var(--hover, rgba(0,0,0,.05)); color: var(--text); }
