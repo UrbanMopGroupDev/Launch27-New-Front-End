@@ -173,7 +173,7 @@ export function createBookingChanges({ db, schedule = null }) {
               c.id AS conversation_id, ct.name AS contact_name, ct.l27_team_id, ct.l27_customer_id
          FROM messages m JOIN conversations c ON c.id = m.conversation_id
          LEFT JOIN users u ON u.id = m.author_id LEFT JOIN contacts ct ON ct.id = c.contact_id
-        WHERE c.l27_booking_id = $1 AND m.kind = 'message' AND m.direction = 'out' ORDER BY m.created_at, m.id`, [id])).rows;
+        WHERE c.l27_booking_id = $1 AND m.kind = 'message' AND m.direction = 'out' AND COALESCE(m.delivery_state, '') <> 'cancelled' ORDER BY m.created_at, m.id`, [id])).rows;
     for (const m of sent) {
       const to = m.l27_team_id ? 'the cleaner' : m.l27_customer_id ? 'the customer' : 'a contact';
       const ch = m.channel === 'sms' ? 'Text' : m.channel === 'email' ? 'Email' : m.channel ? `${m.channel[0].toUpperCase()}${m.channel.slice(1)} message` : 'Message';

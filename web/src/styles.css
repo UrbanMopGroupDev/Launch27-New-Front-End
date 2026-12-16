@@ -2916,6 +2916,22 @@ body.ws-resizing iframe { pointer-events: none; }
 .handoff { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border, #e3e7ef); border-radius: 8px; margin: 4px 0; }
 .handoff-preview pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #f7f8fb; padding: 8px; border-radius: 6px; margin: 6px 0 0; }
 
+/* Undo send (docs/inbox-undo-send.md): a message waiting its 60 s, and one unsent in that time. */
+.tl-msg.out.held { background: #fff7e6; border-color: #f5c46b; color: var(--text); border-style: dashed; }
+.tl-msg.out.held .tl-meta, .tl-msg.out.held .delivery, .tl-msg.out.held .tl-from, .tl-msg.out.held .tl-to, .tl-msg.out.held .tl-time { color: #6b5a33; }
+.tl-msg.out.held a, .tl-msg.out.held .show-more { color: inherit; }
+.tl-msg.out.unsent { background: #f3f4f6; border-color: #d1d5db; color: #6b7280; opacity: 0.85; }
+.tl-msg.out.unsent .tl-meta, .tl-msg.out.unsent .delivery, .tl-msg.out.unsent .tl-from, .tl-msg.out.unsent .tl-to, .tl-msg.out.unsent .tl-time { color: #6b7280; }
+.tl-msg.out.unsent .pre { text-decoration: line-through; }
+.held-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; padding-top: 6px; border-top: 1px solid #f5c46b; font-size: 13px; color: #6b5a33; }
+.held-bar.sending { border-top-color: #d1d5db; }
+.held-dot { width: 8px; height: 8px; border-radius: 50%; background: #d97706; animation: held-pulse 1s ease-in-out infinite; }
+.held-bar.sending .held-dot { background: #6b7280; }
+@keyframes held-pulse { 50% { opacity: 0.3; } }
+.held-unsend { margin-left: auto; padding: 3px 12px; font-size: 13px; font-weight: 600; background: #fff; color: #b45309; border: 1px solid #d97706; border-radius: 6px; cursor: pointer; }
+.held-unsend:hover:not(:disabled) { background: #b45309; color: #fff; }
+.composer-hold { display: block; color: #6b5a33; }
+
 /* The reply box, collapsed to a one-line bar (the box stays mounted, hidden, so nothing typed is lost). */
 .composer.collapsed > :not(.composer-bar) { display: none; }
 .composer-bar { display: flex; align-items: center; gap: 12px; padding: 6px 12px 6px 6px; }

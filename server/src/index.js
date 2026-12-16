@@ -22,6 +22,7 @@ import { createCommercial } from './commercial/service.js';
 import { createWorkforce } from './commercial/workforce.js';
 import { createPlacement } from './placement/service.js';
 import { sandboxEmail, sandboxSms } from './inbox/channels.js';
+import { SEND_HOLD_MS } from './inbox/outbox.js';
 import { createGmailClient, createGmailConnector } from './inbox/email/gmail.js';
 import { createTwilioClient } from './inbox/sms/twilio.js';
 import { createTwilioChannel } from './inbox/sms/twilio-channel.js';
@@ -219,8 +220,13 @@ const worker = setInterval(async () => {
 }, config.workerIntervalMs);
 worker.unref();
 
+// Undo send (docs/inbox-undo-send.md): held emails and texts go when their 60 seconds are up (checked every 2 s).
+// Held ones that came due while the server was down go now.
+if (!app.locals.outbox) throw new Error('The outbox for held messages did not start (no database?)');
+app.locals.outbox.start();
+
 const server = app.listen(config.port, () => {
-  log.info('server started', { port: config.port, l27: config.l27Mode, writes: config.allowWrites, notifications: config.notificationsMode, database: db.kind });
+  log.info('server started', { port: config.port, l27: config.l27Mode, writes: config.allowWrites, notifications: config.notificationsMode, database: db.kind, sendHold: `${SEND_HOLD_MS / 1000} s, undo on` });
 });
 
 // Railway sends SIGTERM before replacing a deployment: finish in-flight requests, close the pool.
@@ -228,6 +234,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
     log.info('shutting down', { signal });
     clearInterval(worker);
+    app.locals.outbox?.stop();
     server.close(() => db.close().finally(() => process.exit(0)));
     setTimeout(() => process.exit(0), 10_000).unref();
   });

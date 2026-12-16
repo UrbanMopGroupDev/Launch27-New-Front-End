@@ -226,7 +226,8 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     const connectors = { email: createGmailConnector({ client, mailboxes, fromName: 'UrbanMop' }) };
     const l27 = createL27Client({ baseUrl: config.l27BaseUrl, fetchImpl: l27Fetch });
     sync = createEmailSync({ db, client, mailboxes, ourIdentities: OUR_IDENTITIES.email, identify: (email) => l27.identify('tok', 'email', email), intervalMs: 0 });
-    server = createApp(config, { fetchImpl: l27Fetch, db, connectors }).listen(0);
+    // Sending at once: these tests are about sending itself; the 60 s hold has its own (inbox-undo-send.test.js).
+    server = createApp(config, { fetchImpl: l27Fetch, db, connectors, sendHoldMs: 0 }).listen(0);
     base = `http://127.0.0.1:${server.address().port}`;
     const res = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@urbanmop.ca', password: 'x' }) });
     cookie = res.headers.get('set-cookie').split(';')[0];
