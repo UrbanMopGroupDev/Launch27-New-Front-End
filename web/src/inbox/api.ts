@@ -810,8 +810,10 @@ export const inbox = {
   list: (params: { view?: string; status?: string; channel?: string; role?: string; q?: string; contact_id?: number; booking_id?: number; sort?: 'newest' | 'oldest' | 'due'; since?: string }) => call<ConversationRow[]>('GET', `/conversations${qs(params)}`),
   get: (id: number) => call<ConversationDetail>('GET', `/conversations/${id}`),
   reply: (id: number, body: { body: string; channel?: Channel; to?: string; subject?: string; from?: string; cc?: string[]; idempotency_key?: string; attachments?: { filename: string; type: string; data: string }[] }) => call<Message>('POST', `/conversations/${id}/messages`, body),
-  note: (id: number, body: string) => call<Message>('POST', `/conversations/${id}/notes`, { body }),
-  editNote: (id: number, noteId: number, body: string) => call<Message>('PATCH', `/conversations/${id}/notes/${noteId}`, { body }),
+  note: (id: number, body: string, images?: { filename: string; type: string; data: string }[]) => call<Message>('POST', `/conversations/${id}/notes`, { body, images }),
+  editNote: (id: number, noteId: number, body: string, pictures?: { add?: { filename: string; type: string; data: string }[]; remove?: number[] }) => call<Message>('PATCH', `/conversations/${id}/notes/${noteId}`, { body, add_images: pictures?.add, remove_images: pictures?.remove }),
+  /** Delete an internal note added by mistake (its author, a supervisor or an admin). */
+  deleteConversationNote: (id: number, noteId: number) => call<{ deleted: boolean; id: number }>('DELETE', `/conversations/${id}/notes/${noteId}`),
   saveDraft: (id: number, text: string) => call<{ ok: true }>('PUT', `/conversations/${id}/draft`, { text }),
   bulkDone: (ids: number[], disposition?: Disposition) => call<{ done: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/done', { ids, disposition }),
   /** Forward one email to other addresses: the preview is exactly what would be sent. */

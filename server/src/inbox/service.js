@@ -6,7 +6,8 @@ import { addBusinessMinutes, URBANMOP_HOURS } from './hours.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel, isStopWord, isStartWord } from './normalize.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, sendOutbound } from './channels.js';
 import { attachmentName } from './email/mime.js';
-import { signatureHtml, signatureText, textToHtml } from './email/signature.js';
+import { signatureHtml, signatureText } from './email/signature.js';
+import { formatEmailBody } from './email/format.js';
 import { fillTemplate, templateVars } from './templates.js';
 import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
 
@@ -420,7 +421,9 @@ export async function assignWaiting(q, { limit = 100 } = {}) {
 // l27Shared: Launch27 customer ids that share the sender's number (the lookup couldn't tell
 // which one it is). The sender gets their own contact, not linked to any of them, and the
 // conversation notes the ids so an agent can link the right one.
-export async function ingestInbound(q, input, { lookup = null, now = new Date(), l27Shared = null } = {}) {
+// handledBy (calls): the agent who answered the call. The conversation is theirs, whoever had it.
+// urgent (calls): a missed call. Top priority; an owner who isn't available loses it to the queue.
+export async function ingestInbound(q, input, { lookup = null, now = new Date(), l27Shared = null, handledBy = null, urgent = false } = {}) {
   const channel = input.channel;
   if (!['email', 'sms', 'voice', 'chat'].includes(channel)) throw new InboxError(400, `Unknown channel: ${channel}`);
   if (input.external_id) {
@@ -531,9 +534,22 @@ export async function ingestInbound(q, input, { lookup = null, now = new Date(),
   );
 
   // 6. Hand it to someone
+  if (urgent) conv = await one(q, 'UPDATE conversations SET priority = 5 WHERE id = $1 RETURNING *', [conv.id]);
   if (conv.status === 'open') {
-    if (conv.owner_id) await notify(q, conv.owner_id, 'reply', conv.id, `New ${channel} from ${contact?.name || from}`);
-    else conv = await autoAssign(q, conv);
+    if (handledBy) conv = await giveToCaller(q, conv, handledBy, 'took the call');
+    else {
+      if (urgent && conv.owner_id) {
+        // A missed call needs a call back now: if its owner isn't available, the next person is.
+        const ownerId = conv.owner_id;
+        const owner = await one(q, 'SELECT name, email, presence FROM users WHERE id = $1', [ownerId]);
+        if (owner?.presence !== 'available') {
+          conv = await one(q, 'UPDATE conversations SET owner_id = NULL, updated_at = now() WHERE id = $1 RETURNING *', [conv.id]);
+          await event(q, conv.id, `Returned to the queue: missed call, ${owner?.name || owner?.email || 'the owner'} is not available`, { type: 'assigned', from: ownerId, to: null, by: 'missed_call' });
+        }
+      }
+      if (conv.owner_id) await notify(q, conv.owner_id, 'reply', conv.id, `New ${channel} from ${contact?.name || from}`);
+      else conv = await autoAssign(q, conv);
+    }
   }
   return { conversationId: conv.id, messageId: msg.id, isNew, reopened, contactId: contact?.id ?? null };
 }
@@ -598,6 +614,18 @@ async function findThreadRow(q, { channel, from, to, contactId, threadKey, refer
 }
 
 // ---------- calls (RingCentral widget events) ----------
+
+// The agent who answered or made a call owns the conversation, even when someone else had it
+// (they are told). Calls are logged by the agent's own phone in the portal, so we know who.
+async function giveToCaller(q, conv, user, why) {
+  if (Number(conv.owner_id) === Number(user.id)) return conv;
+  const before = conv.owner_id;
+  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [conv.id, user.id]);
+  const who = user.name || user.email;
+  await event(q, conv.id, `Assigned to ${who} (${why})`, { type: 'assigned', from: before ?? null, to: user.id, by: user.id, reason: why }, user.id);
+  if (before) await notify(q, before, 'assigned', conv.id, `${who} ${why} with this person, so the conversation is theirs now`);
+  return updated;
+}
 
 // "Outbound call, no answer" / "Inbound call, answered, 4 min": the line in the thread and on the card.
 const CALL_RESULT = { answered: 'answered', missed: 'missed', voicemail: 'voicemail', no_answer: 'no answer' };
@@ -672,16 +700,18 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
   }
   if (direction === 'in') {
     const summary = callSummary(direction, call);
-    const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now });
+    const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now, handledBy: !missed && user ? user : null, urgent: missed });
     await q.query("UPDATE messages SET kind = 'call', meta = meta || $2::jsonb WHERE id = $1", [res.messageId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, agent_id: user?.id })]);
     if (!missed && user) {
-      // Answered: the agent who took it owns it and the SLA clock stops.
-      await q.query("UPDATE conversations SET owner_id = COALESCE(owner_id, $2), awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1", [res.conversationId, user.id]);
+      // Answered: the agent who took it owns it (ingestInbound gave it to them) and the SLA clock stops.
+      await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1', [res.conversationId]);
     } else if (missed) {
       const voice = await one(q, "SELECT id FROM sla_policies WHERE slug = 'voice'");
       const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [res.conversationId]);
-      if (voice && !conv.sla_due_at) {
-        await q.query('UPDATE conversations SET sla_policy_id = $2, sla_due_at = $3 WHERE id = $1', [conv.id, voice.id, await slaDue(q, voice.id, new Date(call.started_at || now))]);
+      // The callback target; a reply target already due sooner stays.
+      const due = voice ? await slaDue(q, voice.id, new Date(call.started_at || now)) : null;
+      if (due && (!conv.sla_due_at || new Date(conv.sla_due_at) > due)) {
+        await q.query('UPDATE conversations SET sla_policy_id = $2, sla_due_at = $3 WHERE id = $1', [conv.id, voice.id, due]);
       }
     }
     return res;
@@ -698,6 +728,9 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
   if (!conv) {
     const ops = await one(q, "SELECT id FROM queues WHERE slug = 'operations'");
     conv = await one(q, "INSERT INTO conversations (contact_id, channel, our_identity, their_identity, queue_id, owner_id, routed_by) VALUES ($1,'voice',$2,$3,$4,$5,'Outbound call') RETURNING *", [contact.id, normalizePhone(ours), phone, ops?.id, user?.id ?? null]);
+  } else if (user) {
+    // Whoever calls the person (a call back included) owns their conversation.
+    conv = await giveToCaller(q, conv, user, 'made the call');
   }
   const msg = await one(
     q,
@@ -801,8 +834,11 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
   let fromName = null;
   if (ch === 'email') {
     const sig = (await signatureFor(q, user)).body.trim();
-    html = `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.45;">${textToHtml(body.trimEnd())}${sig ? `<br><br>${signatureHtml(sig)}` : ''}</div>`;
-    if (sig) body = `${body.trimEnd()}\n\n${signatureText(sig)}`;
+    // Bold, italic, links and lists from the composer's toolbar (email/format.js): formatted in
+    // the HTML part, plain and readable in the text part and the timeline.
+    const formatted = formatEmailBody(body.trimEnd());
+    html = `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.45;">${formatted.html}${sig ? `<br><br>${signatureHtml(sig)}` : ''}</div>`;
+    body = sig ? `${formatted.text}\n\n${signatureText(sig)}` : formatted.text;
     fromName = (await getSettings(q)).email_from_name || null;
   }
   // Saved first as "sending" (the key's unique index stops a second copy), then handed to the
@@ -849,12 +885,51 @@ async function notifyMentions(q, user, convId, handles) {
 
 export const NOTE_MAX = 10_000;
 
-export async function addNote(q, user, convId, body) {
-  if (!body?.trim()) throw new InboxError(400, 'Write a note first');
-  if (body.length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
-  const msg = await one(q, "INSERT INTO messages (conversation_id, kind, body, author_id) VALUES ($1,'note',$2,$3) RETURNING *", [convId, body, user.id]);
+// Pictures on a note (pasted screenshots and the like): PNG, JPEG, GIF or WebP, told apart by
+// their first bytes, never by what the browser says. Kept in the portal, never sent anywhere.
+export const NOTE_IMAGES_MAX = 6;
+export const NOTE_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_MAGIC = [
+  ['image/png', (b) => b.length > 8 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG'],
+  ['image/jpeg', (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+  ['image/gif', (b) => b.length > 6 && b.toString('latin1', 0, 4) === 'GIF8'],
+  ['image/webp', (b) => b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP'],
+];
+export function readNoteImages(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw new InboxError(400, 'Pictures must be a list');
+  return list.map((f) => {
+    const data = Buffer.from(String(f?.data || ''), 'base64');
+    const filename = attachmentName(f?.filename || 'Screenshot.png');
+    if (!data.length) throw new InboxError(400, `${filename} is empty`);
+    if (data.length > NOTE_IMAGE_BYTES) throw new InboxError(413, `${filename} is ${(data.length / 1048576).toFixed(1)} MB; a picture on a note can be up to ${NOTE_IMAGE_BYTES / 1048576} MB`);
+    const type = IMAGE_MAGIC.find(([, test]) => test(data))?.[0];
+    if (!type) throw new InboxError(400, `${filename} isn't a picture the portal can show (PNG, JPEG, GIF or WebP)`);
+    return { filename, type, data };
+  });
+}
+async function storeNoteImages(q, user, noteId, images) {
+  const stored = [];
+  for (const img of images) {
+    const row = await one(q, 'INSERT INTO note_images (message_id, filename, content_type, size, data, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id', [noteId, img.filename, img.type, img.data.length, img.data, user.id]);
+    stored.push({ id: Number(row.id), filename: img.filename, type: img.type, size: img.data.length });
+  }
+  return stored;
+}
+const noteImagesOf = (note) => (Array.isArray(note?.meta?.images) ? note.meta.images : []);
+
+export async function addNote(q, user, convId, body, images = []) {
+  const pictures = readNoteImages(images);
+  if (!body?.trim() && !pictures.length) throw new InboxError(400, 'Write a note first');
+  if (String(body || '').length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
+  if (pictures.length > NOTE_IMAGES_MAX) throw new InboxError(400, `A note can carry up to ${NOTE_IMAGES_MAX} pictures`);
+  let msg = await one(q, "INSERT INTO messages (conversation_id, kind, body, author_id) VALUES ($1,'note',$2,$3) RETURNING *", [convId, String(body || ''), user.id]);
+  if (pictures.length) {
+    const stored = await storeNoteImages(q, user, msg.id, pictures);
+    msg = await one(q, 'UPDATE messages SET meta = meta || $2::jsonb WHERE id = $1 RETURNING *', [msg.id, json({ images: stored })]);
+  }
   await notifyMentions(q, user, convId, mentionHandles(body));
-  await audit(q, user.id, 'note.added', 'conversation', convId, { message_id: msg.id });
+  await audit(q, user.id, 'note.added', 'conversation', convId, { message_id: msg.id, images: pictures.length || undefined });
   return msg;
 }
 
@@ -866,20 +941,40 @@ export const canEditNote = (user, note) => !!user && (['supervisor', 'admin'].in
  * marked edited (who, when) and the text it had before is kept in the audit log. Anyone newly
  * @mentioned is notified; people mentioned before are not notified again.
  */
-export async function editNote(q, user, convId, noteId, body) {
+export async function editNote(q, user, convId, noteId, body, { addImages = [], removeImages = [] } = {}) {
   const note = await one(q, "SELECT * FROM messages WHERE id = $1 AND conversation_id = $2 AND kind = 'note'", [noteId, convId]);
   if (!note) throw new InboxError(404, 'Note not found');
   if (!canEditNote(user, note)) throw new InboxError(403, 'Only the person who wrote this note, a supervisor or an admin can change it');
   const text = String(body ?? '');
-  if (!text.trim()) throw new InboxError(400, 'A note cannot be empty');
+  const pictures = readNoteImages(addImages);
+  const drop = new Set((Array.isArray(removeImages) ? removeImages : []).map(Number).filter(Number.isInteger));
+  const kept = noteImagesOf(note).filter((img) => !drop.has(Number(img.id)));
+  const removed = noteImagesOf(note).filter((img) => drop.has(Number(img.id)));
+  if (!text.trim() && !kept.length && !pictures.length) throw new InboxError(400, 'A note cannot be empty. To take it away, delete it.');
   if (text.length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
-  if (text === note.body) return { ...note, author_name: await authorName(q, note.author_id) };
-  const edited = { edited_at: new Date().toISOString(), edited_by: user.id, edited_by_name: user.name || user.email || null, edits: (Number(note.meta?.edits) || 0) + 1 };
+  if (kept.length + pictures.length > NOTE_IMAGES_MAX) throw new InboxError(400, `A note can carry up to ${NOTE_IMAGES_MAX} pictures`);
+  if (text === note.body && !pictures.length && !removed.length) return { ...note, author_name: await authorName(q, note.author_id) };
+  if (removed.length) await q.query('DELETE FROM note_images WHERE message_id = $1 AND id = ANY($2::bigint[])', [note.id, removed.map((img) => Number(img.id))]);
+  const added = await storeNoteImages(q, user, note.id, pictures);
+  const edited = { edited_at: new Date().toISOString(), edited_by: user.id, edited_by_name: user.name || user.email || null, edits: (Number(note.meta?.edits) || 0) + 1, images: [...kept, ...added] };
   const msg = await one(q, 'UPDATE messages SET body = $2, meta = meta || $3::jsonb WHERE id = $1 RETURNING *', [note.id, text, json(edited)]);
   const before = mentionHandles(note.body);
   await notifyMentions(q, user, convId, [...mentionHandles(text)].filter((h) => !before.has(h)));
-  await audit(q, user.id, 'note.edited', 'conversation', convId, { message_id: note.id, before: note.body, after: text });
+  await audit(q, user.id, 'note.edited', 'conversation', convId, { message_id: note.id, before: note.body, after: text, images_added: added.length || undefined, images_removed: removed.length ? removed.map((img) => img.filename) : undefined });
   return { ...msg, author_name: await authorName(q, msg.author_id) };
+}
+
+/**
+ * Delete an internal note added by mistake: the same people who may change it. It goes from
+ * the conversation with its pictures; its text, who wrote it and when stay in the audit log.
+ */
+export async function deleteNote(q, user, convId, noteId) {
+  const note = await one(q, "SELECT * FROM messages WHERE id = $1 AND conversation_id = $2 AND kind = 'note'", [noteId, convId]);
+  if (!note) throw new InboxError(404, 'Note not found');
+  if (!canEditNote(user, note)) throw new InboxError(403, 'Only the person who wrote this note, a supervisor or an admin can delete it');
+  await q.query('DELETE FROM messages WHERE id = $1', [note.id]);
+  await audit(q, user.id, 'note.deleted', 'conversation', convId, { message_id: note.id, author_id: note.author_id, created_at: note.created_at, body: note.body, images: noteImagesOf(note).map((img) => img.filename) });
+  return { deleted: true, id: Number(note.id) };
 }
 
 const authorName = async (q, id) => (id == null ? null : (await one(q, 'SELECT name FROM users WHERE id = $1', [id]))?.name || null);

@@ -41,6 +41,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   const r = express.Router();
   // A reply can carry email files (about 18 MB, a third more as base64); everything else is small.
   r.post('/conversations/:id/messages', express.json({ limit: '26mb' }));
+  // A note can carry pictures (pasted screenshots): up to 6 of 5 MB, a third more as base64.
+  r.post('/conversations/:id/notes', express.json({ limit: '41mb' }));
+  r.patch('/conversations/:id/notes/:noteId', express.json({ limit: '41mb' }));
   r.use(express.json({ limit: '1mb' }));
 
   const roleFor = (email, isFirst) => {
@@ -523,13 +526,38 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   r.post('/conversations/:id/notes', wrap(async (req, res) => {
     await loadConversation(req, req.params.id);
-    res.status(201).json(await db.tx((q) => svc.addNote(q, req.user, req.params.id, req.body?.body)));
+    res.status(201).json(await db.tx((q) => svc.addNote(q, req.user, req.params.id, req.body?.body, req.body?.images)));
   }));
 
-  // Change an internal note after it was added (its author, a supervisor or an admin).
+  // Change an internal note after it was added (its author, a supervisor or an admin): its text,
+  // and pictures added (add_images) or taken off (remove_images, by id).
   r.patch('/conversations/:id/notes/:noteId', wrap(async (req, res) => {
     await loadConversation(req, req.params.id);
-    res.json(await db.tx((q) => svc.editNote(q, req.user, req.params.id, req.params.noteId, req.body?.body)));
+    res.json(await db.tx((q) => svc.editNote(q, req.user, req.params.id, req.params.noteId, req.body?.body, { addImages: req.body?.add_images, removeImages: req.body?.remove_images })));
+  }));
+
+  // Delete a note added by mistake (the same people who may change it). Kept in the audit log.
+  r.delete('/conversations/:id/notes/:noteId', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    res.json(await db.tx((q) => svc.deleteNote(q, req.user, req.params.id, req.params.noteId)));
+  }));
+
+  // A picture on an internal note, for whoever may see the note's conversation.
+  r.get('/note-images/:id', wrap(async (req, res) => {
+    const img = Number.isInteger(Number(req.params.id)) ? await one(db, "SELECT i.filename, i.content_type, i.data, m.conversation_id FROM note_images i JOIN messages m ON m.id = i.message_id AND m.kind = 'note' WHERE i.id = $1", [req.params.id]) : null;
+    if (!img) throw new svc.InboxError(404, 'Picture not found');
+    await loadConversation(req, img.conversation_id, { follow: true });
+    const data = Buffer.from(img.data); // Postgres drivers hand bytea back as a Buffer or a Uint8Array
+    const download = req.query.download === '1';
+    res.set({
+      'Content-Type': img.content_type,
+      'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${String(img.filename).replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')}"`,
+      'Content-Length': String(data.length),
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cache-Control': 'private, max-age=86400',
+    });
+    res.send(data);
   }));
 
   // System lines for things done elsewhere, e.g. "Rescheduled booking #123 to Thu 1pm".

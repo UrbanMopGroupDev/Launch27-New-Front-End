@@ -2866,6 +2866,41 @@ body.ws-resizing iframe { pointer-events: none; }
   .photo-popup { width: 100%; border-radius: 10px; }
 }
 
+/* Email formatting toolbar in the reply box (bold, italic, lists, link) */
+.composer-format { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 6px 14px 0; }
+.composer-format button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); font-size: 14px; cursor: pointer; }
+.composer-format button:hover, .composer-format button:focus-visible { background: var(--bg); border-color: var(--border); }
+.composer-format-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--border); }
+.composer-format-hint { margin-left: 6px; }
+@media (max-width: 760px) {
+  .composer-format button { min-width: 40px; height: 36px; }
+  .composer-format-hint { display: none; }
+}
+
+/* Email cards: a little less padding, so more of the email shows without scrolling */
+.ptl-thread .tl-msg.email { padding: 8px 12px; }
+.tl-msg.email .tl-from { margin-bottom: 4px; padding-bottom: 4px; }
+
+/* Done pop-up: carried over from the last close */
+.done-carried { margin-bottom: 6px; }
+
+/* Internal notes: Edit and Delete, pictures */
+.tl-msg.note .note-actions { margin-left: auto; display: inline-flex; gap: 10px; }
+.tl-msg.note .note-actions .note-edit { margin-left: 0; }
+.tl-msg.note .note-delete { font-weight: 600; color: var(--danger); }
+.note-images .tl-photo { padding: 0; border: 0; background: none; cursor: zoom-in; }
+.note-images .tl-photo img { max-width: 200px; max-height: 160px; }
+.note-images-edit { margin-top: 6px; }
+.note-image-edit { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.note-image-edit img { max-width: 120px; max-height: 90px; border-radius: 6px; border: 1px solid var(--border); object-fit: cover; }
+.note-image-edit.off img { opacity: 0.35; }
+.note-editor .actions .link { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Cleaner Adjustment: what an admin turns on when Google refuses */
+.ct-adjust-fix { margin-top: 6px; color: var(--text); }
+.ct-adjust-fix summary { cursor: pointer; font-weight: 600; }
+.ct-adjust-fix ol { margin: 6px 0 0; padding-left: 18px; }
+.ct-adjust-fix li { margin-bottom: 4px; overflow-wrap: anywhere; }
 /* Hand off to another team (Reassign panel) */
 .handoff { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--border, #e3e7ef); border-radius: 8px; margin: 4px 0; }
 .handoff-preview pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #f7f8fb; padding: 8px; border-radius: 6px; margin: 6px 0 0; }

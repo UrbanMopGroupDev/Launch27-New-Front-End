@@ -275,6 +275,66 @@ describe('inbox service', () => {
     assert.ok(dup.duplicate);
   });
 
+  test('the agent who takes or makes a call owns the conversation, even when someone else had it', async () => {
+    const owner = (id) => conv(id).then((c) => (c.owner_id == null ? null : Number(c.owner_id)));
+    const notes = async (userId, convId) => (await db.query("SELECT text FROM notifications WHERE user_id = $1 AND conversation_id = $2 AND kind = 'assigned'", [userId, convId])).rows.map((r) => r.text);
+    // Someone else has the conversation (routing gave it to them); our agent answers the call.
+    const missed = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a1', direction: 'inbound', from: '613-555-0271', to: '613-691-9880', result: 'missed', started_at: at(1).toISOString() }));
+    await db.query('UPDATE conversations SET owner_id = $2 WHERE id = $1', [missed.conversationId, agent2.id]);
+    await db.query("UPDATE users SET presence = 'available' WHERE id = $1", [agent2.id]);
+    try {
+      const answered = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a2', direction: 'inbound', from: '613-555-0271', to: '613-691-9880', result: 'answered', duration_seconds: 50, started_at: at(2).toISOString() }));
+      assert.equal(answered.conversationId, missed.conversationId);
+      assert.equal(await owner(answered.conversationId), Number(agent.id));
+      const ev = await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event' ORDER BY id DESC LIMIT 1", [answered.conversationId]);
+      assert.equal(ev.rows[0].body, 'Assigned to Alex Agent (took the call)');
+      assert.deepEqual(await notes(agent2.id, answered.conversationId), ['Alex Agent took the call with this person, so the conversation is theirs now']);
+
+      // A new caller while someone else is next in line: the one who answered gets it, not routing's pick.
+      const fresh = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a3', direction: 'inbound', from: '613-555-0272', to: '613-691-9880', result: 'answered', duration_seconds: 30, started_at: at(3).toISOString() }));
+      assert.equal(await owner(fresh.conversationId), Number(agent.id));
+      assert.deepEqual(await notes(agent2.id, fresh.conversationId), []);
+
+      // An outbound call (a call back) on a conversation someone else has: the caller gets it.
+      await db.query('UPDATE conversations SET owner_id = $2 WHERE id = $1', [fresh.conversationId, agent2.id]);
+      const out = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a4', direction: 'outbound', from: '613-691-9880', to: '613-555-0272', result: 'no_answer', started_at: at(4).toISOString() }));
+      assert.equal(out.conversationId, fresh.conversationId);
+      assert.equal(await owner(fresh.conversationId), Number(agent.id));
+
+      // Already theirs: nothing changes, nobody is told.
+      const again = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-a5', direction: 'outbound', from: '613-691-9880', to: '613-555-0272', result: 'answered', duration_seconds: 90, started_at: at(5).toISOString() }));
+      assert.equal(await owner(again.conversationId), Number(agent.id));
+      assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND body LIKE 'Assigned to Alex Agent%'", [fresh.conversationId])).rows[0].n, 2);
+    } finally {
+      await db.query("UPDATE users SET presence = 'offline' WHERE id = $1", [agent2.id]);
+    }
+  });
+
+  test('a missed call is top priority, and goes back to the queue when its owner is not available', async () => {
+    const first = await ingest({ channel: 'sms', from: '613-555-0273', to: UM.smsOttawa, body: 'Hello', at: t0 }, { lookup: { name: 'Ada Example', roles: ['customer'], identities: [] } });
+    const call = await db.tx((q) => svc.logCall(q, agent, { call_id: 'own-b0', direction: 'outbound', from: '613-691-9880', to: '613-555-0273', result: 'answered', duration_seconds: 60, started_at: at(1).toISOString() }));
+    assert.notEqual(call.conversationId, first.conversationId);
+    // The owner is available: they keep it, and it jumps the line.
+    await db.query("UPDATE users SET presence = 'available' WHERE id = $1", [agent.id]);
+    try {
+      const m1 = await db.tx((q) => svc.logCall(q, agent2, { call_id: 'own-b1', direction: 'inbound', from: '613-555-0273', to: '613-691-9880', result: 'missed', started_at: at(2).toISOString() }));
+      assert.equal(m1.conversationId, call.conversationId);
+      const c1 = await conv(m1.conversationId);
+      assert.equal(Number(c1.owner_id), Number(agent.id));
+      assert.equal(c1.priority, 5);
+      assert.ok(c1.sla_due_at);
+    } finally {
+      await db.query("UPDATE users SET presence = 'offline' WHERE id = $1", [agent.id]);
+    }
+    // The owner is offline or busy: back to the queue for whoever is free.
+    const m2 = await db.tx((q) => svc.logCall(q, agent2, { call_id: 'own-b2', direction: 'inbound', from: '613-555-0273', to: '613-691-9880', result: 'missed', started_at: at(3).toISOString() }));
+    const c2 = await conv(m2.conversationId);
+    assert.equal(c2.owner_id, null);
+    assert.equal(c2.priority, 5);
+    const ev = await db.query("SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'event' ORDER BY id DESC LIMIT 1", [m2.conversationId]);
+    assert.equal(ev.rows[0].body, 'Returned to the queue: missed call, Alex Agent is not available');
+  });
+
   test('a call is its own conversation: never filed in the person\'s text or email, and a callback joins the missed call', async () => {
     const text = await ingest({ channel: 'sms', from: '613-555-0166', to: UM.smsOttawa, body: 'Can someone call me about Friday?', at: t0 });
     const before = await conv(text.conversationId);

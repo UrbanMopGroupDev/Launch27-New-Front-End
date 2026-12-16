@@ -109,6 +109,21 @@ export function htmlToText(html) {
     .trim();
 }
 
+// Notification emails (Launch27, booking systems, newsletters) are laid out with tables and
+// spacer rows: as text they become runs of empty lines, lines of spaces and invisible
+// characters (zero-width spaces, soft hyphens, the "preheader" padding some senders add), which
+// filled the timeline's preview with blank space. Those go; one empty line between paragraphs stays.
+const INVISIBLE = /[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u206a-\u206f\u3164\ufeff\uffa0]|\u034f|\u17b4|\u17b5/g;
+export function tidyText(text) {
+  return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/&(zwnj|zwj|shy|#8203|#847|#x200b|#x200c|#xad);/gi, '')
+    .replace(INVISIBLE, '')
+    .replace(/[ \t\u00a0]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 // Cut the quoted earlier messages a reply carries ("On Mon, Jane wrote:", "> ..."), so the
 // timeline shows what the customer actually wrote. The full text stays in the message meta.
 export function stripQuoted(text) {
@@ -189,7 +204,7 @@ export const attachmentParts = (msg) => walk(msg.payload, { text: null, html: nu
 export function parseGmailMessage(msg) {
   const headers = msg.payload?.headers || [];
   const { text, html, attachments } = walk(msg.payload, { text: null, html: null, attachments: [] });
-  const full = (text != null && text.trim() ? text : htmlToText(html || '')) || msg.snippet || '';
+  const full = tidyText((text != null && text.trim() ? text : htmlToText(html || '')) || msg.snippet || '');
   const body = stripQuoted(full);
   const fromRaw = header(headers, 'from');
   return {

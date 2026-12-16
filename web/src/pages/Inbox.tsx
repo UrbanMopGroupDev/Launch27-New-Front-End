@@ -441,7 +441,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
             </div>
           )}
           {closing && meta.data && (
-            <DonePanel initial={{}} roles={[]} meta={meta.data.dispositions} busy={bulk.isPending} onCancel={() => setClosing(false)} onSave={(d) => bulk.mutate(d)} />
+            <DonePanel roles={[]} meta={meta.data.dispositions} busy={bulk.isPending} onCancel={() => setClosing(false)} onSave={(d) => bulk.mutate(d)} />
           )}
         </div>
       )}
