@@ -9,7 +9,8 @@ import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
 import { ComplaintEngine } from '../tracker/ComplaintEngine';
-import { DeleteDialog, DeletedBanner, NewComplaintGuided, PrefilledNote, Req, ReqLegend, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
+import { NewComplaintGuided, PrefilledNote, Req, ReqLegend, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
+import { DeleteDialog, DeletedBanner } from '../tracker/DeleteComplaint';
 import { CLOSED, PROMPTS, SHORT_NUDGE, groupViews, missingNow, missingToResolve, needKind, tooShort } from '../tracker/guidedView';
 import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
@@ -835,7 +836,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
       <div className="crumbs small"><Link to="/complaint-tracking">Complaint Tracking</Link> / #{r.id}</div>
       <header className="ct-record-head">
         <div className="ct-record-title">
-          <TitleInput value={r.title} onSave={(title) => save.mutate({ title })} />
+          <TitleInput value={r.title} disabled={deleted} onSave={(title) => save.mutate({ title })} />
           {guided ? <StatusPill record={r} /> : <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>}
         </div>
         {!deleted && <div className="actions">
@@ -857,7 +858,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
               {meta.users.map((u) => <option key={u.id} value={u.id}>{u.name || u.email}</option>)}
             </select>
           </label>
-          {guided && <button className="link ct-delete" title="For a complaint made by mistake. It can be restored for 30 days." onClick={() => ask('delete')}>Delete</button>}
+          <button className="link ct-delete" title={`For a complaint made by mistake or a duplicate. It can be restored for ${meta.restore_days ?? 30} days.`} onClick={() => ask('delete')}>Delete</button>
         </div>}
       </header>
       {deleted && <DeletedBanner record={r} days={meta.restore_days ?? 30} canRestore={lead || (!!me.data && Number(r.deleted_by) === me.data.id)} />}
@@ -916,10 +917,10 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   );
 }
 
-function TitleInput({ value, onSave }: { value: string; onSave: (v: string) => void }) {
+function TitleInput({ value, disabled = false, onSave }: { value: string; disabled?: boolean; onSave: (v: string) => void }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  return <input className="ct-title-input" aria-label="Title" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => (text.trim() && text !== value ? onSave(text.trim()) : setText(value))} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
+  return <input className="ct-title-input" aria-label="Title" value={text} readOnly={disabled} onChange={(e) => setText(e.target.value)} onBlur={() => (text.trim() && text !== value ? onSave(text.trim()) : setText(value))} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
 }
 
 // Internal comments. Typing @ offers the team; the person mentioned gets a notification.

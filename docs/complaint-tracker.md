@@ -17,8 +17,8 @@ works today's complaints. Neither reads or changes the other's tables.
 > customer and staff names linked to real records (the fields look the same, as dropdowns).
 
 > **Guided tracker (Dec 12, 2026, Derek's request; a change to "Kustomer first").** One status
-> instead of Done plus Status, Delete with restore, and the few fields a complaint needs to be
-> created and to be resolved. Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
+> instead of Done plus Status, Delete with restore (now for everyone, Dec 16), and the few fields
+> a complaint needs to be created and to be resolved. Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
 > production** until Derek says, so production stays Kustomer's tracker through the move. See
 > [Guided tracker](#guided-tracker-tracker_guided) below.
 
@@ -128,6 +128,18 @@ customer, same full name). Clicking a row opens their latest complaint.
 The list has Kustomer's columns, sortable, with tick boxes for bulk actions (assign to me, mark
 done, set status).
 
+**Delete.** "Delete" on a complaint (for one made by mistake, or a duplicate) asks first, then
+takes it out of every view, count, the Customer card, High complaint frequency, the Inbox strip
+and the complaints reports. Nothing is erased: it moves to **Deleted (last 30 days)**, where whoever
+deleted it, a supervisor or an admin can open it and press "Restore it" for 30 days. A deleted
+complaint can't be changed or commented on until it is restored. Deleting doesn't touch Kustomer,
+and the Kustomer refresh leaves a deleted complaint deleted (it counts as edited here). Making a
+complaint from the same conversation again makes a new one. Every delete and restore is in the
+audit log. `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore`;
+the `deleted_at` / `deleted_by` columns come from migration 0071 (on develop they were already
+added by `0063_complaint_delete.sql`, so 0071 changes nothing here). With or without the guided
+tracker (it used to be guided only). Tests: `server/test/tracker-delete.test.js`.
+
 **From a conversation.** "Complaint" in the conversation toolbar opens the complaint already
 made for that conversation, or makes one (customer, cleaner, booking and lifetime spend filled
 in) and opens it. It replaces the old inline complaint panel; the conversation keeps its
@@ -169,10 +181,9 @@ the tracker is exactly as described above; nothing below applies.
 | Part | Where |
 | --- | --- |
 | Needed fields, view groups, guided views | `server/src/tracker/fields.js` (`CREATE_FIELDS`, `RESOLVE_FIELDS`, `VIEW_GROUPS`) |
-| Status rules, delete, restore | `server/src/tracker/service.js` |
-| Routes | `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore` |
+| Status rules | `server/src/tracker/service.js` |
 | Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
-| Table changes | `server/migrations/0063_complaint_delete.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
+| Table changes | `server/migrations/0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
 | Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |
 
 **One status.** "Mark done" is gone. **Update status** asks one question:
@@ -230,14 +241,6 @@ the client's latest visit in the last 30 days (a guess, and the page says so). I
 Service Date, Cleaner Name (only when one cleaner did the visit), Frequency (when it is one of
 the picklist's) and Location, never over something typed. The complaint shows what was filled
 and from which visit (`source_meta.prefilled`) until it is closed.
-
-**Delete.** Anyone can delete a complaint, after a warning that names it ("Delete this
-complaint?" / Keep it / Delete complaint). A deleted complaint leaves every list, count, the
-customer's history, High complaint frequency and the Inbox strip. It is kept in the database
-(`deleted_at`, `deleted_by`; nothing is purged) and listed under **Deleted (last 30 days)**,
-where the person who deleted it, a supervisor or an admin can **Restore** it for 30 days. A
-deleted complaint cannot be changed or commented on until it is restored. Both actions go in the
-audit log (`complaint.deleted`, `complaint.restored`).
 
 **Left menu.** The same saved views, grouped: In progress, Resolved, Follow-ups, Everything.
 

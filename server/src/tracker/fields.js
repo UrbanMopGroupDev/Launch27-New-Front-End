@@ -123,7 +123,7 @@ export const VIEWS = [
   // status Closed: each needs its real status.
   { slug: 'marked-done', group: 'open', guided: true, name: 'Marked done, not closed', where: `r.state = 'done' AND NOT (${statusIs('Closed')}) ` },
   // Deleted in the last 30 days: can still be restored.
-  { slug: 'deleted', group: 'all', guided: true, deleted: true, name: 'Deleted (last 30 days)', where: `r.deleted_at > now() - interval '${30} days'`, sort: 'deleted_at' },
+  { slug: 'deleted', group: 'all', deleted: true, name: 'Deleted (last 30 days)', where: `r.deleted_at > now() - interval '${30} days'`, sort: 'deleted_at' },
 ];
 
 // The list's columns, as in Kustomer's complaint searches.

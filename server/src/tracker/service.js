@@ -460,11 +460,10 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return { updated: list.length };
   }
 
-  // ---------- Delete and restore (guided tracker) ----------
+  // ---------- Delete and restore ----------
   // Deleting takes a complaint out of every list, count and report. The row stays: whoever
   // deleted it, or a lead, can restore it for RESTORE_DAYS days.
   async function remove(user, id) {
-    if (!guided) throw fail(404, 'Not found');
     const row = await one(db, 'UPDATE complaint_records SET deleted_at = now(), deleted_by = $2, edited_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, title', [id, user.id]);
     if (!row) {
       if (await one(db, 'SELECT 1 FROM complaint_records WHERE id = $1', [id])) return { id, deleted: true };
@@ -474,7 +473,6 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return { id, deleted: true };
   }
   async function restore(user, id) {
-    if (!guided) throw fail(404, 'Not found');
     const r = await one(db, `SELECT id, deleted_at, deleted_by, deleted_at > now() - interval '${RESTORE_DAYS} days' AS in_time FROM complaint_records WHERE id = $1`, [id]);
     if (!r) throw fail(404, 'Complaint not found');
     if (!r.deleted_at) return get(id);
