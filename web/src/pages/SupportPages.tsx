@@ -2,7 +2,7 @@ import { CleanerAdjustmentCard } from '../tracker/CleanerAdjustment';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { contactsInConflict, inbox, type Channel, type Contact, type ContactSummary, type Identity, type Role } from '../inbox/api';
+import { contactsInConflict, inbox, type Channel, type Contact, type ContactSummary, type Identity, type Role, type RoutingReason } from '../inbox/api';
 import { Customer360, Story } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { CleanerProfile } from '../inbox/CleanerProfile';
@@ -436,7 +436,96 @@ export function SupervisorPage() {
           </div>
         </section>
       </div>
+      <RoutingCheckPanel />
     </>
+  );
+}
+
+const REASON_LABEL: Record<RoutingReason, string> = {
+  no_queue: 'No queue',
+  manual_queue: 'Manual queue',
+  no_members: 'Nobody works this queue',
+  nobody_available: 'Nobody Available on this queue',
+  all_full: 'Everyone Available is at their limit',
+  only_returner: 'Put back by the only person Available',
+  assignable: 'Being assigned',
+};
+
+// Why waiting conversations aren't being assigned, and which queues each person gets work from.
+function RoutingCheckPanel() {
+  const data = useQuery({ queryKey: ['inbox', 'routing-check'], queryFn: inbox.routingCheck, refetchInterval: 30_000 });
+  const [showAll, setShowAll] = useState(false);
+  if (!data.data) return data.error ? <div className="error">{(data.error as Error).message}</div> : null;
+  const d = data.data;
+  const stuck = Object.entries(d.reasons).filter(([r]) => r !== 'assignable') as [RoutingReason, number][];
+  const list = showAll ? d.conversations : d.conversations.slice(0, 15);
+  return (
+    <section className="card" id="routing" style={{ marginTop: 16 }}>
+      <h2>Routing check</h2>
+      <p className="muted small">Why waiting conversations aren&rsquo;t being given to anyone. Routing tries again every minute; a conversation is only given to someone Available who works its queue and is under their limit.</p>
+      {d.waiting === 0 ? (
+        <p>Nothing is waiting.</p>
+      ) : stuck.length === 0 ? (
+        <p>{d.waiting} waiting, all about to be assigned.</p>
+      ) : (
+        <ul>
+          {stuck.sort((a, b) => b[1] - a[1]).map(([r, n]) => (
+            <li key={r}><b>{n}</b> {REASON_LABEL[r].toLowerCase()}</li>
+          ))}
+        </ul>
+      )}
+      <div>
+        <div className="table-wrap flat">
+          <table>
+            <thead><tr><th>Queue</th><th className="num">Waiting</th><th className="num">Works it</th><th className="num">Available</th><th className="num">With room</th></tr></thead>
+            <tbody>
+              {d.queues.map((q) => (
+                <tr key={q.id} className="static">
+                  <td>{q.name}{q.routing_mode === 'manual' ? <span className="muted small"> manual</span> : null}</td>
+                  <td className="num">{q.waiting || ''}</td>
+                  <td className={q.members ? 'num' : 'num neg'}>{q.members}</td>
+                  <td className={q.waiting && !q.available ? 'num neg' : 'num'}>{q.available}</td>
+                  <td className="num">{q.with_room}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="table-wrap flat" style={{ marginTop: 12 }}>
+          <table>
+            <thead><tr><th>Person</th><th>Status</th><th className="num">Open / limit</th><th>Gets work from</th></tr></thead>
+            <tbody>
+              {d.agents.map((a) => (
+                <tr key={a.id} className="static">
+                  <td>{a.name}</td>
+                  <td>{a.status || '—'}</td>
+                  <td className={a.available && !a.room ? 'num neg' : 'num'}>{a.load} / {a.limit}</td>
+                  <td className={a.queues.length ? undefined : 'neg'}>{a.queues.length ? a.queues.join(', ') : 'No queues: add them to a team'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {d.conversations.length > 0 && (
+        <div className="table-wrap flat" style={{ marginTop: 12 }}>
+          <table>
+            <thead><tr><th>Conversation</th><th>Queue</th><th>Waiting</th><th>Why it isn&rsquo;t assigned</th></tr></thead>
+            <tbody>
+              {list.map((c) => (
+                <tr key={c.id} onClick={() => (window.location.href = `/inbox/${c.id}?view=all`)}>
+                  <td>#{c.id} <span className="muted small">{c.channel}</span></td>
+                  <td>{c.queue || '—'}</td>
+                  <td>{ago(c.waiting_since)}</td>
+                  <td>{c.why}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {d.conversations.length > 15 && <button className="link small" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show fewer' : `Show all ${d.conversations.length}`}</button>}
+        </div>
+      )}
+    </section>
   );
 }
 

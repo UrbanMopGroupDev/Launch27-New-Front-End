@@ -20,6 +20,7 @@ import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindFor
 import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
+import { routingHealth } from './routing-health.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
@@ -1082,6 +1083,11 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const frt = await one(db, `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_response_at - created_at)/60) AS median_minutes, count(*)::int AS n
       FROM conversations WHERE first_response_at IS NOT NULL AND created_at >= now() - interval '7 days'`);
     res.json({ queues, agents, first_response: frt });
+  }));
+
+  // Routing check: why each waiting conversation isn't assigned, and who works which queue.
+  r.get('/supervisor/routing', needRole('supervisor', 'admin'), wrap(async (req, res) => {
+    res.json(await routingHealth(db));
   }));
 
   // ---------- admin: routing rules ----------
