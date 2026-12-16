@@ -100,7 +100,7 @@ export function createDecisions({ db, guidance, today }) {
 
   /** Everything the "Log the decision" card needs for one complaint. */
   async function forRecord(id) {
-    const r = await one(db, 'SELECT id, contact_id, l27_customer_id FROM complaint_records WHERE id = $1', [id]);
+    const r = await one(db, 'SELECT id, contact_id, l27_customer_id FROM complaint_records WHERE id = $1 AND deleted_at IS NULL', [id]);
     if (!r) return null;
     const g = guidance ? await guidance(id).catch(() => null) : null;
     const shown = shownOptions(g);
@@ -127,7 +127,7 @@ export function createDecisions({ db, guidance, today }) {
   }
 
   async function log(user, id, body) {
-    const r = await one(db, 'SELECT id, contact_id, l27_customer_id, customer_name, final_resolution_category FROM complaint_records WHERE id = $1', [id]);
+    const r = await one(db, 'SELECT id, contact_id, l27_customer_id, customer_name, final_resolution_category FROM complaint_records WHERE id = $1 AND deleted_at IS NULL', [id]);
     if (!r) return null;
     const d = normalizeDecision(body, { today: today() });
     // What the playbook showed is read here, not taken from the browser.

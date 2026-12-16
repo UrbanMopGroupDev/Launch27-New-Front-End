@@ -2532,6 +2532,15 @@ a.rep-factor:hover b { text-decoration: underline; }
 .ct-meta { margin-bottom: 12px; line-height: 1.9; }
 .ct-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 14px; align-items: start; }
 .ct-panel label { margin-bottom: 10px; }
+fieldset.ct-panels { border: 0; margin: 0; padding: 0; min-width: 0; }
+/* Delete a complaint: the warning, the link, and the banner on a deleted one. */
+.ct-dialog { width: min(600px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
+.ct-dialog h2 { margin: 0 0 4px; }
+.ct-dialog p { margin: 0 0 10px; }
+.ct-delete-what { border-left: 3px solid var(--danger); background: #fdf5f5; border-radius: 0 6px 6px 0; padding: 8px 12px; margin: 8px 0 12px; }
+button.link.ct-delete { color: var(--danger); margin-left: 6px; }
+.ct-deleted { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #fdecea; color: var(--danger-ink, #991b1b); border-radius: 8px; padding: 10px 14px; margin: 8px 0 12px; }
+.ct-deleted-error { font-weight: 600; }
 .ct-panel input, .ct-panel select, .ct-panel textarea, .ct-comments textarea, .ct-adjust-body input, .ct-adjust-body select, .ct-adjust-body textarea { width: 100%; }
 .ct-comment { border-top: 1px solid var(--border); padding: 8px 0; }
 .ct-comment-body { white-space: pre-wrap; overflow-wrap: anywhere; }

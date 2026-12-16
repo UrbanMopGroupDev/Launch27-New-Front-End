@@ -430,7 +430,7 @@ describe('Complaints tracker', () => {
       assert.ok((await t.ensureSample()) > 5);
       assert.equal(await t.ensureSample(), 0);
       const counts = await t.counts();
-      for (const v of VIEWS.filter((x) => x.where && x.slug !== 'to-schedule-a-reclean')) assert.ok(counts[v.slug] > 0, `${v.name} has a sample`);
+      for (const v of VIEWS.filter((x) => x.where && !x.deleted && x.slug !== 'to-schedule-a-reclean')) assert.ok(counts[v.slug] > 0, `${v.name} has a sample`);
       assert.equal(await createTracker({ db: await freshDb(), config: { l27Mode: 'live' }, log: quiet }).ensureSample(), 0, 'never in production');
     } finally {
       await db.close();
@@ -547,7 +547,7 @@ describe('Tracker and adjustments over the API', () => {
       await call(admin, '/api/me'); // first visit makes the users row, so a mention can find her
 
       const meta = (await call(agent, '/api/tracker/meta')).body;
-      assert.equal(meta.views.length, 13, "Kustomer's 13 searches; the manager review view is an extra");
+      assert.equal(meta.views.length, 14, "Kustomer's 13 searches (the manager review view is an extra), and Deleted");
       assert.deepEqual(meta.panels.map((p) => p.label), ['Complaint Information', 'Resolution Information', 'Approval', 'Complaint Category']);
       assert.ok(meta.fields.every((f) => !('k' in f)));
       assert.equal(meta.columns.length, 12);
