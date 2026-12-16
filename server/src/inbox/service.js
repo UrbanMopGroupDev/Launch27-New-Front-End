@@ -11,6 +11,7 @@ import { formatEmailBody } from './email/format.js';
 import { fillTemplate, templateVars } from './templates.js';
 import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
 import { holdOutbound } from './outbox.js';
+import { checkStall } from './routing-health.js';
 
 const DAY = 24 * 3600_000;
 export const REOPEN_WINDOW = { email: 14 * DAY, sms: 2 * DAY, voice: 2 * DAY, chat: 2 * DAY };
@@ -1289,7 +1290,13 @@ export async function setPresence(q, user, presence) {
 
 // ---------- background tick: snoozes and SLA alarms ----------
 
-export async function tick(q, now = new Date()) {
+// When the routing stall alert last went out (one server process).
+let lastStallAlertAt = null;
+export function resetStallAlert() {
+  lastStallAlertAt = null;
+}
+
+export async function tick(q, now = new Date(), { log = null } = {}) {
   const woke = await many(q, "UPDATE conversations SET status = 'open', snooze_until = NULL, updated_at = now() WHERE status = 'snoozed' AND snooze_until <= $1 RETURNING *", [now]);
   for (const c of woke) {
     await event(q, c.id, 'Snooze ended', { type: 'woken' });
@@ -1320,6 +1327,17 @@ export async function tick(q, now = new Date()) {
     const targets = new Set([c.owner_id, ...(await supervisors(q)).map((s) => s.id)].filter(Boolean));
     for (const id of targets) await notify(q, id, 'sla_breach', c.id, 'A reply target was missed');
   }
+  // A waiting conversation with no queue is never looked at by routing (its queue was removed,
+  // or it was opened with none): it goes to the Default Queue so someone gets it.
+  const queueless = await many(
+    q,
+    `UPDATE conversations SET queue_id = (SELECT id FROM queues WHERE slug = 'fallback'), updated_at = now()
+     WHERE status = 'open' AND owner_id IS NULL AND queue_id IS NULL AND merged_into_id IS NULL
+       AND EXISTS (SELECT 1 FROM queues WHERE slug = 'fallback') RETURNING id`,
+  );
+  for (const c of queueless) await event(q, c.id, 'Put in Default Queue: it had no queue, so routing could not give it to anyone', { type: 'routed', rule: 'No queue' });
   const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors, assignWaiting });
-  return { woke: woke.length, warned: warn.length, breached: breached.length, ...wf };
+  const stall = await checkStall(q, { now, supervisors, log, lastAlertAt: lastStallAlertAt });
+  if (stall) lastStallAlertAt = now;
+  return { woke: woke.length, warned: warn.length, breached: breached.length, queueless: queueless.length, stalled: !!stall, ...wf };
 }

@@ -1,5 +1,5 @@
 // Undo send (docs/inbox-undo-send.md). Every email and text the team sends from the platform waits 60 seconds before it
-// goes: the message is saved as "scheduled" with what will be sent (outbound_holds, migration 0069), shows in the
+// goes: the message is saved as "scheduled" with what will be sent (outbound_holds, migration 0070), shows in the
 // conversation with a countdown and Unsend, and the outbox sends it when the time is up. Unsend in those 60 seconds
 // cancels it for good; after that it has gone and can't be recalled.
 //

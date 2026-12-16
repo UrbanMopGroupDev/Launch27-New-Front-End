@@ -17,7 +17,12 @@ describe('personalization variables', () => {
     assert.equal(templateKey('my_first_name'), 'my_first_name');
     assert.equal(templateKey('agent.firstName'), 'my_first_name');
     assert.equal(templateKey('user.name'), 'my_name');
-    for (const w of ['eta', 'next_booking', 'customer.email', 'booking.date', '']) assert.equal(templateKey(w), null, w);
+    for (const w of ['eta', 'customer.email', '']) assert.equal(templateKey(w), null, w);
+    // The booking's date and time are filled in the reply box; the server has no booking, so it never sends them raw.
+    assert.equal(templateKey('next_booking'), 'booking');
+    assert.equal(templateKey('booking.date'), 'booking_date');
+    assert.equal(templateKey('booking_time'), 'booking_time');
+    assert.deepEqual(fillTemplate('See you {{booking_date}}', templateVars({ contactName: 'Ada' })).unknown, ['{{booking_date}}']);
   });
 
   test('each recipient gets their own name; someone with no name on file is "there"', () => {

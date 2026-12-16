@@ -21,6 +21,7 @@ import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
 import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
+import { routingHealth } from './routing-health.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
@@ -1093,6 +1094,11 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.json({ queues, agents, first_response: frt });
   }));
 
+  // Routing check: why each waiting conversation isn't assigned, and who works which queue.
+  r.get('/supervisor/routing', needRole('supervisor', 'admin'), wrap(async (req, res) => {
+    res.json(await routingHealth(db));
+  }));
+
   // ---------- admin: routing rules ----------
 
   r.get('/admin/rules', wrap(async (req, res) => {
@@ -1407,10 +1413,12 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
     r.put('/admin/canned/:id?', needEditor, wrap(async (req, res) => {
     const { shortcut, title, body, channels = [] } = req.body || {};
+    const folder = String(req.body?.folder || '').trim().slice(0, 80) || null;
     if (!shortcut || !title || !body) throw new svc.InboxError(400, 'Shortcut, title and text are required');
+    // edited_at: a reply saved here is never overwritten by a later import from Kustomer.
     const row = req.params.id
-      ? await one(db, 'UPDATE canned_responses SET shortcut = $2, title = $3, body = $4, channels = $5::jsonb WHERE id = $1 RETURNING *', [req.params.id, shortcut, title, body, toJson(channels)])
-      : await one(db, 'INSERT INTO canned_responses (shortcut, title, body, channels) VALUES ($1,$2,$3,$4::jsonb) RETURNING *', [shortcut, title, body, toJson(channels)]);
+      ? await one(db, 'UPDATE canned_responses SET shortcut = $2, title = $3, body = $4, channels = $5::jsonb, folder = $6, edited_at = now() WHERE id = $1 RETURNING *', [req.params.id, shortcut, title, body, toJson(channels), folder])
+      : await one(db, 'INSERT INTO canned_responses (shortcut, title, body, channels, folder, edited_at) VALUES ($1,$2,$3,$4::jsonb,$5, now()) RETURNING *', [shortcut, title, body, toJson(channels), folder]);
     await svc.audit(db, req.user.id, 'canned.saved', 'canned_response', row.id, { shortcut, title });
     res.json(row);
   }));

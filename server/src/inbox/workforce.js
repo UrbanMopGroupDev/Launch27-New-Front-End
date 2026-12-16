@@ -44,6 +44,13 @@ export const DEFAULT_SETTINGS = {
   // agent to carry on from (they can change or delete it). {{first_name}} is the person's
   // first name, {{my_first_name}} the agent's. Empty: no opener.
   sms_opener: "Hi {{first_name}}, it's {{my_first_name}} from UrbanMop. ",
+  // Routing stall alert: when this many conversations have waited unassigned over
+  // stall_alert_minutes while someone is Available, supervisors and admins get a notification
+  // (at most once every stall_alert_every_minutes) and the server logs "routing stalled".
+  // 0 turns it off.
+  stall_alert_count: 10,
+  stall_alert_minutes: 15,
+  stall_alert_every_minutes: 60,
 };
 
 export const SETTINGS_EDITORS = ['everyone', 'supervisors', 'admins'];

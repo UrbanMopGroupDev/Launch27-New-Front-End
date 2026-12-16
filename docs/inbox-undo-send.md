@@ -32,7 +32,7 @@ It is there for the message sent by mistake: Ctrl+Enter pressed too early, the w
 
 | Part | Code | What happens |
 | --- | --- | --- |
-| Hold | `reply()` in `server/src/inbox/service.js` with `holdMs` | The message is saved as `scheduled` with `meta.send_at` and `meta.typed` (what was typed, for Unsend); what will be sent (recipients, subject, HTML, thread, files as base64) is kept in `outbound_holds` (migration 0069). The reply box's draft is cleared. Nothing counts it as a reply yet (SLA, reply target, last message) |
+| Hold | `reply()` in `server/src/inbox/service.js` with `holdMs` | The message is saved as `scheduled` with `meta.send_at` and `meta.typed` (what was typed, for Unsend); what will be sent (recipients, subject, HTML, thread, files as base64) is kept in `outbound_holds` (migration 0070). The reply box's draft is cleared. Nothing counts it as a reply yet (SLA, reply target, last message) |
 | Idempotency | same | A repeated Send with the same key (double click, retry) returns the held message; nothing is held twice |
 | Unsend | `unsend()` in `outbox.js`, `POST /api/conversations/:id/messages/:mid/unsend` | One UPDATE moves it from `scheduled` to `cancelled`, only while it is still scheduled and its time is not up. Refused (409) once it has gone or was already unsent. Audited (`message.unsent`) |
 | Release | `createOutbox()` in `outbox.js`, started in `index.js`, every 2 s | Claims each due message (`scheduled` → `sending`, one UPDATE), re-checks STOP (`contact_identities.opted_out` and `sms_opt_outs`), calls `sendOutbound` with the same guarded connectors as before, saves the result and then counts it as a reply (`afterReplySent`, the same bookkeeping as an immediate send; whatever was typed since stays in the box) |

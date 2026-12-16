@@ -195,7 +195,7 @@ app.get('*', (req, res, next) => {
 // Failures are logged and counted; /readyz reports the worker as failing after 5 in a row.
 const worker = setInterval(async () => {
   try {
-    await db.tx((q) => tick(q));
+    await db.tx((q) => tick(q, new Date(), { log }));
     emailSync?.maybeRun()?.catch((err) => log.error('email sync failed', { error: err.message }));
     for (const p of Object.values(smsProviders)) await p.tick();
     await sessions.purgeExpired();

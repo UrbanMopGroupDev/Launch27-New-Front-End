@@ -45,6 +45,9 @@ export function registerKustomerRoutes(r, { migration, needRole, wrap }) {
   r.post('/admin/kustomer/google-reviews/check', team, h(async (req, res) => res.json(await migration.reviewStatusCheck())));
   r.post('/admin/kustomer/google-reviews/import', team, h(async (req, res) => res.status(201).json(await migration.reviewStatusImport(req.user))));
   r.post('/admin/kustomer/google-reviews/:id/rollback', team, h(async (req, res) => res.json(await migration.reviewStatusRollback(req.user, id(req)))));
+  // Saved replies (Kustomer's shortcuts): check, then import (updates the same replies when run again).
+  r.post('/admin/kustomer/saved-replies/check', team, h(async (req, res) => res.json(await migration.savedRepliesCheck())));
+  r.post('/admin/kustomer/saved-replies/import', team, h(async (req, res) => res.status(201).json(await migration.savedRepliesImport(req.user))));
   // The cutover: anyone can check what it would do; a supervisor or admin applies or undoes it.
   const ids = (v) => (Array.isArray(v) ? v.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []);
   // Check and Apply read Kustomer for minutes on a real account, so each answers with its result
