@@ -31,7 +31,9 @@ Support settings → **Kustomer migration**.
    in your Kustomer admin). **Test API connection** shows exactly which of these the key can
    read, and which is refused. The Google review statuses step (7) also needs Kustomer's
    **customer search** (a role such as `org.user.search.read`); the connection test lists it as
-   optional.
+   optional. The Saved replies step needs Kustomer's **shortcuts** (a role such as
+   `org.permission.shortcut.read` or `org.user.shortcut.read`); the connection test lists it as
+   optional too.
 2. **Encryption key.** Set `KUSTOMER_EXPORT_KEY` in Railway production: 32+ random characters,
    kept only in Railway. Without it the export page stays off. Losing it makes the exported copy
    unreadable (export again); changing it does the same.
@@ -283,6 +285,33 @@ written to Launch27 and nothing is sent to anyone.
   here is never overwritten or brought back.
 - **Roll back** removes what that run added, except notes a person has since edited, unpinned or
   deleted (those were a person's decision and stay as they are).
+
+## Saved replies
+
+Kustomer's **shortcuts** (the team's saved replies) come over as the inbox's saved replies, on the
+migration page's **Saved replies** step. It reads `GET /v1/shortcuts` live (not the export), so it
+can run any time before Kustomer closes; nothing is written to Kustomer.
+
+- **Check** reads every shortcut and changes nothing: how many are new, to update, already here
+  or skipped (deleted in Kustomer, no name, no text), each shortcut with its folder, channel and
+  `/word`, the placeholders that have no equivalent here, and the field names Kustomer sent (names
+  only), so the mapping can be confirmed on the first real Check.
+- **Import** adds the new ones and updates changed ones. Each keeps Kustomer's id
+  (`canned_responses.kustomer_id`, `source = 'kustomer'`), so importing again updates the same
+  reply. A reply saved in Saved replies here (`edited_at`) is never overwritten by an import.
+- **What is read**: the name (`name`/`title`), the text (`draft.body`, else `body`, `text`,
+  `content`; HTML becomes plain text), the channels (`channel(s)`, `draft.channel`; email, text,
+  chat and voice are kept, others mean any channel) and the folder (`folder`, `category`,
+  `categories[0]`, or the folder linked in `relationships`). Kustomer's API documentation wasn't
+  reachable when this was built, so check the field list on the first real Check before importing.
+- **The `/` word** comes from the name (`Running late - 15 min` → `/running_late_15_min`), with
+  `_2`, `_3` added when a word is taken. A reply made here keeps its word.
+- **Placeholders** are written the portal's way: `{{ customer.firstName }}` → `{{first_name}}`,
+  last and full name, the agent's names, and the booking's `{{booking_date}}`, `{{booking_time}}`
+  and `{{booking}}` (date and time). Liquid filters (`| default: ...`) are dropped. Anything else
+  (custom fields such as `{{conversation.custom.x}}`, `{% if %}` blocks, snippets) stays in the
+  text and is listed: the reply box shows it in red and won't send until it is replaced, so a raw
+  `{{ }}` never reaches a customer.
 
 ## Google review statuses
 

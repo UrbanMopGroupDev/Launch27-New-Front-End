@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type KustomerCutoverCheck, type KustomerCutoverJob, type KustomerCutoverPending, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerReviewCheck, type KustomerReviewRun, type KustomerTest, type KustomerScope, type KustomerMessageShape } from './api';
+import { inbox, type KustomerCutoverCheck, type KustomerCutoverJob, type KustomerCutoverPending, type KustomerCutoverRun, type KustomerCutoverTally, type KustomerCutoverTarget, type KustomerImport, type KustomerExport, type KustomerMatch, type KustomerMatchKind, type KustomerNoteRun, type KustomerPinnedCheck, type KustomerReviewCheck, type KustomerSavedRepliesCheck, type KustomerSavedRepliesImport, type KustomerSavedReplyRow, type KustomerReviewRun, type KustomerTest, type KustomerScope, type KustomerMessageShape } from './api';
 import { shapeText } from './kustomerShape';
 import { isPending, jobKey, progressPercent, progressText } from './cutoverJob';
 import { ago, useInboxMe } from './util';
@@ -195,6 +195,7 @@ export function KustomerMigrationPanel() {
 
       <CutoverStep runs={d.cutovers || []} quiet={!open && run?.status !== 'running' && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
 
+      <SavedRepliesStep ready={d.available} busy={busy} act={act} />
       <ReviewStatusStep runs={d.review_status_runs || []} enabled={d.import_enabled} ready={d.available && run?.status !== 'running' && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
 
       <section className="channel-block">
@@ -341,6 +342,72 @@ function PinnedNotesStep({ runs, enabled, ready, busy, act }: { runs: KustomerNo
 // Kustomer's customer search (not the export, which doesn't reach every customer); Check reads
 // and counts, changing nothing. A status someone set here is never overwritten.
 const REVIEW_LABEL: Record<string, string> = { emailed: 'emailed', promised: 'promised', received: 'reviewed', do_not_contact: 'do not contact' };
+const ACTION_LABEL: Record<KustomerSavedReplyRow['action'], string> = { new: 'New', update: 'Updated', unchanged: 'Already here', skip: 'Skipped' };
+
+// ---- Saved replies: Kustomer's shortcuts become the inbox's saved replies ----
+function SavedRepliesStep({ ready, busy, act }: { ready: boolean; busy: boolean; act: <T>(fn: () => Promise<T>, after?: (v: T) => void) => Promise<void> }) {
+  const [check, setCheck] = useState<KustomerSavedRepliesCheck | null>(null);
+  const [done, setDone] = useState<KustomerSavedRepliesImport | null>(null);
+  const todo = check ? check.new + check.update : 0;
+  return (
+    <section className="channel-block">
+      <h3>Saved replies</h3>
+      <p className="small">
+        Kustomer's shortcuts become saved replies here, with their name, text, channel and folder. Placeholders are changed to the portal's (<code>{'{{ customer.firstName }}'}</code> becomes <code>{'{{first_name}}'}</code>); ones with no equivalent are listed below and stay in the text, and the reply box won't send a message until they are replaced. Check first: it only reads Kustomer. Importing again updates the same replies and never overwrites one edited here. Edit them in <Link to="/inbox-settings?tab=canned">Saved replies</Link>.
+      </p>
+      <div className="backfill-actions">
+        <button type="button" className="secondary" disabled={busy || !ready} onClick={() => act(inbox.kustomerSavedRepliesCheck, (v) => { setCheck(v); setDone(null); })}>Check</button>
+        <button
+          type="button"
+          disabled={busy || !ready || !check || !todo}
+          onClick={() => check && window.confirm(`Import ${n(check.new)} new and update ${n(check.update)} saved replies from Kustomer? Kustomer is not changed.`) && act(inbox.kustomerSavedRepliesImport, (v) => { setDone(v); setCheck(null); })}
+        >
+          Import {check ? n(todo) : ''} saved replies
+        </button>
+        {!ready && <span className="muted small">Needs the Kustomer connection.</span>}
+        {ready && !check && !done && <span className="muted small">Run the check first.</span>}
+      </div>
+      {done && <p className="small"><b>{n(done.added)} added, {n(done.updated)} updated</b> · {n(done.unchanged)} already here · {n(done.skipped)} skipped</p>}
+      {check && (
+        <div className="backfill-job">
+          <p className="small">
+            <b>{n(check.total)} shortcuts in Kustomer</b> · {n(check.new)} new · {n(check.update)} to update · {n(check.unchanged)} already here · {n(check.skip)} skipped
+          </p>
+          {check.unmapped.length > 0 && (
+            <div className="small">
+              <b>Placeholders with no equivalent here</b> (replace them in the reply before sending, or edit the saved reply):
+              <ul>
+                {check.unmapped.map((u) => <li key={u.placeholder}><code>{u.placeholder}</code> · in {u.replies.slice(0, 5).join(', ')}{u.replies.length > 5 ? ` and ${u.replies.length - 5} more` : ''}</li>)}
+              </ul>
+            </div>
+          )}
+          <details className="small">
+            <summary>Every shortcut ({n(check.rows.length)})</summary>
+            <table className="table small">
+              <thead><tr><th>Name</th><th>Folder</th><th>Channel</th><th>Here</th><th /></tr></thead>
+              <tbody>
+                {check.rows.map((r) => (
+                  <tr key={r.kustomer_id || r.name}>
+                    <td>{r.name || <span className="muted">No name</span>}{r.body && <div className="muted canned-body">{r.body}</div>}</td>
+                    <td>{r.folder || <span className="muted">None</span>}</td>
+                    <td>{r.channels.length ? r.channels.join(', ') : 'Any'}</td>
+                    <td>{r.shortcut ? `/${r.shortcut}` : ''}</td>
+                    <td>{ACTION_LABEL[r.action]}{r.why ? `: ${r.why}` : ''}{r.unmapped.length ? ` · ${r.unmapped.length} placeholder${r.unmapped.length === 1 ? '' : 's'} to replace` : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+          <details className="small">
+            <summary>Fields Kustomer sent</summary>
+            <p className="muted">Field names only, to confirm the text, channel and folder were read from the right place: {check.fields.join(', ') || 'none'}.</p>
+          </details>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function ReviewStatusStep({ runs, enabled, ready, busy, act }: { runs: KustomerReviewRun[]; enabled: boolean; ready: boolean; busy: boolean; act: <T>(fn: () => Promise<T>, after?: (v: T) => void) => Promise<void> }) {
   const [check, setCheck] = useState<KustomerReviewCheck | null>(null);
   const running = runs.some((x) => x.status === 'running');

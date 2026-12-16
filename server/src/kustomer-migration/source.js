@@ -70,6 +70,8 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
     conversation: async (id) => (await get(`/v1/conversations/${enc(id)}`))?.data || null,
     users: () => all('/v1/users'),
     queues: () => all('/v1/routing/queues'),
+    // Saved replies (Kustomer's shortcuts), for the Saved replies step (saved-replies.js).
+    shortcuts: () => all('/v1/shortcuts'),
     /**
      * Every customer a Kustomer customer search finds (whole records), following links.next with
      * the same criteria. criteria: { and: [...], or: [...] } as Kustomer's saved searches hold it.
@@ -124,6 +126,11 @@ export function createKustomerSource(client, { rpm = 300, sleep = sleepMs, now =
       for (const [name, path] of [['List users (cutover: who owns each open conversation)', '/v1/users'], ['List queues (cutover: which queue each open conversation is in)', '/v1/routing/queues']]) {
         const r = await check(name, () => get(path, { page: 1, pageSize: 5 }));
         rows.push({ ...r.row, optional: true, hint: r.row.ok ? null : 'Not needed for the export. Without it, owners and queues are picked by hand at the cutover.' });
+      }
+      // Only the Saved replies step needs this (Kustomer's shortcuts).
+      {
+        const r = await check('List shortcuts (saved replies)', () => get('/v1/shortcuts', { page: 1, pageSize: 5 }));
+        rows.push({ ...r.row, optional: true, hint: r.row.ok ? null : 'Needed only to bring over saved replies. A 403 means the key is missing the shortcut read role.' });
       }
       // Only the Google review statuses step needs this (Kustomer's customer search).
       {

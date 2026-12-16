@@ -130,7 +130,14 @@ export function generateKustomerData({ customers = [], teams = [], seed = 11, no
   // Who the ids on conversations are (the cutover names each open conversation's owner and queue).
   const users = [{ type: 'user', id: 'user-agent1', attributes: { name: 'Agent One', email: 'agent1@company.example' } }];
   const queues = [{ type: 'queue', id: 'queue-ops', attributes: { name: 'Operations Queue', displayName: 'Operations Queue' } }];
-  return { customers: kCustomers, conversations, messages, notes, attachments, users, queues };
+  // Saved replies (shortcuts), with Kustomer's placeholders: one that maps, one that doesn't, one deleted.
+  const shortcuts = [
+    { type: 'shortcut', id: 'sc-late', attributes: { name: 'Running late', category: 'Day of clean', channels: ['sms'], draft: { body: 'Hi {{ customer.firstName }}, your cleaner is running about 15 minutes late. Sorry for the wait!' } } },
+    { type: 'shortcut', id: 'sc-confirm', attributes: { name: 'Booking confirmation', category: 'Bookings', channels: ['email', 'sms'], draft: { body: '<p>Hi {{customer.firstName}},</p><p>You are booked for {{ booking_date }} at {{booking_time}}.</p><p>{{agent.firstName}}</p>' } } },
+    { type: 'shortcut', id: 'sc-key', attributes: { name: 'Key pickup', category: 'Day of clean', draft: { body: 'Hi {{customer.firstName}}, where should {{conversation.custom.cleanerStr}} pick up the key?' } } },
+    { type: 'shortcut', id: 'sc-old', attributes: { name: 'Old promo', deleted: true, draft: { body: 'Old promo text' } } },
+  ];
+  return { customers: kCustomers, conversations, messages, notes, attachments, users, queues, shortcuts };
 }
 
 // The part of Kustomer's customer search the migration uses: "and" of { <field>: { equals } }
@@ -193,6 +200,7 @@ export function createSyntheticKustomer(data, { hooks = {} } = {}) {
       }
       if (parts[1] === 'users' && parts.length === 2) return page(data.users || [], q, u.pathname);
       if (parts[1] === 'routing' && parts[2] === 'queues') return page(data.queues || [], q, u.pathname);
+      if (parts[1] === 'shortcuts' && parts.length === 2) return page(data.shortcuts || [], q, u.pathname);
       if (parts[1] === 'attachments') {
         const a = data.attachments.get(parts[2]);
         if (!a) throw notFound();
