@@ -3,9 +3,10 @@
 import { Fragment, useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { inbox, type ChannelState, type HistoryEntry, type L27Write, type SettingsEditors, type SlaPolicy, type User, type WorkspaceSettings } from '../inbox/api';
+import { inbox, type Channel, type ChannelState, type HistoryEntry, type L27Write, type SettingsEditors, type SlaPolicy, type User, type WorkspaceSettings } from '../inbox/api';
 import { ago, useInboxMe, useMeta } from '../inbox/util';
 import { DurationInput, Switch } from '../inbox/settingsUi';
+import { groupByFolder } from '../inbox/savedReplies';
 import { formatMinutes } from '../lib/routingRules';
 import { RulesEditor } from './RoutingRules';
 import { SmsPanel, TextOpener } from '../inbox/SmsPanel';
@@ -215,7 +216,8 @@ function SlaRow({ policy, canEdit }: { policy: SlaPolicy; canEdit: boolean }) {
 
 // ---------- Saved replies ----------
 
-const BLANK = { id: undefined as number | undefined, shortcut: '', title: '', body: '' };
+const BLANK = { id: undefined as number | undefined, shortcut: '', title: '', body: '', folder: '', channels: [] as Channel[] };
+const REPLY_CHANNELS: { id: Channel; label: string }[] = [{ id: 'email', label: 'Email' }, { id: 'sms', label: 'Text' }];
 
 function CannedEditor({ canEdit }: { canEdit: boolean }) {
   const meta = useMeta();
@@ -227,35 +229,48 @@ function CannedEditor({ canEdit }: { canEdit: boolean }) {
   const save = async () => {
     setError(null);
     try {
-      await inbox.saveCanned(draft);
+      await inbox.saveCanned({ ...draft, folder: draft.folder.trim() || null });
       setDraft(BLANK);
       refresh();
     } catch (err) {
       setError((err as Error).message);
     }
   };
-  const list = (meta.data?.canned || []).filter((c) => !q || `${c.shortcut} ${c.title} ${c.body}`.toLowerCase().includes(q.toLowerCase()));
-  const taken = meta.data?.canned.some((c) => c.shortcut === draft.shortcut && c.id !== draft.id);
+  const all = meta.data?.canned || [];
+  const list = all.filter((c) => !q || `${c.shortcut} ${c.title} ${c.body} ${c.folder || ''}`.toLowerCase().includes(q.toLowerCase()));
+  const groups = groupByFolder(list);
+  const folders = [...new Set(all.map((c) => c.folder).filter(Boolean))] as string[];
+  const taken = all.some((c) => c.shortcut === draft.shortcut && c.id !== draft.id);
+  const toggle = (ch: Channel) => setDraft({ ...draft, channels: draft.channels.includes(ch) ? draft.channels.filter((x) => x !== ch) : [...draft.channels, ch] });
   return (
     <>
       <div className="ws-intro">
-        <p className="muted small">Type <b>/</b> in the reply box to use these. <code>{'{{first_name}}'}</code> fills in the contact’s first name.</p>
+        <p className="muted small">
+          Use these from the <b>Saved replies</b> button in the reply box, or type <b>/</b> and the shortcut. <code>{'{{first_name}}'}</code> fills in the contact’s first name; <code>{'{{booking_date}}'}</code> and <code>{'{{booking_time}}'}</code> the booking’s date and time (the conversation’s booking, else their next one). Replies from Kustomer come in on the Kustomer migration tab.
+        </p>
         <input type="search" className="rules-search" placeholder="Find a saved reply…" aria-label="Find a saved reply" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       <div className="canned-layout">
         <section className="card no-pad">
-          {list.map((c) => (
-            <div key={c.id} className={draft.id === c.id ? 'canned-row editing' : 'canned-row'}>
-              <div className="grow">
-                <b>/{c.shortcut}</b> <span>{c.title}</span>
-                <div className="small muted canned-body">{c.body}</div>
-              </div>
-              {canEdit && (
-                <span className="actions">
-                  <button type="button" className="link small" onClick={() => setDraft({ id: c.id, shortcut: c.shortcut, title: c.title, body: c.body })}>Edit</button>
-                  <button type="button" className="link small danger-link" onClick={() => window.confirm(`Delete /${c.shortcut}?`) && inbox.deleteCanned(c.id).then(refresh)}>Delete</button>
-                </span>
-              )}
+          {groups.map(([folder, rows]) => (
+            <div key={folder || '-'}>
+              <div className="canned-folder small muted">{folder || 'No folder'} · {rows.length}</div>
+              {rows.map((c) => (
+                <div key={c.id} className={draft.id === c.id ? 'canned-row editing' : 'canned-row'}>
+                  <div className="grow">
+                    <b>/{c.shortcut}</b> <span>{c.title}</span>
+                    {!!c.channels.length && <span className="muted small"> · {c.channels.map((ch) => REPLY_CHANNELS.find((x) => x.id === ch)?.label || ch).join(', ')} only</span>}
+                    {c.source === 'kustomer' && <span className="muted small"> · from Kustomer</span>}
+                    <div className="small muted canned-body">{c.body}</div>
+                  </div>
+                  {canEdit && (
+                    <span className="actions">
+                      <button type="button" className="link small" onClick={() => setDraft({ id: c.id, shortcut: c.shortcut, title: c.title, body: c.body, folder: c.folder || '', channels: c.channels.filter((ch) => REPLY_CHANNELS.some((x) => x.id === ch)) })}>Edit</button>
+                      <button type="button" className="link small danger-link" onClick={() => window.confirm(`Delete /${c.shortcut}?`) && inbox.deleteCanned(c.id).then(refresh)}>Delete</button>
+                    </span>
+                  )}
+                </div>
+              ))}
             </div>
           ))}
           {!list.length && <p className="muted small pad">{q ? 'Nothing matches.' : 'No saved replies yet.'}</p>}
@@ -272,6 +287,18 @@ function CannedEditor({ canEdit }: { canEdit: boolean }) {
               Title
               <input value={draft.title} placeholder="Cleaner running late" onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
             </label>
+            <label className="wf-field">
+              Folder
+              <input value={draft.folder} list="canned-folders" placeholder="Day of clean" onChange={(e) => setDraft({ ...draft, folder: e.target.value })} />
+              <datalist id="canned-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
+            </label>
+            <fieldset className="wf-field canned-channels">
+              <legend>Shows for</legend>
+              {REPLY_CHANNELS.map((ch) => (
+                <label key={ch.id} className="check"><input type="checkbox" checked={draft.channels.includes(ch.id)} onChange={() => toggle(ch.id)} /> {ch.label}</label>
+              ))}
+              <span className="muted small">{draft.channels.length ? '' : 'Every channel'}</span>
+            </fieldset>
             <label className="wf-field">
               Text
               <textarea rows={5} value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
@@ -332,6 +359,8 @@ function describeChange(h: HistoryEntry, names: { queue: (id: string | null) => 
       return { what: `saved the reply /${String(d.shortcut || '')}` };
     case 'canned.deleted':
       return { what: `deleted the reply /${String(d.shortcut || '')}` };
+    case 'canned.imported':
+      return { what: 'imported saved replies from Kustomer', detail: `${Number(d.added) || 0} added, ${Number(d.updated) || 0} updated` };
     case 'sla.updated':
       return { what: `set “${String(d.name || '')}” to ${formatMinutes(Number(d.first_response_minutes))}` };
     case 'user.updated':

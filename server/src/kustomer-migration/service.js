@@ -14,6 +14,7 @@ import { createKustomerPinnedNotes } from './pinned-notes.js';
 import { createKustomerReviewStatus } from './review-status.js';
 import { createKustomerCutover } from './cutover.js';
 import { createKustomerMessageShape } from './message-shape.js';
+import { createKustomerSavedReplies } from './saved-replies.js';
 
 const csv = (v) => {
   const s = v == null ? '' : Array.isArray(v) ? v.join(' ') : String(v);
@@ -55,6 +56,8 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
   const pinned = vault ? createKustomerPinnedNotes({ db, vault, enabled: KUSTOMER_IMPORT_ENABLED, log }) : null;
   // Google review statuses onto customers: read live from Kustomer's customer search (review-status.js).
   const reviews = createKustomerReviewStatus({ db, getSource, l27Directory, ourDomains, enabled: KUSTOMER_IMPORT_ENABLED, log });
+  // Saved replies from Kustomer's shortcuts (saved-replies.js): read live, upserted by Kustomer's id.
+  const savedReplies = createKustomerSavedReplies({ db, getSource, log });
   // The cutover (cutover.js): the inbox's open list made to match Kustomer's.
   const cutover = createKustomerCutover({ db, getSource, log });
   // Where the full text of an email is (message-shape.js): field names and lengths only.
@@ -228,6 +231,10 @@ export function createKustomerMigration({ db, config, fetchImpl = fetch, l27Dire
       return reviews.start(user);
     },
     reviewStatusRollback: (user, id) => reviews.rollback(user, id),
+    /** Saved replies: what an import of Kustomer's shortcuts would do. Reads Kustomer; changes nothing. */
+    savedRepliesCheck: () => savedReplies.check(),
+    /** Bring Kustomer's shortcuts in as saved replies. Safe to run again. */
+    savedRepliesImport: (user) => savedReplies.import(user),
     /** The cutover: what it would mark done and keep open (changes nothing in the inbox). */
     async cutoverCheck(opts, { waitMs = 15_000 } = {}) {
       need();

@@ -349,6 +349,8 @@ export interface Canned {
   title: string;
   body: string;
   channels: Channel[];
+  folder?: string | null;
+  source?: 'portal' | 'kustomer';
 }
 
 export type ChannelState = 'live' | 'sandbox' | 'not_connected';
@@ -606,6 +608,9 @@ export interface KustomerReviewCounts {
   by_match: Record<string, number>;
   set?: number;
 }
+export interface KustomerSavedReplyRow { kustomer_id: string; name: string; folder: string | null; channels: Channel[]; body?: string; unmapped: string[]; action: 'new' | 'update' | 'unchanged' | 'skip'; why: string | null; id: number | null; shortcut: string | null }
+export interface KustomerSavedRepliesCheck { source: 'kustomer' | 'synthetic'; total: number; new: number; update: number; unchanged: number; skip: number; fields: string[]; unmapped: { placeholder: string; replies: string[] }[]; rows: KustomerSavedReplyRow[] }
+export interface KustomerSavedRepliesImport { added: number; updated: number; unchanged: number; skipped: number; total: number; unmapped: { placeholder: string; replies: string[] }[] }
 export interface KustomerReviewCheck extends KustomerReviewCounts { waiting_people: { kustomer_customer_id: string; name: string | null; status: ReviewStatus }[] }
 export interface KustomerReviewRun {
   id: number;
@@ -788,6 +793,8 @@ export const inbox = {
   kustomerDryRun: () => call<KustomerDryRun>('POST', '/admin/kustomer/dry-runs'),
   kustomerMatches: (match: string | null, offset = 0) => call<{ run: KustomerDryRun | null; rows: KustomerMatch[] }>('GET', `/admin/kustomer/matches?limit=100&offset=${offset}${match ? `&match=${match}` : ''}`),
   kustomerConversations: (kid: string) => call<KustomerPlanConversation[]>('GET', `/admin/kustomer/customers/${encodeURIComponent(kid)}/conversations`),
+  kustomerSavedRepliesCheck: () => call<KustomerSavedRepliesCheck>('POST', '/admin/kustomer/saved-replies/check'),
+  kustomerSavedRepliesImport: () => call<KustomerSavedRepliesImport>('POST', '/admin/kustomer/saved-replies/import'),
   kustomerImport: () => call<KustomerImport>('POST', '/admin/kustomer/imports'),
   kustomerImportAction: (id: number, action: 'stop' | 'resume' | 'rollback') => call<KustomerImport>('POST', `/admin/kustomer/imports/${id}/${action}`),
   kustomerPurge: () => call<{ purged: boolean }>('POST', '/admin/kustomer/purge'),
