@@ -48,8 +48,29 @@ async function ensureTable(db) {
   )`);
 }
 
+// Migrations given a new number after they had applied somewhere: old name -> new name. Two
+// branches once both added a 0063; the one not in production moved to 0069 (same SQL). A
+// database that recorded the old number has its record moved to the new one, only when the
+// file's checksum is the one recorded, so the record always describes the same SQL.
+export const RENUMBERED = { '0063_complaint_delete': '0069_complaint_delete' };
+
+async function followRenumbered(db, migrations) {
+  for (const [from, to] of Object.entries(RENUMBERED)) {
+    const file = migrations.find((m) => m.name === to);
+    if (!file) continue;
+    const moved = await db.query(
+      `UPDATE schema_migrations SET version = $1, name = $2
+        WHERE name = $3 AND checksum = $4 AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)
+        RETURNING version`,
+      [file.version, file.name, from, file.checksum],
+    );
+    if (moved.rows?.length) console.log(`migrations: ${from} is now recorded as ${to} (renumbered, same SQL)`);
+  }
+}
+
 export async function migrationStatus(db, migrations = loadMigrations()) {
   await ensureTable(db);
+  await followRenumbered(db, migrations);
   const applied = new Map((await db.query('SELECT version, name, checksum, applied_at FROM schema_migrations')).rows.map((r) => [r.version, r]));
   return migrations.map((m) => {
     const a = applied.get(m.version);

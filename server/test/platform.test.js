@@ -93,6 +93,25 @@ describe('migrations', () => {
     }
   });
 
+  test('a migration recorded under its old number follows it to the new one (same SQL only)', async () => {
+    const db = await openDb({ migrate: false });
+    const migrations = loadMigrations();
+    await runMigrations(db, { migrations });
+    const moved = migrations.find((m) => m.name === '0069_complaint_delete');
+    // As the dev database has it: the complaint delete file recorded as 0063, and no 0063_kustomer_cutover.
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0063', '0069')");
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0063', '0063_complaint_delete', $1)", [moved.checksum]);
+    await runMigrations(db, { migrations });
+    const rows = (await db.query("SELECT version, name FROM schema_migrations WHERE version IN ('0063', '0069') ORDER BY version")).rows;
+    assert.deepEqual(rows.map((r) => r.name), ['0063_kustomer_cutover', '0069_complaint_delete']);
+    assert.ok((await migrationStatus(db)).every((s) => s.state === 'applied'));
+    // A different file under the old name is left alone (and reads as edited).
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0063', '0069')");
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0063', '0063_complaint_delete', 'other')");
+    await assert.rejects(runMigrations(db, { migrations }), /were edited/);
+    await db.close();
+  });
+
   test('statement splitting ignores semicolons in comments', () => {
     assert.deepEqual(splitStatements('CREATE TABLE a (id int); -- note; here\nCREATE TABLE b (id int, -- x; y\n v int);'), ['CREATE TABLE a (id int)', 'CREATE TABLE b (id int, \n v int)']);
   });
