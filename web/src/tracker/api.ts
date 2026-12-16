@@ -27,6 +27,7 @@ export interface TrackerMeta {
   create_fields?: string[];
   propose_fields?: string[];
   resolve_fields?: string[];
+  // How long a deleted complaint can be restored (days).
   restore_days?: number;
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
@@ -51,10 +52,11 @@ export interface ComplaintRecord {
   created_by_name?: string | null;
   conversation_subject?: string | null;
   conversation_channel?: string | null;
+  cleaners?: ComplaintCleaner[];
+  // Set on a deleted complaint (only the Deleted view lists them).
   deleted_at?: string | null;
   deleted_by?: number | null;
   deleted_by_name?: string | null;
-  cleaners?: ComplaintCleaner[];
   [field: string]: string | number | null | undefined | ComplaintCleaner[];
 }
 // A cleaner on a complaint: a Launch27 cleaner (id) or a name typed in that isn't linked (id null).
@@ -165,10 +167,11 @@ export interface CustomerProfile {
   l27_customer_id: number | null;
   contact_id: number | null;
   complaints: {
-    total: number; before: number; last_12m: number; first: string | null; typical_gap_days: number | null;
+    total: number; before: number; last_12m: number; bookings_12m: number; first: string | null; typical_gap_days: number | null;
     list: { id: number; date: string | null; title: string; status: string | null; type: string | null; cleaner: string | null; resolution: string | null; mia: number | null; tone: ToneKey | null; current: boolean }[];
   };
-  level: { level: 'high' | 'watch' | 'normal'; basis: string; per10: number | null; cleans_12m: number | null };
+  // high = "High complaint frequency", watch = "Elevated complaint frequency" (server/src/tracker/customer.js).
+  level: { level: 'high' | 'watch' | 'normal'; classified: boolean; basis: string; per10: number | null; cleans_12m: number | null; bookings_12m: number; complaints_12m: number };
   sentiment: { this: { tone: ToneKey; label: string; source: string | null } | null; worst: { tone: ToneKey; label: string } | null; trend: 'worse' | 'better' | 'same' | null };
   value: { ltv: number | null; revenue_12m: number | null; cleans_12m: number | null; first_clean_in_window: string | null; client_12m_plus: boolean | null; plan: string | null; last_clean: string | null };
   given: { complaints_with_cost: number; total_mia: number; by_resolution: Record<string, number> };
@@ -182,7 +185,7 @@ export interface HighComplainer {
   contact_id: number | null;
   l27_customer_id: number | null;
   level: CustomerProfile['level'];
-  complaints: { total: number; last_12m: number; typical_gap_days: number | null };
+  complaints: { total: number; last_12m: number; bookings_12m: number; typical_gap_days: number | null };
   tone: CustomerProfile['sentiment']['this'];
   worst_tone: CustomerProfile['sentiment']['worst'];
   given: { total_mia: number };

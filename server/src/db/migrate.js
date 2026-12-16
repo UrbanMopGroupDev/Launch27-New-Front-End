@@ -48,29 +48,33 @@ async function ensureTable(db) {
   )`);
 }
 
-// Migrations given a new number after they had applied somewhere: old name -> new name. Two
-// branches once both added a 0063; the one not in production moved to 0071 (same SQL). A
-// database that recorded the old number has its record moved to the new one, only when the
-// file's checksum is the one recorded, so the record always describes the same SQL.
-export const RENUMBERED = { '0063_complaint_delete': '0071_complaint_delete' };
+// Migrations replaced by another file with the same SQL, after they had applied somewhere:
+// old name -> the file that replaces it, and the old file's checksum. develop's
+// 0063_complaint_delete (on the dev database only) is the same change production has as
+// 0071_complaint_records_deleted. A database that recorded the old one has its record moved to
+// the new file, only when the recorded checksum is the old file's, so the record always
+// describes the same SQL; the number it frees then takes production's file.
+export const REPLACED = {
+  '0063_complaint_delete': { by: '0071_complaint_records_deleted', checksum: '77ebe50d304dadb30848b13b8a37d1e434a00389b873a838cddc430ca18d8a37' },
+};
 
-async function followRenumbered(db, migrations) {
-  for (const [from, to] of Object.entries(RENUMBERED)) {
-    const file = migrations.find((m) => m.name === to);
+async function followReplaced(db, migrations) {
+  for (const [from, { by, checksum }] of Object.entries(REPLACED)) {
+    const file = migrations.find((m) => m.name === by);
     if (!file) continue;
     const moved = await db.query(
-      `UPDATE schema_migrations SET version = $1, name = $2
-        WHERE name = $3 AND checksum = $4 AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)
+      `UPDATE schema_migrations SET version = $1, name = $2, checksum = $3
+        WHERE name = $4 AND checksum = $5 AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)
         RETURNING version`,
-      [file.version, file.name, from, file.checksum],
+      [file.version, file.name, file.checksum, from, checksum],
     );
-    if (moved.rows?.length) console.log(`migrations: ${from} is now recorded as ${to} (renumbered, same SQL)`);
+    if (moved.rows?.length) console.log(`migrations: ${from} is now recorded as ${by} (same SQL)`);
   }
 }
 
 export async function migrationStatus(db, migrations = loadMigrations()) {
   await ensureTable(db);
-  await followRenumbered(db, migrations);
+  await followReplaced(db, migrations);
   const applied = new Map((await db.query('SELECT version, name, checksum, applied_at FROM schema_migrations')).rows.map((r) => [r.version, r]));
   return migrations.map((m) => {
     const a = applied.get(m.version);

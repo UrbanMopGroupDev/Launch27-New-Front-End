@@ -72,10 +72,10 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
     r.get('/tracker/complaints/:id/customer', h(async (req, res) => found(res, await tracker.customerProfile(id(req)))));
     r.get('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.get(id(req)))));
     r.patch('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.patch(req.user, id(req), await withCleaner(req, req.body || {})))));
-    // Guided tracker: delete a complaint made by mistake, and restore it (the deleter or a lead).
-    if (tracker.guided) r.delete('/tracker/complaints/:id', h(async (req, res) => res.json(await tracker.remove(req.user, id(req)))));
-    if (tracker.guided) r.post('/tracker/complaints/:id/restore', h(async (req, res) => found(res, await tracker.restore(req.user, id(req)))));
     r.post('/tracker/complaints/:id/comments', h(async (req, res) => res.status(201).json(await tracker.comment(req.user, id(req), req.body?.body))));
+    // Delete a complaint made by mistake, and restore it (the person who deleted it, or a lead).
+    r.delete('/tracker/complaints/:id', h(async (req, res) => res.json(await tracker.remove(req.user, id(req)))));
+    r.post('/tracker/complaints/:id/restore', h(async (req, res) => found(res, await tracker.restore(req.user, id(req)))));
     r.get('/tracker/conversations/:id', h(async (req, res) => res.json({ complaints: await tracker.forConversation(id(req)), positive: await tracker.positiveFor(id(req)) })));
     r.get('/tracker/contacts/:id/complaints', h(async (req, res) => res.json(await tracker.forContact(id(req)))));
     r.get('/tracker/positive-feedback', h(async (req, res) => res.json(await tracker.positiveList())));

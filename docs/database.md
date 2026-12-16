@@ -29,8 +29,10 @@ How the runner (`server/src/db/migrate.js`) works:
   apply and stop the deploy. Before adding one, take the next number free on **both**
   `main` and `develop`; a test fails when two share a number. If it happens anyway, keep the
   number of the one already in production and renumber the other. A database that already applied the
-  renumbered file under its old number has its record moved on the next deploy: add the pair to
-  `RENUMBERED` in `server/src/db/migrate.js` (it moves only when the checksum matches).
+  renumbered file under its old number has its record moved on the next deploy: add it to
+  `REPLACED` in `server/src/db/migrate.js` with the old file's checksum (it moves only when the
+  checksum matches). The same goes for a file dropped because another one, with the same SQL,
+  replaced it.
 
 ### Validation
 

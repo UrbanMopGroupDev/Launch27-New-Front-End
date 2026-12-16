@@ -9,8 +9,9 @@ import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
 import { ComplaintEngine } from '../tracker/ComplaintEngine';
-import { DeleteDialog, DeletedBanner, NewComplaintGuided, PrefilledNote, Req, ReqLegend, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
+import { NewComplaintGuided, PrefilledNote, Req, ReqLegend, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
 import { CLOSED, PROMPTS, SHORT_NUDGE, groupViews, missingNow, missingToResolve, needKind, tooShort } from '../tracker/guidedView';
+import { DeleteDialog, DeletedBanner } from '../tracker/DeleteComplaint';
 import { tracker, cleanersOf, type ComplaintCleaner, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
@@ -42,7 +43,7 @@ export function ComplaintTrackerPage() {
             ))}
             {(!g.label || g.key === 'checks') && (
               <>
-                <Link to="/complaint-tracking?view=high-complainers" className={!id && slug === 'high-complainers' ? 'ct-view active' : 'ct-view'} title="Customers who complain often for how much they book"><span className="clip">High complainers</span></Link>
+                <Link to="/complaint-tracking?view=high-complainers" className={!id && slug === 'high-complainers' ? 'ct-view active' : 'ct-view'} title="Customers with many bookings with complaints for how much they book"><span className="clip">High complaint frequency</span></Link>
                 {meta.data.extras && <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>}
               </>
             )}
@@ -404,7 +405,7 @@ function MatchNames() {
 }
 
 // ---------- the customer behind the complaint ----------
-const LEVEL_LABEL = { high: 'High complainer', watch: 'Complains often', normal: '' } as const;
+const LEVEL_LABEL = { high: 'High complaint frequency', watch: 'Elevated complaint frequency', normal: '' } as const;
 const RETENTION_LABEL = { booking: 'Still booking', slowing: 'Booking less', stopped: 'Stopped booking', no_recent_cleans: 'No recent cleans' } as const;
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
 
@@ -432,11 +433,11 @@ function CustomerCard({ id, record }: { id: number; record: ComplaintRecord }) {
         <div>
           <span className="muted small">Complaints</span>
           <b>{nth > 1 ? `${ordinal(nth)} complaint` : 'First on record'}</b>
-          <span className="small">{c.complaints.last_12m} in the last 12 months{c.complaints.typical_gap_days ? ` · about every ${c.complaints.typical_gap_days} days` : ''}</span>
+          <span className="small">{c.complaints.last_12m} in the last 12 months{c.complaints.bookings_12m !== c.complaints.last_12m ? `, about ${c.complaints.bookings_12m} ${c.complaints.bookings_12m === 1 ? 'booking' : 'bookings'}` : ''}{c.complaints.typical_gap_days ? ` · about every ${c.complaints.typical_gap_days} days` : ''}</span>
         </div>
         <div title={c.level.basis}>
           <span className="muted small">How often, for how much they book</span>
-          <b>{c.level.per10 != null ? `${c.level.per10} per 10 cleans` : `${c.complaints.last_12m} in 12 months`}</b>
+          <b>{c.level.classified && c.level.per10 != null ? `${c.level.per10} per 10 cleans` : 'Not classified'}</b>
           <span className="small muted">{c.level.basis}</span>
         </div>
         <div>
@@ -486,7 +487,8 @@ function CustomerCard({ id, record }: { id: number; record: ComplaintRecord }) {
     </section>
   );
 }
-// Every customer the Customer card would flag, worst first. Click a row for their latest complaint.
+// Every customer the Customer card would flag (High or Elevated complaint frequency), worst
+// first. Click a row for their latest complaint.
 function HighComplainers() {
   const navigate = useNavigate();
   const [include, setInclude] = useState<'high' | 'all'>('high');
@@ -495,25 +497,25 @@ function HighComplainers() {
   return (
     <>
       <header className="ct-list-head">
-        <h1>High complainers</h1>
-        <span className="muted small">Customers with 2+ complaints in 12 months, by complaints per 10 cleans: High at 1+ per 10, Complains often at 0.5+ per 10 (by count, 3+ and 2, when no Launch27 cleans are matched).</span>
+        <h1>High complaint frequency</h1>
+        <span className="muted small">Customers with 5+ completed cleans in 12 months, by bookings with complaints per 10 cleans (complaints about the same original service count once). High: 3+ bookings with complaints and 1+ per 10 cleans. Elevated: 2+ and 0.5+ per 10.</span>
         <div className="ut-areas small" role="group" aria-label="Which customers">
           <button className={include === 'high' ? 'active' : ''} aria-pressed={include === 'high'} onClick={() => setInclude('high')}>High only</button>
-          <button className={include === 'all' ? 'active' : ''} aria-pressed={include === 'all'} onClick={() => setInclude('all')}>Include complains often</button>
+          <button className={include === 'all' ? 'active' : ''} aria-pressed={include === 'all'} onClick={() => setInclude('all')}>Include elevated</button>
         </div>
       </header>
       {q.error && <div className="error">{(q.error as Error).message}</div>}
       <div className="table-wrap">
         <table className="ct-table ct-hc">
           <thead>
-            <tr><th>Customer</th><th>Complaints (12 mo / all)</th><th>Per 10 cleans</th><th>Latest</th><th>Tone now</th><th>Given before</th><th>Cleaner pattern</th><th>Still with us?</th></tr>
+            <tr><th>Customer</th><th>Bookings with complaints (12 mo)</th><th>Per 10 cleans</th><th>Latest</th><th>Tone now</th><th>Given before</th><th>Cleaner pattern</th><th>Still with us?</th></tr>
           </thead>
           <tbody>
             {rows.map((c) => (
               <tr key={`${c.latest.id}`} className="clickable" onClick={() => navigate(`/complaint-tracking/${c.latest.id}`)}>
                 <td><b>{c.name}</b> <span className={`ct-flag ${c.level.level}`}>{LEVEL_LABEL[c.level.level]}</span>{c.value.plan ? <div className="muted small">{c.value.plan}{c.value.revenue_12m != null ? ` · ${money(c.value.revenue_12m)} in 12 mo` : ''}</div> : null}</td>
-                <td>{c.complaints.last_12m} / {c.complaints.total}{c.complaints.typical_gap_days ? <div className="muted small">about every {c.complaints.typical_gap_days} days</div> : null}</td>
-                <td title={c.level.basis}>{c.level.per10 != null ? c.level.per10 : <span className="muted">by count</span>}</td>
+                <td>{c.complaints.bookings_12m}<div className="muted small">{c.complaints.last_12m} {c.complaints.last_12m === 1 ? 'complaint' : 'complaints'} in 12 mo · {c.complaints.total} in all{c.complaints.typical_gap_days ? ` · about every ${c.complaints.typical_gap_days} days` : ''}</div></td>
+                <td title={c.level.basis}>{c.level.per10 != null ? c.level.per10 : '—'}<div className="muted small">{c.level.cleans_12m} cleans</div></td>
                 <td>{day(c.latest.date)}<div className="muted small">{c.latest.status || '—'}{c.latest.open ? ' · open' : ''}</div></td>
                 <td>{c.tone ? <span className={`ct-tone ${c.tone.tone}`}>{c.tone.label}</span> : '—'}{c.worst_tone && c.worst_tone.tone !== c.tone?.tone ? <div className="muted small">worst: {c.worst_tone.label}</div> : null}</td>
                 <td>{c.given.total_mia ? money(c.given.total_mia) : '—'}</td>
@@ -856,7 +858,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
       <div className="crumbs small"><Link to="/complaint-tracking">Complaint Tracking</Link> / #{r.id}</div>
       <header className="ct-record-head">
         <div className="ct-record-title">
-          <TitleInput value={r.title} onSave={(title) => save.mutate({ title })} />
+          <TitleInput value={r.title} disabled={deleted} onSave={(title) => save.mutate({ title })} />
           {guided ? <StatusPill record={r} /> : <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>}
         </div>
         {!deleted && <div className="actions">
@@ -878,7 +880,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
               {meta.users.map((u) => <option key={u.id} value={u.id}>{u.name || u.email}</option>)}
             </select>
           </label>
-          {guided && <button className="link ct-delete" title="For a complaint made by mistake. It can be restored for 30 days." onClick={() => ask('delete')}>Delete</button>}
+          <button className="link ct-delete" title={`For a complaint made by mistake or a duplicate. It can be restored for ${meta.restore_days ?? 30} days.`} onClick={() => ask('delete')}>Delete</button>
         </div>}
       </header>
       {deleted && <DeletedBanner record={r} days={meta.restore_days ?? 30} canRestore={lead || (!!me.data && Number(r.deleted_by) === me.data.id)} />}
@@ -939,10 +941,10 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   );
 }
 
-function TitleInput({ value, onSave }: { value: string; onSave: (v: string) => void }) {
+function TitleInput({ value, disabled = false, onSave }: { value: string; disabled?: boolean; onSave: (v: string) => void }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  return <input className="ct-title-input" aria-label="Title" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => (text.trim() && text !== value ? onSave(text.trim()) : setText(value))} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
+  return <input className="ct-title-input" aria-label="Title" value={text} readOnly={disabled} onChange={(e) => setText(e.target.value)} onBlur={() => (text.trim() && text !== value ? onSave(text.trim()) : setText(value))} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
 }
 
 // Internal comments. Typing @ offers the team; the person mentioned gets a notification.

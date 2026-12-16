@@ -32,10 +32,10 @@ export const CLEANERS_SQL = `CASE WHEN jsonb_array_length(r.cleaners) > 0 THEN r
     ELSE '[]'::jsonb END`;
 const BASE_SQL = `r.id, r.source, r.source_id, r.title, r.state, r.snooze_until, r.conversation_id, r.contact_id, r.l27_customer_id, r.l27_booking_id,
   r.cleaner_id, ${CLEANERS_SQL} AS cleaners, ${USER_LINKS.map((l) => `r.${l.id}`).join(', ')}, r.assigned_user_id, r.created_by, r.created_at, r.updated_at, ${FIELD_SQL},
-  r.deleted_at, r.deleted_by, (SELECT COALESCE(du.name, du.email) FROM users du WHERE du.id = r.deleted_by) AS deleted_by_name,
   r.source_meta->'prefilled' AS prefilled,
   COALESCE(u.name, u.email) AS assigned_user,
-  (SELECT count(*)::int FROM complaint_record_comments cm WHERE cm.record_id = r.id) AS comment_count`;
+  (SELECT count(*)::int FROM complaint_record_comments cm WHERE cm.record_id = r.id) AS comment_count,
+  r.deleted_at, r.deleted_by, (SELECT COALESCE(du.name, du.email) FROM users du WHERE du.id = r.deleted_by) AS deleted_by_name`;
 
 const SORTS = {
   created_at: 'r.created_at',
@@ -500,11 +500,11 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return { updated: list.length };
   }
 
-  // ---------- Delete and restore (guided tracker) ----------
+  // ---------- Delete and restore ----------
   // Deleting takes a complaint out of every list, count and report. The row stays: whoever
-  // deleted it, or a lead, can restore it for RESTORE_DAYS days.
+  // deleted it, or a lead, can restore it for RESTORE_DAYS days. It also counts as an edit, so
+  // the Kustomer refresh leaves it alone.
   async function remove(user, id) {
-    if (!guided) throw fail(404, 'Not found');
     const row = await one(db, 'UPDATE complaint_records SET deleted_at = now(), deleted_by = $2, edited_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, title', [id, user.id]);
     if (!row) {
       if (await one(db, 'SELECT 1 FROM complaint_records WHERE id = $1', [id])) return { id, deleted: true };
@@ -514,7 +514,6 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return { id, deleted: true };
   }
   async function restore(user, id) {
-    if (!guided) throw fail(404, 'Not found');
     const r = await one(db, `SELECT id, deleted_at, deleted_by, deleted_at > now() - interval '${RESTORE_DAYS} days' AS in_time FROM complaint_records WHERE id = $1`, [id]);
     if (!r) throw fail(404, 'Complaint not found');
     if (!r.deleted_at) return get(id);
@@ -706,7 +705,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       db,
       `SELECT r.id, r.title, r.status, r.complaint_type, r.complaint_notes, r.complaint_created_on::text AS complaint_created_on, r.created_at,
               r.cleaner_id, r.cleaner_name, ${CLEANERS_SQL} AS cleaners, r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client,
-              r.frequency, r.conversation_id, r.l27_customer_id, cv.channel AS channel
+              r.frequency, r.conversation_id, r.l27_customer_id, r.l27_booking_id, r.original_service_date::text AS original_service_date, cv.channel AS channel
          FROM complaint_records r LEFT JOIN conversations cv ON cv.id = r.conversation_id
         WHERE r.id = $1
            OR (r.deleted_at IS NULL AND (
@@ -725,13 +724,15 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return { ...profile, l27_customer_id: v.l27, contact_id: r.contact_id ? Number(r.contact_id) : null };
   }
 
-  // ---------- High complainers: every customer the card would flag ----------
+  // ---------- High complaint frequency: every customer the card would flag ----------
   // Complaints are grouped into customers by any key they share (Kustomer customer, contact,
   // Launch27 customer, same full name), the same way the Customer card finds them. Customers
-  // with 2+ complaints in 12 months are scored like the card; High and Complains often are kept.
+  // with 2+ complaints in 12 months (the least that can make 2 bookings with complaints) are
+  // scored like the card; High and Elevated are kept.
   const CUSTOMER_SQL = `SELECT r.id, r.title, r.status, r.state, r.customer_name, r.contact_id, r.l27_customer_id, r.source_meta->>'customer' AS kc,
       r.complaint_type, r.complaint_notes, r.complaint_created_on::text AS complaint_created_on, r.created_at, r.cleaner_id, r.cleaner_name, ${CLEANERS_SQL} AS cleaners,
-      r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client, r.frequency, r.conversation_id, cv.channel AS channel
+      r.final_resolution_category, r.manager_impact_assessment, r.ltv_of_client::float8 AS ltv_of_client, r.frequency, r.conversation_id, cv.channel AS channel,
+      r.l27_booking_id, r.original_service_date::text AS original_service_date
     FROM complaint_records r LEFT JOIN conversations cv ON cv.id = r.conversation_id WHERE r.deleted_at IS NULL`;
   async function tonesFor(rows) {
     const convIds = [...new Set(rows.map((x) => x.conversation_id).filter(Boolean).map(Number))];
@@ -772,7 +773,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     });
     const yearAgo = new Date(Date.parse(`${today()}T12:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10);
     const dateOf = (c) => c.complaint_created_on || new Date(c.created_at).toISOString().slice(0, 10);
-    const candidates = [...groups.values()].filter((g) => g.filter((c) => dateOf(c) >= yearAgo).length >= LEVEL_RULES.min_complaints);
+    const candidates = [...groups.values()].filter((g) => g.filter((c) => dateOf(c) >= yearAgo).length >= LEVEL_RULES.watch_bookings);
     const toned = new Map((await tonesFor(candidates.flat())).map((x) => [Number(x.id), x]));
     const out = [];
     for (const g of candidates) {
@@ -789,7 +790,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
         contact_id: list.find((x) => x.contact_id)?.contact_id ? Number(list.find((x) => x.contact_id).contact_id) : null,
         l27_customer_id: v.l27,
         level: p.level,
-        complaints: { total: p.complaints.total, last_12m: p.complaints.last_12m, typical_gap_days: p.complaints.typical_gap_days },
+        complaints: { total: p.complaints.total, last_12m: p.complaints.last_12m, bookings_12m: p.complaints.bookings_12m, typical_gap_days: p.complaints.typical_gap_days },
         tone: p.sentiment.this,
         worst_tone: p.sentiment.worst,
         given: { total_mia: Math.round(list.reduce((s, c) => s + (Number(String(c.manager_impact_assessment ?? '').replace(/[$,\s]/g, '')) || 0), 0)) },
@@ -799,7 +800,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       });
     }
     const rank = { high: 0, watch: 1 };
-    out.sort((a, b) => rank[a.level.level] - rank[b.level.level] || (b.level.per10 ?? -1) - (a.level.per10 ?? -1) || b.complaints.last_12m - a.complaints.last_12m);
+    out.sort((a, b) => rank[a.level.level] - rank[b.level.level] || (b.level.per10 ?? -1) - (a.level.per10 ?? -1) || b.complaints.bookings_12m - a.complaints.bookings_12m || b.complaints.last_12m - a.complaints.last_12m);
     return { include, rules: LEVEL_RULES, customers: out };
   }
 

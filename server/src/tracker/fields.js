@@ -98,6 +98,8 @@ const statusIs = (s) => `lower(r.status) = '${s.toLowerCase()}'`;
 
 // The day closing started to need the cost: complaints closed from then on wait for a manager.
 export const MANAGER_REVIEW_FROM = '2026-11-27';
+// How long a deleted complaint can be restored.
+export const RESTORE_DAYS = 30;
 
 // Kustomer's saved searches under "Complaint Tracking", in its order, with its filters.
 // `where` is fixed SQL (no user input). `sort` is the view's own order when the user picks none.
@@ -122,8 +124,8 @@ export const VIEWS = [
   // Guided tracker only. Marked Done before "Update status" replaced it, and never given the
   // status Closed: each needs its real status.
   { slug: 'marked-done', group: 'open', guided: true, name: 'Marked done, not closed', where: `r.state = 'done' AND NOT (${statusIs('Closed')}) ` },
-  // Deleted in the last 30 days: can still be restored.
-  { slug: 'deleted', group: 'all', guided: true, deleted: true, name: 'Deleted (last 30 days)', where: `r.deleted_at > now() - interval '${30} days'`, sort: 'deleted_at' },
+  // Deleted in the last 30 days: can still be restored. The only view that shows deleted ones.
+  { slug: 'deleted', group: 'all', deleted: true, name: 'Deleted (last 30 days)', where: `r.deleted_at > now() - interval '${RESTORE_DAYS} days'`, sort: 'deleted_at' },
 ];
 
 // The list's columns, as in Kustomer's complaint searches.
@@ -224,8 +226,6 @@ export const VIEW_GROUPS = [
   { key: 'checks', label: 'Follow-ups' },
   { key: 'all', label: 'Everything' },
 ];
-// How long a deleted complaint can be restored.
-export const RESTORE_DAYS = 30;
 // A new complaint needs these, unless it is made from a conversation (one click from the Inbox:
 // the page then lists what is still missing).
 export const CREATE_FIELDS = ['customer_name', 'complaint_notes', 'complaint_type'];

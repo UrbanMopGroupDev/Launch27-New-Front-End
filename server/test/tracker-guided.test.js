@@ -237,7 +237,7 @@ describe('Complaint tracking, guided', () => {
     }
   });
 
-  test("switched off, the tracker is Kustomer's: Mark done works, no delete, no extra lists, nothing required", async () => {
+  test("switched off, the tracker is Kustomer's: Mark done works, delete as in production, no extra lists, nothing required", async () => {
     const db = await freshDb();
     try {
       const t = createTracker({ db, config: { l27Mode: 'mock' }, log: quiet, now: () => NOW });
@@ -246,19 +246,18 @@ describe('Complaint tracking, guided', () => {
       // Kustomer's fields as they are: no proposed-solution pick, the re-clean field's own answers.
       assert.ok(!meta.fields.some((f) => f.key === 'proposed_solution_category'));
       assert.deepEqual(meta.fields.find((f) => f.key === 'reclean_scheduling_required').options, ['Yes', 'Done']);
-      assert.ok(!meta.views.some((v) => v.slug === 'deleted' || v.slug === 'marked-done'));
+      assert.ok(!meta.views.some((v) => v.slug === 'marked-done'));
+      assert.ok(meta.views.some((v) => v.slug === 'deleted'), 'Delete and its list are on either way (production has them)');
       const id = Number((await t.create(agent, { title: 'Anything' })).record.id);
       assert.equal((await t.patch(agent, id, { state: 'done' })).record.state, 'done');
       await assert.rejects(t.patch(agent, id, { reclean_scheduling_required: 'No' }), /pick one of the listed options/);
       assert.equal((await t.patch(agent, id, { status: 'To schedule a reclean' })).record.reclean_scheduling_required, null, 'no status rule fills a field');
       assert.equal((await t.patch(agent, id, { proposed_solution_category: 'Reclean' })).record.proposed_solution_category, null, 'not a field here');
       assert.equal((await t.patch(agent, id, { status: 'Closed' })).record.status, 'Closed');
-      await assert.rejects(t.remove(agent, id), /Not found/);
-      await assert.rejects(t.restore(admin, id), /Not found/);
-      // A complaint deleted while the switch was on stays out of the lists with it off.
-      await db.query('UPDATE complaint_records SET deleted_at = now() WHERE id = $1', [id]);
+      assert.deepEqual(await t.remove(agent, id), { id, deleted: true });
       assert.equal((await t.counts()).all, 0);
-      await assert.rejects(t.list({ view: 'deleted' }), /Unknown view/);
+      assert.equal((await t.list({ view: 'deleted' })).rows.length, 1);
+      assert.equal((await t.restore(admin, id)).record.deleted_at, null);
     } finally {
       await db.close();
     }

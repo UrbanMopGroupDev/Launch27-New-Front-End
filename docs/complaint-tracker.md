@@ -17,8 +17,9 @@ works today's complaints. Neither reads or changes the other's tables.
 > customer and staff names linked to real records (the fields look the same, as dropdowns).
 
 > **Guided tracker (Dec 12, 2026, Derek's request; a change to "Kustomer first").** One status
-> instead of Done plus Status, Delete with restore, and the few fields a complaint needs to be
-> created and to be resolved. Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
+> instead of Done plus Status, and the few fields a complaint needs to be created and to be
+> resolved. (Delete with restore was part of it; it is now on in production for everyone, switch
+> or not: see **Delete** above.) Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
 > production** until Derek says, so production stays Kustomer's tracker through the move. See
 > [Guided tracker](#guided-tracker-tracker_guided) below.
 
@@ -108,17 +109,18 @@ columns. A manager signs off by picking themselves as Manager Approval (and can 
 | Shows | How |
 | --- | --- |
 | Complaints | Their other complaints, found by any shared key: Kustomer customer, contact, Launch27 customer, or the same full customer name. Count, last 12 months, typical gap |
-| High complainer | By rate: complaints per 10 cleans over 12 months. **High**: 2+ complaints and 1+ per 10 cleans; **Complains often**: 2+ and 0.5+ per 10. With no Launch27 cleans, by count (3+ high, 2 often) (`LEVEL_RULES`) |
+| Complaint frequency | By rate: separate bookings with complaints per 10 completed cleans over 12 months. Complaints about the same original service count as one booking: the same Original Service Date, or the same Launch27 booking (`serviceKeys`); a complaint with neither counts on its own. Only customers with **5+ completed Launch27 cleans** in the 12 months are classified; with fewer, or none matched, the card says "Not classified" and why. **High complaint frequency**: 3+ bookings with complaints and 1+ per 10 cleans; **Elevated complaint frequency**: 2+ and 0.5+ per 10 (`LEVEL_RULES`) |
 | Tone now | The playbook's tone rules (Calm, Frustrated, Angry, Threatening to leave, Threatening a review) on the customer's first messages in the complaint's conversation; else the complaint's notes. Calls aren't transcribed, so a phone complaint is read from the agent's notes and says so. Trend against their last complaint, and the worst so far |
 | Value | Spend and cleans in 12 months and plan, from Launch27's visit snapshot (by Launch27 customer, or a unique name match); Kustomer's LTV beside it |
 | Given before | Manager Impact Assessment dollars and Final Resolution Categories on their earlier complaints |
 | Cleaner pattern | Same cleaner in most of their complaints, or different ones; whether this cleaner was on earlier ones |
 | Still with us? | Cleans after each past complaint, and the last clean (booking within 45 days, slowing to 90, stopped after) |
 
-**High complainers** (sidebar, under Kustomer's searches; always on). One row per customer the
-Customer card would flag, worst first: complaints in 12 months and in all, per 10 cleans, the latest
-complaint and its status, tone now and worst, dollars given before, cleaner pattern, and whether
-they're still booking. "High only" by default; "Include complains often" adds the amber ones.
+**High complaint frequency** (sidebar, under Kustomer's searches; always on). One row per customer
+the Customer card would flag, worst first: bookings with complaints in 12 months (and complaints in
+12 months and in all), per 10 cleans, the latest complaint and its status, tone now and worst,
+dollars given before, cleaner pattern, and whether they're still booking. "High only" by default;
+"Include elevated" adds the amber ones (Elevated complaint frequency).
 Complaints are grouped into customers by any shared key (Kustomer customer, contact, Launch27
 customer, same full name). Clicking a row opens their latest complaint.
 `GET /api/tracker/high-complainers?include=all`.
@@ -137,6 +139,16 @@ customer, same full name). Clicking a row opens their latest complaint.
 
 The list has Kustomer's columns, sortable, with tick boxes for bulk actions (assign to me, mark
 done, set status).
+
+**Delete.** "Delete" on a complaint (for one made by mistake, or a duplicate) asks first, then
+takes it out of every view, count, the Customer card, High complaint frequency, the Inbox strip
+and the complaints reports. Nothing is erased: it moves to **Deleted (last 30 days)**, where whoever
+deleted it, a supervisor or an admin can open it and press "Restore it" for 30 days. A deleted
+complaint can't be changed or commented on until it is restored. Deleting doesn't touch Kustomer,
+and the Kustomer refresh leaves a deleted complaint deleted (it counts as edited here). Making a
+complaint from the same conversation again makes a new one. Every delete and restore is in the
+audit log. `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore`;
+the `deleted_at` / `deleted_by` columns come from migration 0071.
 
 **From a conversation.** "Complaint" in the conversation toolbar opens the complaint already
 made for that conversation, or makes one (customer, cleaner, booking and lifetime spend filled
@@ -182,7 +194,7 @@ the tracker is exactly as described above; nothing below applies.
 | Status rules, delete, restore | `server/src/tracker/service.js` |
 | Routes | `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore` |
 | Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
-| Table changes | `server/migrations/0071_complaint_delete.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
+| Table changes | `server/migrations/0071_complaint_records_deleted.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
 | Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |
 
 **One status.** "Mark done" is gone. **Update status** asks one question:
@@ -241,7 +253,7 @@ Service Date, Cleaner Name (only when one cleaner did the visit), Frequency (whe
 the picklist's) and Location, never over something typed. The complaint shows what was filled
 and from which visit (`source_meta.prefilled`) until it is closed.
 
-**Delete.** Anyone can delete a complaint, after a warning that names it ("Delete this
+**Delete.** (On with the switch off too, as in production; described above.) Anyone can delete a complaint, after a warning that names it ("Delete this
 complaint?" / Keep it / Delete complaint). A deleted complaint leaves every list, count, the
 customer's history, High complainers and the Inbox strip. It is kept in the database
 (`deleted_at`, `deleted_by`; nothing is purged) and listed under **Deleted (last 30 days)**,
