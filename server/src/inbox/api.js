@@ -19,6 +19,7 @@ import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, send
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
 import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
+import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
 import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
 
@@ -37,7 +38,7 @@ export function diffRules(before, after) {
 }
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
-export function createInboxRouter({ db, sessions, cookieName, config, l27, connectors = {}, log = (lvl, msg, f) => console.error(msg, f), qa = {}, segments = null, schedule = null, reports = null, lateAlerts = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null }) {
+export function createInboxRouter({ db, sessions, cookieName, config, l27, connectors = {}, log = (lvl, msg, f) => console.error(msg, f), qa = {}, segments = null, schedule = null, reports = null, lateAlerts = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null, sendHoldMs = SEND_HOLD_MS }) {
   const r = express.Router();
   // A reply can carry email files (about 18 MB, a third more as base64); everything else is small.
   r.post('/conversations/:id/messages', express.json({ limit: '26mb' }));
@@ -355,7 +356,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     ]);
     await db.query("UPDATE notifications SET read_at = now() WHERE user_id = $1 AND conversation_id = $2 AND read_at IS NULL", [req.user.id, conv.id]);
     const cleaner_from_booking = !conv.cleaner_id && conv.l27_booking_id ? await cleanerForBooking(conv.l27_booking_id) : null;
-    res.json({ conversation: conv, messages, contact: contact && { ...contact, identities }, others, queue, owner, sla_policy: policy, cleaner_from_booking });
+    res.json({ server_time: new Date().toISOString(), conversation: conv, messages, contact: contact && { ...contact, identities }, others, queue, owner, sla_policy: policy, cleaner_from_booking });
   }));
 
   // Everything said with the person behind a conversation, across texts, calls and email,
@@ -512,7 +513,15 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   r.post('/conversations/:id/messages', wrap(async (req, res) => {
     await loadConversation(req, req.params.id);
-    res.status(201).json(await db.tx((q) => svc.reply(q, req.user, req.params.id, req.body || {}, { connectors })));
+    res.status(201).json(await db.tx((q) => svc.reply(q, req.user, req.params.id, req.body || {}, { connectors, holdMs: sendHoldMs })));
+  }));
+
+  // Unsend a message in its 60 seconds (docs/inbox-undo-send.md). Anyone who can open the conversation can; once its time
+  // is up it has gone and this is refused. Answers with what was typed, so it can go back in the reply box.
+  r.post('/conversations/:id/messages/:mid(\\d+)/unsend', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    const out = await db.tx((q) => unsendHeld(q, req.user, req.params.id, req.params.mid));
+    res.json({ message: out.message, typed: out.typed });
   }));
 
   // My email signature (Support settings -> My email signature): **bold** and [link](address).
@@ -679,7 +688,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       const ours = from || (channel === 'email' ? (!sendable || sendable.includes(UM.info) ? UM.info : sendable[0]) : smsNumbers?.length && !smsNumbers.includes(UM.smsOttawa) ? smsNumbers[0] : UM.smsOttawa);
       const queue = await one(q, 'SELECT id FROM queues WHERE slug = $1', [(contact.roles || []).includes('applicant') ? 'hr' : 'operations']);
       const conv = await one(q, "INSERT INTO conversations (contact_id, channel, our_identity, their_identity, subject, queue_id, owner_id, l27_booking_id, routed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Started by agent') RETURNING *", [contact.id, channel, channel === 'email' ? normalizeEmail(ours) : normalizePhone(ours), target, subject || null, queue?.id, req.user.id, l27_booking_id || null]);
-      if (body) await svc.reply(q, req.user, conv.id, { body, channel, to: target, subject, from: conv.our_identity }, { connectors });
+      if (body) await svc.reply(q, req.user, conv.id, { body, channel, to: target, subject, from: conv.our_identity }, { connectors, holdMs: sendHoldMs });
       return conv;
     });
     res.status(201).json(out);

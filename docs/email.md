@@ -12,6 +12,9 @@ from **New conversation** or a customer's page, and attach files. In production 
 through Gmail; in development and QA every email is recorded as a sandbox message and nothing
 is sent (as for texts).
 
+Every email (and text) waits **60 seconds** before it goes, with a countdown and **Unsend** in the conversation
+([inbox-undo-send.md](inbox-undo-send.md)). Forward and the internal hand-off email send at once.
+
 - **Attachments**: the reply box's **Attach** button, dragging files onto it, or pasting a
   screenshot. Up to 10 files and about 18 MB together (Gmail's 25 MB limit after encoding).
   Kinds Gmail refuses (`.exe`, `.js`, `.bat`, …) are refused with a clear message. An email

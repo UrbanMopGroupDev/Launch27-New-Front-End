@@ -328,6 +328,8 @@ export interface Contact {
 
 export type ContactConversation = NonNullable<Contact['conversations']>[number] & { owner_id?: number | null; owner_name?: string | null; queue_name?: string | null; snooze_until?: string | null; source?: string | null };
 export interface ConversationDetail {
+  /** The server's clock when this was read (the countdown on a message waiting to go follows it). */
+  server_time?: string;
   conversation: Conversation;
   messages: Message[];
   contact: Contact | null;
@@ -809,6 +811,8 @@ export const inbox = {
   counts: () => call<Counts>('GET', '/counts'),
   list: (params: { view?: string; status?: string; channel?: string; role?: string; q?: string; contact_id?: number; booking_id?: number; sort?: 'newest' | 'oldest' | 'due'; since?: string }) => call<ConversationRow[]>('GET', `/conversations${qs(params)}`),
   get: (id: number) => call<ConversationDetail>('GET', `/conversations/${id}`),
+  // Undo send (docs/inbox-undo-send.md): cancel a message in its 60 s; answers with what was typed.
+  unsend: (id: number, messageId: number) => call<{ message: Message; typed: string | null }>('POST', `/conversations/${id}/messages/${messageId}/unsend`),
   reply: (id: number, body: { body: string; channel?: Channel; to?: string; subject?: string; from?: string; cc?: string[]; idempotency_key?: string; attachments?: { filename: string; type: string; data: string }[] }) => call<Message>('POST', `/conversations/${id}/messages`, body),
   note: (id: number, body: string, images?: { filename: string; type: string; data: string }[]) => call<Message>('POST', `/conversations/${id}/notes`, { body, images }),
   editNote: (id: number, noteId: number, body: string, pictures?: { add?: { filename: string; type: string; data: string }[]; remove?: number[] }) => call<Message>('PATCH', `/conversations/${id}/notes/${noteId}`, { body, add_images: pictures?.add, remove_images: pictures?.remove }),

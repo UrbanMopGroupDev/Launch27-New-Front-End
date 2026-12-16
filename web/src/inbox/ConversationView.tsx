@@ -12,6 +12,8 @@ import { ConvCard, OpenCard, TimelineFilters, VisitRows } from './PersonTimeline
 import { emailDetails } from './fullEmail';
 import { isFirstText, textOpener } from './opener';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
+import { HeldMessage } from './HeldMessage';
+import { UNSENT_EVENT, isHeld, noteServerTime } from './heldSend';
 
 export interface ComposerHandle {
   insert: (text: string) => void;
@@ -20,6 +22,10 @@ export interface ComposerHandle {
 export function ConversationView({ id, composerRef, assist, onShowPerson }: { id: number; composerRef?: React.Ref<ComposerHandle>; assist?: React.ReactNode; onShowPerson?: () => void }) {
   const queryClient = useQueryClient();
   const detail = useQuery({ queryKey: ['inbox', 'conversation', id], queryFn: () => inbox.get(id), refetchInterval: 5_000 });
+  // The countdown on a message waiting to go follows the server's clock, not this computer's.
+  useEffect(() => {
+    if (detail.data?.server_time) noteServerTime(detail.data.server_time, detail.dataUpdatedAt);
+  }, [detail.data?.server_time, detail.dataUpdatedAt]);
   // The person's timeline, the way the team read a customer in Kustomer: every conversation
   // with them is a card, newest first, and the open one sits in its place among them, expanded,
   // with its own thread and reply box. Minimised, the page is the person: all their cards.
@@ -262,6 +268,8 @@ function deliveryLabel(state: string | null) {
       return 'sandbox: not sent to customer';
     case 'sending':
       return 'sending…';
+    case 'cancelled':
+      return 'unsent: never delivered';
     case 'queued':
       return 'accepted, waiting for the carrier';
     case 'delivered':
@@ -324,8 +332,11 @@ function renderMessage(m: Message, showSubject = true) {
         const notSent = m.delivery_state === 'not_connected' || m.delivery_state === 'failed';
         // An email reads as an email: who it is from and to on top, the full width of the card.
         const isEmail = m.channel === 'email';
+        // Undo send (docs/inbox-undo-send.md): waiting its 60 s (countdown and Unsend), or unsent in that time.
+        const held = m.direction === 'out' && isHeld(m.delivery_state);
+        const unsent = m.direction === 'out' && m.delivery_state === 'cancelled';
         return (
-          <div key={m.id} className={`tl-msg ${m.direction}${isEmail ? ' email' : ''}`}>
+          <div key={m.id} className={`tl-msg ${m.direction}${isEmail ? ' email' : ''}${held ? ' held' : ''}${unsent ? ' unsent' : ''}`}>
             {isEmail && (
               <div className="tl-from">
                 <Icon name="email" size={13} />
@@ -333,7 +344,7 @@ function renderMessage(m: Message, showSubject = true) {
                 {m.to_addr && <span className="tl-to">to {displayIdentity(m.to_addr)}</span>}
                 <span className="tl-time">{fmtTime(m.created_at)}</span>
                 <FullEmail m={m} />
-                <ForwardEmail m={m} />
+                {!held && !unsent && <ForwardEmail m={m} />}
               </div>
             )}
             {showSubject && m.subject && m.channel === 'email' && <div className="tl-subject">{m.subject}</div>}
@@ -343,9 +354,10 @@ function renderMessage(m: Message, showSubject = true) {
             <div className="tl-meta">
               {!isEmail && <>{m.channel && <Icon name={m.channel} size={12} />} {m.channel ? CHANNEL_LABEL[m.channel] : ''} · {m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)} · {fmtTime(m.created_at)}</>}
               {m.direction === 'out' && !!m.meta?.via && <span className="muted">{isEmail ? '' : ' · '}sent from {String(m.meta.via)}</span>}
-              {m.direction === 'out' && <span className={notSent ? 'delivery bad' : 'delivery'}>{isEmail && !m.meta?.via ? '' : ' · '}{deliveryLabel(m.delivery_state)}</span>}
+              {m.direction === 'out' && !held && <span className={notSent ? 'delivery bad' : 'delivery'}>{isEmail && !m.meta?.via ? '' : ' · '}{unsent && m.meta?.unsent_by ? `unsent by ${String(m.meta.unsent_by)}: never delivered` : deliveryLabel(m.delivery_state)}</span>}
               {m.direction === 'out' && m.delivery_state === 'failed' && m.channel === 'sms' && m.meta?.note && <div className="error small">{String(m.meta.note)}</div>}
             </div>
+            {held && <HeldMessage m={m} />}
           </div>
         );
 }
@@ -986,6 +998,24 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the conversation opens
   }, []);
 
+  const openerNow = useRef(opener);
+  openerNow.current = opener;
+  // Unsent (in the timeline): what was typed comes back into the reply box, after anything typed since.
+  useEffect(() => {
+    const back = (e: Event) => {
+      const d = (e as CustomEvent<{ conversationId: number; typed: string }>).detail;
+      if (!d || Number(d.conversationId) !== Number(c.id) || !d.typed) return;
+      setMode('reply');
+      // A reply box holding only the text opener is empty: the unsent text already starts with it.
+      const only = openerNow.current;
+      setText((cur) => (cur.trim() && !(only && cur.trim() === only.trim()) ? `${cur.replace(/\s+$/, '')}\n\n${d.typed}` : d.typed));
+      setTyped(true);
+      area.current?.focus();
+    };
+    window.addEventListener(UNSENT_EVENT, back);
+    return () => window.removeEventListener(UNSENT_EVENT, back);
+  }, [c.id]);
+
   useImperativeHandle(ref, () => ({
     insert: (t: string) => {
       setText((cur) => (cur && !(opener && cur.trim() === opener.trim()) ? `${cur}${cur.endsWith(' ') ? '' : ' '}${t}` : t));
@@ -1229,6 +1259,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           {mode === 'reply' && channel === 'email' && !emailLocked && signature.data && (
             <span title={signature.data.body}> Ends with your signature · <Link to="/inbox-settings?tab=signature">Edit</Link></span>
           )}
+          {mode === 'reply' && <span className="composer-hold" title="Every email and text waits 60 seconds before it goes. Unsend it in the conversation until then.">Waits 60 s before sending: you can unsend it.</span>}
           {!text && <span className="composer-keys"> Type <span className="kbd">/</span> for saved replies · <span className="kbd">Ctrl</span>+<span className="kbd">Enter</span> to send</span>}
         </span>
         <button disabled={busy || (!text.trim() && !(mode === 'note' && noteImages.length)) || (mode === 'reply' && onlyOpener) || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && onlyOpener ? 'Write your message after the opener' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
