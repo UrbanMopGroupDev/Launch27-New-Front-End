@@ -17,9 +17,8 @@ works today's complaints. Neither reads or changes the other's tables.
 > customer and staff names linked to real records (the fields look the same, as dropdowns).
 
 > **Guided tracker (Dec 12, 2026, Derek's request; a change to "Kustomer first").** One status
-> instead of Done plus Status, and the few fields a complaint needs to be created and to be
-> resolved. (Delete with restore was part of it; it is now on in production for everyone, switch
-> or not: see **Delete** above.) Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
+> instead of Done plus Status, Delete with restore (now for everyone, Dec 16), and the few fields
+> a complaint needs to be created and to be resolved. Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
 > production** until Derek says, so production stays Kustomer's tracker through the move. See
 > [Guided tracker](#guided-tracker-tracker_guided) below.
 
@@ -148,7 +147,9 @@ complaint can't be changed or commented on until it is restored. Deleting doesn'
 and the Kustomer refresh leaves a deleted complaint deleted (it counts as edited here). Making a
 complaint from the same conversation again makes a new one. Every delete and restore is in the
 audit log. `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore`;
-the `deleted_at` / `deleted_by` columns come from migration 0071.
+the `deleted_at` / `deleted_by` columns come from migration 0071 (on the dev database they were already
+added by develop's old `0063_complaint_delete.sql`, so 0071 changed nothing there). With or without the guided
+tracker (it used to be guided only). Tests: `server/test/tracker-delete.test.js`.
 
 **From a conversation.** "Complaint" in the conversation toolbar opens the complaint already
 made for that conversation, or makes one (customer, cleaner, booking and lifetime spend filled
@@ -191,8 +192,7 @@ the tracker is exactly as described above; nothing below applies.
 | Part | Where |
 | --- | --- |
 | Needed fields, view groups, guided views | `server/src/tracker/fields.js` (`CREATE_FIELDS`, `RESOLVE_FIELDS`, `VIEW_GROUPS`) |
-| Status rules, delete, restore | `server/src/tracker/service.js` |
-| Routes | `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore` |
+| Status rules | `server/src/tracker/service.js` |
 | Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
 | Table changes | `server/migrations/0071_complaint_records_deleted.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
 | Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |

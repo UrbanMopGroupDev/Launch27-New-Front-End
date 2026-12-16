@@ -32,7 +32,7 @@ How the runner (`server/src/db/migrate.js`) works:
   renumbered file under its old number has its record moved on the next deploy: add it to
   `REPLACED` in `server/src/db/migrate.js` with the old file's checksum (it moves only when the
   checksum matches). The same goes for a file dropped because another one, with the same SQL,
-  replaced it.
+  replaced it; when both are already recorded, the old record is removed.
 
 ### Validation
 

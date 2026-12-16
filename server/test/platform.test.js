@@ -109,6 +109,12 @@ describe('migrations', () => {
     await db.query("DELETE FROM schema_migrations WHERE version IN ('0063', '0071')");
     await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0063', '0063_complaint_delete', 'other')");
     await assert.rejects(runMigrations(db, { migrations }), /were edited/);
+    // As the dev database has it once develop also got 0071: both recorded. The old record goes.
+    const replacement = migrations.find((m) => m.name === '0071_complaint_records_deleted');
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0063', '0071')");
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0063', '0063_complaint_delete', $1), ('0071', $2, $3)", [checksum, replacement.name, replacement.checksum]);
+    assert.deepEqual(await runMigrations(db, { migrations }), ['0063_kustomer_cutover']);
+    assert.ok((await migrationStatus(db)).every((s) => s.state === 'applied'));
     await db.close();
   });
 

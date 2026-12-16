@@ -51,9 +51,10 @@ async function ensureTable(db) {
 // Migrations replaced by another file with the same SQL, after they had applied somewhere:
 // old name -> the file that replaces it, and the old file's checksum. develop's
 // 0063_complaint_delete (on the dev database only) is the same change production has as
-// 0071_complaint_records_deleted. A database that recorded the old one has its record moved to
-// the new file, only when the recorded checksum is the old file's, so the record always
-// describes the same SQL; the number it frees then takes production's file.
+// 0071_complaint_records_deleted. Only a record whose checksum is the old file's is touched, so
+// a record always describes the SQL that ran: it moves to the new file, or, when the new file is
+// already recorded too, it goes (its SQL is in the new file). The number it frees then takes
+// production's file.
 export const REPLACED = {
   '0063_complaint_delete': { by: '0071_complaint_records_deleted', checksum: '77ebe50d304dadb30848b13b8a37d1e434a00389b873a838cddc430ca18d8a37' },
 };
@@ -69,6 +70,13 @@ async function followReplaced(db, migrations) {
       [file.version, file.name, file.checksum, from, checksum],
     );
     if (moved.rows?.length) console.log(`migrations: ${from} is now recorded as ${by} (same SQL)`);
+    const dropped = await db.query(
+      `DELETE FROM schema_migrations WHERE name = $1 AND checksum = $2
+        AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = $3 AND name = $4)
+        RETURNING version`,
+      [from, checksum, file.version, file.name],
+    );
+    if (dropped.rows?.length) console.log(`migrations: ${from} record removed (${by} is recorded, same SQL)`);
   }
 }
 

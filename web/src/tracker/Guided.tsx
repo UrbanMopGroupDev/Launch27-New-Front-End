@@ -1,7 +1,7 @@
 // Complaint tracking, guided (TRACKER_GUIDED): the pieces that replace Mark done and make a
 // complaint easy to finish properly. "Update status" asks where the complaint stands; "fully
-// resolved" asks for the few things a closed complaint needs. Delete and restore are in
-// DeleteComplaint.tsx. docs/complaint-tracker.md.
+// resolved" asks for the few things a closed complaint needs. (Delete is for everyone:
+// DeleteComplaint.tsx.) docs/complaint-tracker.md.
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { fmtDateTime } from '../format';
