@@ -909,8 +909,8 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {r.l27_booking_id ? <> · <Link to={`/bookings/${r.l27_booking_id}`}>Booking #{r.l27_booking_id}</Link></> : null}
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
+      {meta.engine && !deleted && <ComplaintEngine id={id} record={r} types={meta.fields.find((f) => f.key === 'complaint_type')?.options} onSetType={(complaint_type) => save.mutate({ complaint_type })} />}
       {!deleted && <CustomerCard id={id} record={r} />}
-      {meta.engine && !deleted && <ComplaintEngine id={id} record={r} />}
       {meta.playbook && !deleted && <WorkedBefore id={id} record={r} />}
       {meta.extras && !deleted && <LogDecision id={id} users={meta.users} />}
       {guided && !deleted && <ReqLegend />}
