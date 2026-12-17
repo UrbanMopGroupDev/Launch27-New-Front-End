@@ -92,6 +92,17 @@ describe('held conversations', () => {
     const r = await db.tx((q) => svc.tick(q, at(61)));
     assert.equal(r.nudged >= 1, true);
   });
+
+  test('an empty conversation someone started (New conversation, then left) is never nudged about', async () => {
+    await db.query("UPDATE conversations SET status = 'done' WHERE id = $1", [conv.id]);
+    const empty = (await db.query("INSERT INTO conversations (channel, their_identity, status, owner_id, routed_by, created_at) VALUES ('sms', '+16135550102', 'open', $1, 'Started by agent', $2) RETURNING id", [ana.id, t0])).rows[0].id;
+    const r = await run(at(200));
+    assert.deepEqual([r.nudged, r.escalated], [[], []], 'not work: hidden from Mine, so no "Still on it?" and no supervisor notice');
+    assert.equal(sent.length, 0);
+    // Once something is written in it (a saved draft), it is work and is nudged like any other.
+    await db.query('UPDATE conversations SET draft = $2 WHERE id = $1', [empty, 'Hi, about Thursday']);
+    assert.deepEqual((await run(at(201))).nudged, [Number(empty)]);
+  });
 });
 
 describe('profile photos and "Still on it" over /api', () => {

@@ -8,6 +8,9 @@
 // Gentle by design: only while the owner is Available, at most once an hour per conversation,
 // and supervisors hear about it only past held_escalate_minutes (default three hours).
 // Settings: held_alert_minutes (60; 0 = off), held_escalate_minutes (180; 0 = off).
+// An empty conversation someone started isn't work (HAS_CONTENT): it is never nudged about.
+
+import { HAS_CONTENT } from './workforce.js';
 
 export const LAST_TOUCH_SQL = `GREATEST(c.created_at, COALESCE((
   SELECT max(m.created_at) FROM messages m
@@ -37,7 +40,7 @@ export async function checkHeld(q, { now = new Date(), settings = {}, supervisor
       `SELECT c.id, c.owner_id, c.held_nudged_at, c.held_escalated_at, u.name AS owner_name, u.email AS owner_email, t.at AS touched
        FROM conversations c JOIN users u ON u.id = c.owner_id
        CROSS JOIN LATERAL (SELECT ${LAST_TOUCH_SQL} AS at) t
-       WHERE c.status = 'open' AND c.merged_into_id IS NULL AND u.active AND u.presence = 'available'
+       WHERE c.status = 'open' AND ${HAS_CONTENT} AND u.active AND u.presence = 'available'
          AND t.at <= $1::timestamptz - $2::interval`,
       [now, mins(Math.min(...[alert, escalate].filter((n) => n > 0)))],
     )

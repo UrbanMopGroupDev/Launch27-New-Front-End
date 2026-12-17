@@ -238,7 +238,16 @@ export async function setStatus(q, user, statusId, { by = 'self', requeue, pullW
   return { status, presence: presenceFor(status.kind), requeued };
 }
 
+// A conversation an agent started (New conversation; Message cleaner or Update customer on the
+// Customer card) is work only once something is in it: a message, a note, a call or a saved
+// draft. Until then it is left out of the work lists and counts, out of everyone's limit and out
+// of routing, so opening the composer and leaving needs no "Done" and uses up no place.
+// SQL for conversations aliased c. Written so it is never NULL: a conversation with no routed_by
+// (not started by an agent) is work, whatever else is true of it.
+export const HAS_CONTENT = "(c.routed_by IS DISTINCT FROM 'Started by agent' OR c.draft IS NOT NULL OR EXISTS (SELECT 1 FROM messages mm WHERE mm.conversation_id = c.id AND mm.kind IN ('message', 'note', 'call'))) AND c.merged_into_id IS NULL";
+
 // People who could take a conversation from this queue right now, best first.
+// load: their open work, as the Inbox counts it (HAS_CONTENT).
 export async function eligibleAgents(q, conv) {
   const queue = await one(q, 'SELECT * FROM queues WHERE id = $1', [conv.queue_id]);
   if (!queue || queue.routing_mode === 'manual') return [];
@@ -246,7 +255,7 @@ export async function eligibleAgents(q, conv) {
   const rows = await many(
     q,
     `SELECT DISTINCT u.id, u.name, u.email, u.capacity, u.presence_at, u.last_assigned_at,
-            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS load
+            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open' AND ${HAS_CONTENT}) AS load
      FROM users u JOIN queue_agents a ON a.user_id = u.id
      WHERE a.queue_id = $1 AND u.presence = 'available' AND u.active`,
     [conv.queue_id],

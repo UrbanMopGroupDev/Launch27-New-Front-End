@@ -198,6 +198,13 @@ the message arrives and again on every worker run (about once a minute). The **U
 shows every queue you can see, including queues you don't work, so a conversation can sit there
 while you are Available: it is waiting for someone who works *its* queue.
 
+A conversation someone started (New conversation, or Message cleaner / Update customer on the
+Customer card) and left empty (no message, note, call or saved draft) is not work: it isn't in the
+lists or counts, it doesn't count toward their limit, routing never hands it to anyone, and it
+gets no "Still on it?" nudge.
+Before this, each one stayed open on its starter, unseen, and took one place of their limit, so
+someone who had started a few and left them could look free (fewer than 7 in Mine) and get nothing.
+
 **Supervisor › Routing check** (`GET /api/supervisor/routing`, `server/src/inbox/routing-health.js`)
 says why each waiting conversation isn't assigned:
 

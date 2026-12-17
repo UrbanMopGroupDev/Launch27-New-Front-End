@@ -20,7 +20,7 @@ import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindFor
 import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
-import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
+import { CHANNELS, HAS_CONTENT, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
 import { cleanPhone } from './email/signature.js';
 import { lastTouch } from './held.js';
 import { routingHealth } from './routing-health.js';
@@ -180,7 +180,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   r.get('/users', wrap(async (req, res) => {
     res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at, u.active, u.brand, u.photo_at, (${svc.ASSIGNABLE_SQL}) AS assignable,
-      (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS open_count,
+      (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open' AND ${HAS_CONTENT}) AS open_count,
       COALESCE((SELECT json_agg(m.queue_id) FROM queue_members m WHERE m.user_id = u.id), '[]') AS queue_ids
       FROM users u ORDER BY u.name`));
   }));
@@ -290,10 +290,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     due: '(c.sla_due_at IS NULL), c.sla_due_at ASC, c.priority DESC, c.last_message_at DESC',
   };
 
-  // A conversation an agent started ("New conversation") is work only once something is in
-  // it: a message, a note, a call or a saved draft. Until then it is left out of the work
-  // lists and counts, so opening the composer and leaving needs no "Done".
-  const HAS_CONTENT = "NOT (c.routed_by = 'Started by agent' AND c.draft IS NULL AND NOT EXISTS (SELECT 1 FROM messages mm WHERE mm.conversation_id = c.id AND mm.kind IN ('message', 'note', 'call'))) AND c.merged_into_id IS NULL";
+  // A conversation an agent started is work only once something is in it (HAS_CONTENT in
+  // workforce.js): the lists, counts, limits and routing all use that one rule.
 
   r.get('/conversations', wrap(async (req, res) => {
     const { view = 'mine', status = 'open', channel, role, q: text, contact_id, booking_id, limit = 100, sort = 'newest', since } = req.query;
@@ -1124,10 +1122,10 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   r.get('/supervisor', needRole('supervisor', 'admin'), wrap(async (req, res) => {
     const queues = await many(db, `SELECT q.id, q.name, q.slug,
-        count(c.id) FILTER (WHERE c.status = 'open')::int AS open,
-        count(c.id) FILTER (WHERE c.status = 'open' AND c.owner_id IS NULL)::int AS unassigned,
-        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL)::int AS breached,
-        min(c.awaiting_reply_since) FILTER (WHERE c.status = 'open') AS oldest_waiting,
+        count(c.id) FILTER (WHERE c.status = 'open' AND ${HAS_CONTENT})::int AS open,
+        count(c.id) FILTER (WHERE c.status = 'open' AND c.owner_id IS NULL AND ${HAS_CONTENT})::int AS unassigned,
+        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL AND ${HAS_CONTENT})::int AS breached,
+        min(c.awaiting_reply_since) FILTER (WHERE c.status = 'open' AND ${HAS_CONTENT}) AS oldest_waiting,
         count(c.id) FILTER (WHERE c.done_at >= date_trunc('day', now()))::int AS done_today
       FROM queues q LEFT JOIN conversations c ON c.queue_id = q.id GROUP BY q.id ORDER BY q.position`);
     const agents = await many(db, `SELECT u.id, u.name, u.email, u.presence, u.role, u.status_since,
@@ -1135,8 +1133,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
         (SELECT COALESCE(sum(extract(epoch FROM COALESCE(l.ended_at, now()) - GREATEST(l.started_at, date_trunc('day', now())))) / 60, 0)::int
            FROM agent_status_log l JOIN agent_statuses ls ON ls.id = l.status_id
           WHERE l.user_id = u.id AND ls.kind = 'away' AND COALESCE(l.ended_at, now()) >= date_trunc('day', now())) AS away_minutes_today,
-        count(c.id) FILTER (WHERE c.status = 'open')::int AS open,
-        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL)::int AS breached,
+        count(c.id) FILTER (WHERE c.status = 'open' AND ${HAS_CONTENT})::int AS open,
+        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL AND ${HAS_CONTENT})::int AS breached,
         (SELECT count(*)::int FROM conversations d WHERE d.owner_id = u.id AND d.done_at >= date_trunc('day', now())) AS done_today
       FROM users u LEFT JOIN agent_statuses s ON s.id = u.status_id LEFT JOIN conversations c ON c.owner_id = u.id
       WHERE u.active GROUP BY u.id, s.id ORDER BY s.position NULLS LAST, u.name`);
