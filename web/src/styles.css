@@ -2928,6 +2928,9 @@ fieldset.ct-panels { border: 0; margin: 0; padding: 0; min-width: 0; }
 .forward-shortcuts button { min-height: 0; padding: 4px 10px; font-size: 12.5px; }
 .forward-preview { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: #fafbfc; }
 .forward-preview .pre { max-height: 260px; overflow-y: auto; }
+.forward-hint { font-weight: 400; }
+.forward-add-copies { align-self: flex-start; }
+.forward-bcc { border-top: 1px dashed var(--border); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
 .tl-full + .tl-full { margin-left: 10px; }
 .person-name { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--text); display: inline-flex; align-items: baseline; gap: 8px; }
 .person-name-input { font-weight: 600; padding: 3px 6px; min-height: 0; width: min(240px, 100%); }
