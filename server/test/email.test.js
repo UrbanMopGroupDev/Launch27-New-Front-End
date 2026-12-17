@@ -54,6 +54,15 @@ function fakeGmail() {
     b.messages.set(msg.id, msg);
     b.history.push({ id: b.historyId, msgId: msg.id });
   };
+  // Delivered to spam (no history entry under INBOX), then "Not spam": the INBOX label is added.
+  const spam = (account, msg) => box(account).messages.set(msg.id, { ...msg, labelIds: ['SPAM'] });
+  const notSpam = (account, id) => {
+    const b = box(account);
+    const msg = b.messages.get(id);
+    b.messages.set(id, { ...msg, labelIds: [...msg.labelIds.filter((l) => l !== 'SPAM'), 'INBOX'] });
+    b.historyId += 1;
+    b.history.push({ id: b.historyId, msgId: id, labelAdded: true });
+  };
   const fetchImpl = async (url, init = {}) => {
     if (url === 'https://oauth2.googleapis.com/token') {
       tokenCalls += 1;
@@ -94,9 +103,15 @@ function fakeGmail() {
       const start = Number(qs.get('startHistoryId'));
       if (start < 50) return Response.json({ error: { code: 404, message: 'Requested entity was not found.' } }, { status: 404 });
       const added = b.history.filter((h) => h.id > start);
-      return Response.json({ history: added.map((h) => ({ id: String(h.id), messagesAdded: [{ message: { id: h.msgId } }] })), historyId: String(b.historyId) });
+      const types = qs.getAll('historyTypes');
+      const entry = (h) => (h.labelAdded ? { id: String(h.id), labelsAdded: [{ message: { id: h.msgId }, labelIds: ['INBOX'] }] } : { id: String(h.id), messagesAdded: [{ message: { id: h.msgId } }] });
+      return Response.json({ history: added.filter((h) => types.includes(h.labelAdded ? 'labelAdded' : 'messageAdded')).map(entry), historyId: String(b.historyId) });
     }
-    if (path === '/messages' && init.method !== 'POST') return Response.json({ messages: [...b.messages.keys()].map((id) => ({ id })) });
+    if (path === '/messages' && init.method !== 'POST') {
+      const days = Number(/newer_than:(\d+)d/.exec(qs.get('q') || '')?.[1] || 0);
+      const recent = (x) => !days || !x.internalDate || Number(x.internalDate) > Date.now() - days * 24 * 3600 * 1000;
+      return Response.json({ messages: [...b.messages.values()].filter((x) => (!qs.get('labelIds') || (x.labelIds || ['INBOX']).includes(qs.get('labelIds'))) && recent(x)).map((x) => ({ id: x.id })) });
+    }
     if (path === '/messages/send') {
       assert.equal(sendScope(init), 'https://www.googleapis.com/auth/gmail.send');
       const body = JSON.parse(init.body);
@@ -109,7 +124,7 @@ function fakeGmail() {
     }
     throw new Error(`unhandled ${path}`);
   };
-  return { fetchImpl, deliver, sent, box, scopes, tokens: () => tokenCalls };
+  return { fetchImpl, deliver, spam, notSpam, sent, box, scopes, tokens: () => tokenCalls };
 }
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -211,7 +226,8 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     const connectors = { email: createGmailConnector({ client, mailboxes, fromName: 'UrbanMop' }) };
     const l27 = createL27Client({ baseUrl: config.l27BaseUrl, fetchImpl: l27Fetch });
     sync = createEmailSync({ db, client, mailboxes, ourIdentities: OUR_IDENTITIES.email, identify: (email) => l27.identify('tok', 'email', email), intervalMs: 0 });
-    server = createApp(config, { fetchImpl: l27Fetch, db, connectors }).listen(0);
+    // Sending at once: these tests are about sending itself; the 60 s hold has its own (inbox-undo-send.test.js).
+    server = createApp(config, { fetchImpl: l27Fetch, db, connectors, sendHoldMs: 0 }).listen(0);
     base = `http://127.0.0.1:${server.address().port}`;
     const res = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@urbanmop.ca', password: 'x' }) });
     cookie = res.headers.get('set-cookie').split(';')[0];
@@ -398,6 +414,57 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     assert.equal(await sync.run(), 0);
     const cursor = (await db.query("SELECT cursor FROM channel_accounts WHERE address = 'info@urbanmop.ca'")).rows[0].cursor;
     assert.ok(Number(cursor) > 50);
+  });
+
+  test('mail deleted from the mailbox since Gmail listed it is skipped; the mail after it still arrives', async () => {
+    for (const id of ['gone1', 'gone2']) gmail.deliver('info@urbanmop.ca', gmailMsg({ id, threadId: `T-${id}`, from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Draft', messageId: `<${id}@example.com>`, text: 'never sent' }));
+    gmail.deliver('info@urbanmop.ca', gmailMsg({ id: 'after-gone', threadId: 'T-after', from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Still here', messageId: '<after-gone@example.com>', text: 'Did you get this?' }));
+    for (const id of ['gone1', 'gone2']) gmail.box('info@urbanmop.ca').messages.delete(id);
+    assert.equal(await sync.run(), 1); // one run, not held up
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id = 'email:<after-gone@example.com>'")).rows[0].n, 1);
+    assert.equal((await db.query("SELECT last_error FROM channel_accounts WHERE address = 'info@urbanmop.ca'")).rows[0].last_error, null);
+    assert.equal(await sync.run(), 0); // and the mailbox has moved on
+  });
+
+  test('mail marked Not spam becomes a ticket, once', async () => {
+    gmail.spam('info@urbanmop.ca', gmailMsg({ id: 'rescued', threadId: 'T-rescued', from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Photos of the kitchen', messageId: '<rescued@example.com>', text: 'See the photos attached.' }));
+    assert.equal(await sync.run(), 0); // in spam: not read
+    gmail.notSpam('info@urbanmop.ca', 'rescued');
+    assert.equal(await sync.run(), 1);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id = 'email:<rescued@example.com>'")).rows[0].n, 1);
+    gmail.notSpam('info@urbanmop.ca', 'rescued'); // moved again: still one ticket
+    assert.equal(await sync.run(), 0);
+  });
+
+  test('old mail moved back to the inbox does not open a ticket', async () => {
+    gmail.spam('info@urbanmop.ca', gmailMsg({ id: 'old-moved', threadId: 'T-old-moved', from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Last month', messageId: '<old-moved@example.com>', text: 'Old', at: Date.now() - 30 * 24 * 3600 * 1000 }));
+    gmail.notSpam('info@urbanmop.ca', 'old-moved');
+    assert.equal(await sync.run(), 0);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id = 'email:<old-moved@example.com>'")).rows[0].n, 0);
+  });
+
+  test('once per mailbox, the last days of the inbox are read again for mail rescued before this fix', async () => {
+    // Rescued from spam while the sync only read new mail: in the inbox, with no history entry it reads.
+    gmail.box('info@urbanmop.ca').messages.set('missed', gmailMsg({ id: 'missed', threadId: 'T-missed', from: 'bea@example.com', to: 'info@urbanmop.ca', subject: 'Missed', messageId: '<missed@example.com>', text: 'Hello?' }));
+    await db.query("DELETE FROM workspace_settings WHERE key = 'email_inbox_rescan_v1:info@urbanmop.ca'");
+    assert.equal(await sync.run(), 1); // only the missed one: the rest are already tickets
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id = 'email:<missed@example.com>'")).rows[0].n, 1);
+    assert.ok((await db.query("SELECT 1 FROM workspace_settings WHERE key = 'email_inbox_rescan_v1:info@urbanmop.ca'")).rows[0]);
+    assert.equal(await sync.run(), 0); // done once
+  });
+
+  test('two messages that keep failing are given up on together, and the mail after them arrives', async () => {
+    const real = createGmailClient({ auth: { serviceAccount: SA }, fetchImpl: gmail.fetchImpl });
+    const flaky = { ...real, message: async (account, id) => (['bad1', 'bad2'].includes(id) ? Promise.reject(Object.assign(new Error('Gmail 500: backend error'), { status: 500 })) : real.message(account, id)) };
+    const s2 = createEmailSync({ db, client: flaky, mailboxes: parseMailboxes('info@urbanmop.ca'), ourIdentities: OUR_IDENTITIES.email, intervalMs: 0 });
+    for (const id of ['bad1', 'bad2']) gmail.deliver('info@urbanmop.ca', gmailMsg({ id, threadId: `T-${id}`, from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'Unreadable', messageId: `<${id}@example.com>`, text: 'x' }));
+    gmail.deliver('info@urbanmop.ca', gmailMsg({ id: 'after-bad', threadId: 'T-after-bad', from: 'ada@example.com', to: 'info@urbanmop.ca', subject: 'After', messageId: '<after-bad@example.com>', text: 'Hello again' }));
+    const runs = [];
+    for (let i = 0; i < 6 && !runs.includes(1); i++) runs.push(await s2.run());
+    // bad1 takes three tries, then bad2 takes its three while bad1 stays given up: six runs at most.
+    assert.equal(runs.at(-1), 1, `runs: ${runs.join(',')}`);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM messages WHERE external_id = 'email:<after-bad@example.com>'")).rows[0].n, 1);
+    assert.equal(await sync.run(), 0);
   });
 
   test('a Gmail failure is recorded on the mailbox and shown, not thrown', async () => {

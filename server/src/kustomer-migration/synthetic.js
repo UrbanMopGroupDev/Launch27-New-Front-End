@@ -52,7 +52,7 @@ export function generateKustomerData({ customers = [], teams = [], seed = 11, no
         type: 'conversation',
         id: id('v'),
         attributes: { name: r.pick(SUBJECTS), status: r.next() < 0.9 ? 'done' : 'open', channels: [ch], priority: 3, createdAt: new Date(start).toISOString() },
-        relationships: { customer: { data: { type: 'customer', id: c.id } }, tags: { data: r.next() < 0.3 ? [{ type: 'tag', id: 'tag-billing' }] : [] }, assignedUsers: { data: [{ type: 'user', id: 'user-agent1' }] }, assignedTeams: { data: [{ type: 'team', id: 'team-ops' }] } },
+        relationships: { customer: { data: { type: 'customer', id: c.id } }, tags: { data: r.next() < 0.3 ? [{ type: 'tag', id: 'tag-billing' }] : [] }, assignedUsers: { data: [{ type: 'user', id: 'user-agent1' }] }, assignedTeams: { data: [{ type: 'team', id: 'team-ops' }] }, queue: { data: { type: 'queue', id: 'queue-ops' } } },
       };
       const msgs = [];
       let at = start;
@@ -117,15 +117,56 @@ export function generateKustomerData({ customers = [], teams = [], seed = 11, no
   };
   kCustomers.filter((c) => /@example\.com$/.test(c.attributes.emails?.[0]?.email || '') && c.attributes.name !== 'Cleaner').slice(0, 6).forEach((c, k) => pin(c, PINNED[k % PINNED.length], k));
   kCustomers.filter((c) => c.attributes.name === 'Cleaner').forEach((c, k) => pin(c, 'Prefers texts to calls. Not available before 8:30.', 6 + k));
-  return { customers: kCustomers, conversations, messages, notes, attachments };
+  // Kustomer's customer field "Google Review" (googleReviewStr): where asking for a Google review
+  // stands. Set last, without the random generator, so everything above stays as it was. Some
+  // carry their Launch27 id (l27IdStr), as most real ones do; the rest are matched by email.
+  const REVIEW = ['Received Already', 'Couldnt reach but sent an email for review', 'Reached and promised to give review', 'Client does not wish to be contacted again'];
+  kCustomers.filter((c) => /@example\.com$/.test(c.attributes.emails?.[0]?.email || '') && c.attributes.name !== 'Cleaner').slice(0, 12).forEach((c, k) => {
+    const p = people.find((x) => x.email === c.attributes.emails.at(-1)?.email);
+    c.attributes.custom = { ...(c.attributes.custom || {}), googleReviewStr: REVIEW[k % REVIEW.length], ...(p && k % 3 === 0 ? { l27IdStr: String(p.id) } : {}) };
+  });
+  const lead = kCustomers.find((c) => c.attributes.name === 'Lead 0');
+  if (lead) lead.attributes.custom = { googleReviewStr: 'Couldnt reach but sent an email for review' }; // no profile anywhere: waits
+  // Who the ids on conversations are (the cutover names each open conversation's owner and queue).
+  const users = [{ type: 'user', id: 'user-agent1', attributes: { name: 'Agent One', email: 'agent1@company.example' } }];
+  const queues = [{ type: 'queue', id: 'queue-ops', attributes: { name: 'Operations Queue', displayName: 'Operations Queue' } }];
+  // Saved replies (shortcuts), with Kustomer's placeholders: one that maps, one that doesn't, one deleted.
+  const shortcuts = [
+    { type: 'shortcut', id: 'sc-late', attributes: { name: 'Running late', category: 'Day of clean', channels: ['sms'], draft: { body: 'Hi {{ customer.firstName }}, your cleaner is running about 15 minutes late. Sorry for the wait!' } } },
+    { type: 'shortcut', id: 'sc-confirm', attributes: { name: 'Booking confirmation', category: 'Bookings', channels: ['email', 'sms'], draft: { body: '<p>Hi {{customer.firstName}},</p><p>You are booked for {{ booking_date }} at {{booking_time}}.</p><p>{{agent.firstName}}</p>' } } },
+    { type: 'shortcut', id: 'sc-key', attributes: { name: 'Key pickup', category: 'Day of clean', draft: { body: 'Hi {{customer.firstName}}, where should {{conversation.custom.cleanerStr}} pick up the key?' } } },
+    { type: 'shortcut', id: 'sc-old', attributes: { name: 'Old promo', deleted: true, draft: { body: 'Old promo text' } } },
+  ];
+  return { customers: kCustomers, conversations, messages, notes, attachments, users, queues, shortcuts };
 }
 
-/** A fake Kustomer client (same get(path, query) as complaints/sources/kustomer.js). */
+// The part of Kustomer's customer search the migration uses: "and" of { <field>: { equals } }
+// on customer_custom_<name>. Anything else is refused, as Kustomer would refuse an unknown field.
+function matchesSearch(c, criteria) {
+  return (criteria.and || []).every((cond) => {
+    const [field, op] = Object.entries(cond)[0] || [];
+    const m = /^customer_custom_(\w+)$/.exec(field || '');
+    if (!m || !op || !('equals' in op)) throw Object.assign(new Error(`Kustomer /v1/customers/search returned 400 (Bad Param: field ${field})`), { status: 400 });
+    return (c.attributes.custom || {})[m[1]] === op.equals;
+  });
+}
+
+/** A fake Kustomer client (same get(path, query) and search(path, body) as complaints/sources/kustomer.js). */
 export function createSyntheticKustomer(data, { hooks = {} } = {}) {
-  const calls = { get: 0 };
+  const calls = { get: 0, search: 0 };
   return {
     calls,
     data,
+    async search(pathOrLink, body = {}, query = {}) {
+      calls.search++;
+      const u = new URL(pathOrLink, 'https://api.kustomerapp.com');
+      const q = { ...Object.fromEntries(u.searchParams), ...query };
+      await hooks.beforeSearch?.(u.pathname, body);
+      if (u.pathname !== '/v1/customers/search') throw Object.assign(new Error(`Kustomer ${u.pathname} returned 404`), { status: 404 });
+      const found = data.customers.filter((c) => matchesSearch(c, body));
+      const out = page(found, q, '/v1/customers/search');
+      return { ...out, meta: { ...(out.meta || {}), total: found.length } };
+    },
     async get(pathOrLink, query = {}) {
       calls.get++;
       const u = new URL(pathOrLink, 'https://api.kustomerapp.com');
@@ -140,8 +181,26 @@ export function createSyntheticKustomer(data, { hooks = {} } = {}) {
         return { data: c };
       }
       if (parts[1] === 'customers' && parts[3] === 'conversations') return page(data.conversations.get(parts[2]) || [], q, u.pathname);
+      if (parts[1] === 'conversations' && parts.length === 3) {
+        for (const list of data.conversations.values()) {
+          const v = list.find((x) => x.id === parts[2]);
+          if (v) return { data: v };
+        }
+        throw notFound();
+      }
       if (parts[1] === 'conversations' && parts[3] === 'messages') return page(data.messages.get(parts[2]) || [], q, u.pathname);
       if (parts[1] === 'conversations' && parts[3] === 'notes') return page(data.notes.get(parts[2]) || [], q, u.pathname);
+      // One message by itself: here it always carries its full text, as the real one may.
+      if (parts[1] === 'messages' && parts.length === 3) {
+        for (const list of data.messages.values()) {
+          const m = list.find((x) => x.id === parts[2]);
+          if (m) return { data: { ...m, attributes: { ...m.attributes, body: `${m.attributes.body ?? m.attributes.preview}\n\nThe rest of the message, which the list leaves out.` } } };
+        }
+        throw notFound();
+      }
+      if (parts[1] === 'users' && parts.length === 2) return page(data.users || [], q, u.pathname);
+      if (parts[1] === 'routing' && parts[2] === 'queues') return page(data.queues || [], q, u.pathname);
+      if (parts[1] === 'shortcuts' && parts.length === 2) return page(data.shortcuts || [], q, u.pathname);
       if (parts[1] === 'attachments') {
         const a = data.attachments.get(parts[2]);
         if (!a) throw notFound();

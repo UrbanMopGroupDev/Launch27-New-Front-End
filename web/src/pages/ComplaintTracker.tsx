@@ -9,7 +9,7 @@ import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
 import { DeleteDialog, DeletedBanner } from '../tracker/DeleteComplaint';
-import { tracker, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
+import { tracker, cleanersOf, type ComplaintCleaner, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
 const day = (v: unknown) => (v ? String(v).slice(0, 10) : '—');
@@ -203,15 +203,15 @@ function ComplaintList({ meta, view, sort, dir, onSort }: { meta: TrackerMeta; v
 function NewComplaint({ onCancel, onMade }: { onCancel: () => void; onMade: (id: number) => void }) {
   const [title, setTitle] = useState('');
   const [customer, setCustomer] = useState('');
-  const [cleaner, setCleaner] = useState('');
+  const [cleaners, setCleaners] = useState<ComplaintCleaner[]>([]);
   const [service, setService] = useState('');
-  const make = useMutation({ mutationFn: () => tracker.create({ title, customer_name: customer, cleaner_name: cleaner, original_service_date: service || null }), onSuccess: (d) => onMade(d.record.id) });
+  const make = useMutation({ mutationFn: () => tracker.create({ title, customer_name: customer, ...(cleaners.length ? { cleaners: cleaners.map(asPicked) } : {}), original_service_date: service || null }), onSuccess: (d) => onMade(d.record.id) });
   return (
     <div className="card ct-new">
       <div className="grid-3">
         <label>Title<input value={title} placeholder="Missed Areas : Cleaner name" onChange={(e) => setTitle(e.target.value)} autoFocus /></label>
         <label>Customer Name<input value={customer} onChange={(e) => setCustomer(e.target.value)} /></label>
-        <label>Cleaner Name<input value={cleaner} onChange={(e) => setCleaner(e.target.value)} /></label>
+        <div className="field-like">Cleaner Name<CleanerPicker cleaners={cleaners} onChange={setCleaners} /></div>
         <label>Original Service Date<input type="date" value={service} onChange={(e) => setService(e.target.value)} /></label>
       </div>
       {make.error && <div className="error small">{(make.error as Error).message}</div>}
@@ -292,7 +292,7 @@ function LinkedField({ field, record, meta, onSave }: { field: TrackerField; rec
   const name = record[field.key] ? String(record[field.key]) : '';
   const linkedId = record[field.id!] ? Number(record[field.id!]) : null;
   if (field.type === 'customer') return <CustomerPicker name={name} contactId={linkedId} onSave={onSave} />;
-  if (field.type === 'cleaner') return <CleanerPicker name={name} cleanerId={linkedId} onSave={onSave} />;
+  if (field.type === 'cleaner') return <CleanerPicker cleaners={cleanersOf(record)} onChange={(list) => onSave({ cleaners: list.map(asPicked) })} />;
   const users = meta.users.map((u) => ({ id: u.id, name: u.name || u.email }));
   if (linkedId && !users.some((u) => u.id === linkedId)) users.unshift({ id: linkedId, name: name || `#${linkedId}` });
   return (
@@ -304,16 +304,38 @@ function LinkedField({ field, record, meta, onSave }: { field: TrackerField; rec
   );
 }
 
-function CleanerPicker({ name, cleanerId, onSave }: { name: string; cleanerId: number | null; onSave: (p: ComplaintPatch) => void }) {
+// What the server takes for one cleaner: the Launch27 id, or the name when it isn't linked.
+const asPicked = (c: ComplaintCleaner) => (c.id ? { id: c.id } : { name: c.name });
+const MAX_CLEANERS = 6;
+
+// Every cleaner the complaint is about: one, or several when more than one was at the clean.
+function CleanerPicker({ cleaners, onChange }: { cleaners: ComplaintCleaner[]; onChange: (list: ComplaintCleaner[]) => void }) {
   const teams = useActiveTeams();
+  const picked = new Set(cleaners.map((c) => c.id).filter(Boolean));
   const list = useMemo(() => (teams.data || []).map((t) => ({ id: t.id, name: stripCodes(t.title) })).sort((a, b) => a.name.localeCompare(b.name)), [teams.data]);
-  if (cleanerId && !list.some((t) => t.id === cleanerId)) list.unshift({ id: cleanerId, name: name || `#${cleanerId}` });
+  const left = list.filter((t) => !picked.has(t.id));
   return (
-    <select value={cleanerId ?? (name ? 'typed' : '')} disabled={teams.isLoading} onChange={(e) => e.target.value !== 'typed' && onSave({ cleaner_id: e.target.value ? Number(e.target.value) : null })}>
-      <option value="">{teams.isLoading ? 'Loading cleaners…' : '—'}</option>
-      {!cleanerId && name && <option value="typed">{name} (not linked)</option>}
-      {list.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-    </select>
+    <div className="cleaner-picker">
+      {cleaners.length > 0 && (
+        <div className="chips">
+          {cleaners.map((c, i) => (
+            <span key={c.id ?? `n:${c.name}`} className="chip">
+              {c.name}{!c.id && <span className="muted"> (not linked)</span>}
+              <button type="button" className="link chip-x" title={`Remove ${c.name}`} aria-label={`Remove ${c.name}`} onClick={() => onChange(cleaners.filter((_, j) => j !== i))}>×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      {cleaners.length < MAX_CLEANERS && (
+        <select value="" disabled={teams.isLoading} aria-label={cleaners.length ? 'Add another cleaner' : 'Cleaner'} onChange={(e) => {
+          const t = left.find((x) => x.id === Number(e.target.value));
+          if (t) onChange([...cleaners, t]);
+        }}>
+          <option value="">{teams.isLoading ? 'Loading cleaners…' : cleaners.length ? 'Add another cleaner…' : '—'}</option>
+          {left.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+      )}
+    </div>
   );
 }
 
@@ -849,7 +871,12 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
           <section key={p.key} className="card ct-panel">
             <h2>{p.label}</h2>
             {p.fields.map((f) => (
-              <label key={f.key} className={closeNeeds.includes(f.key) ? 'ct-needs' : undefined}>{f.label}{r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? <span className="ct-close-tag">{f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close'}</span> : null}{f.id ? <LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /> : <FieldInput field={f} value={r[f.key]} onSave={(v) => save.mutate({ [f.key]: v })} />}</label>
+              f.type === 'cleaner' ? (
+                // Not a <label>: it holds several controls (a remove button per cleaner).
+                <div key={f.key} className="field-like">{f.label}<LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /></div>
+              ) : (
+                <label key={f.key} className={closeNeeds.includes(f.key) ? 'ct-needs' : undefined}>{f.label}{r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? <span className="ct-close-tag">{f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close'}</span> : null}{f.id ? <LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /> : <FieldInput field={f} value={r[f.key] as string | number | null | undefined} onSave={(v) => save.mutate({ [f.key]: v })} />}</label>
+              )
             ))}
           </section>
         ))}

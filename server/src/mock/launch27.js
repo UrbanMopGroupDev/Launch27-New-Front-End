@@ -518,6 +518,12 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
   }
   const overlay = new Map(); // booking id -> partial changes
   const created = new Map(); // booking id -> booking created through the API
+  // booking id -> Launch27's change history (GET /v1/staff/bookings/:id/history), newest first:
+  // { who: { id, type, name }, what: { title, info, details: [{ title, old, new }] }, when }.
+  const history = new Map();
+  const DEMO_STAFF = { id: 1, type: 'Tenant::Admin', name: 'Demo User' };
+  const remember = (id, what) => history.set(id, [{ who: DEMO_STAFF, what: { info: null, details: [], ...what }, when: new Date(now()).toISOString(), request_origin: null }, ...(history.get(id) || [])]);
+  const money2 = (n) => (n == null ? null : Number(n).toFixed(2));
   let nextId = 900_000;
   // Availability saved through the API (one-off changes by team, then date).
   const availSaved = new Map();
@@ -653,7 +659,9 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
       phone: c.phone,
       frequency: freq,
       payment_method_info: card ? { code: 'stripe', text: 'visa - 4242', brand: 'visa', last4: '4242' } : { code: 'check', text: 'Cash / cheque' },
-      services: [{ id: svc.id, name: isReclean ? 'Reclean' : svc.name, price: isReclean ? 0 : svc.price, extras: extras.map((x) => ({ ...x, total: x.price, recurring: false })), pricing_parameters: pp, commercial: svc.id === 21 }],
+      // An hourly booking says how many cleaners it is for ("2 Cleaners x 3.00 Hours"); one in four is booked for
+      // two with one cleaner on it, so the planner's "Short a cleaner" has something to show.
+      services: [{ id: svc.id, name: isReclean ? 'Reclean' : svc.name, price: isReclean ? 0 : svc.price, hourly: svc.id === 1186 ? { title: 'Cleaner', quantity: id % 4 === 0 ? 2 : 1, minutes: duration } : undefined, extras: extras.map((x) => ({ ...x, total: x.price, recurring: false })), pricing_parameters: pp, commercial: svc.id === 21 }],
       teams: unassigned ? [] : [{ id: team.id, title: team.title, image: null, share: rate, hours, earned: Math.round(rate * hours * 100) / 100, fg_color: '#000000', bg_color: team.bg_color }],
       staff_notes: sp?.notes || null,
       customer_notes: r.next() < 0.1 ? 'Please use the side door.' : null,
@@ -669,7 +677,8 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
         { id: 270, title: 'Any Pets?', type: 'drop_down', values: [PETS[c.id % 6] || PETS[0]] },
       ],
       summary: isReclean ? { services: 0, pricing_parameters: 0, extras: 0, discount: 0, adjustment: 0, revenue: 0, tax: { before_tax: 0, tax_percent: 13, tax_amount: 0, after_tax: 0 }, tip: 0, total: 0 } : { services: svc.price, pricing_parameters: pp.reduce((s, p) => s + p.total, 0), extras: extras.reduce((s, x) => s + x.price, 0), discount, adjustment: 0, revenue, tax: { before_tax: revenue, tax_percent: 13, tax_amount: tax, after_tax: revenue + tax }, tip: 0, total: Math.round((revenue + tax) * 100) / 100 },
-      actions: { edit: !past, cancel: !past, late_cancel: false, recurring_cancel: c.frequency.id !== 171 && !past, complete: past },
+      // Launch27 lets staff change the tip on a past visit too (its "edit tip" action).
+      actions: { edit: !past, cancel: !past, late_cancel: false, recurring_cancel: c.frequency.id !== 171 && !past, complete: past, edit_tip: true },
       time_tracking: tracking,
       charges: { charged, onhold: [], refunded: [], marked_paid: [], outstanding: past && !card ? Math.round((revenue + tax) * 100) / 100 : 0 },
       feedback: rated ? { stars: rating === 2 ? 5 : rating === 1 ? 2.5 : 1, rating, comment: rating === 2 ? r.pick(COMMENTS_GOOD) : r.pick(COMMENTS_BAD), rated_at: iso(new Date(checkout.getTime() + 3 * 3_600_000)) } : null,
@@ -941,6 +950,7 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
         patch.duration = Number(body?.duration) || 0;
         if (Array.isArray(body?.teams)) patch.teams = body.teams.map((t) => teamPayload(typeof t === 'object' ? t : { id: t, hours: b.duration / 60, share: 22 }));
         overlay.set(id, { ...overlay.get(id), ...patch });
+        remember(id, { title: 'Updated Booking', details: body?.tip !== undefined && Number(body.tip || 0) !== Number(b.summary?.tip || 0) ? [{ title: 'Tip', old: money2(b.summary?.tip || 0), new: money2(body.tip || 0) }] : [] });
         return [200, findBooking(id)];
       }
       if (method === 'POST' && sub === '/cancel') {
@@ -950,6 +960,22 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
       if (method === 'POST' && sub === '/restore') {
         overlay.set(id, { ...overlay.get(id), active: true, cancellation: null, actions: { ...b.actions, edit: true, cancel: true } });
         return [200, {}];
+      }
+      if (method === 'PUT' && sub === '/tip') {
+        // Launch27 takes { tip } (0 removes it) and answers with the booking.
+        const tip = Number(body?.tip);
+        if (!Number.isFinite(tip) || tip < 0) return [422, { tip: [{ type: 'invalid', message: 'must be a positive number or zero' }] }];
+        const s = b.summary || {};
+        const before = Number(s.tip) || 0;
+        const rounded = Math.round(tip * 100) / 100;
+        overlay.set(id, { ...overlay.get(id), summary: { ...s, tip: rounded, total: Math.round(((Number(s.total) || 0) - before + rounded) * 100) / 100 } });
+        remember(id, { title: 'Updated Booking', details: [{ title: 'Tip', old: money2(before), new: money2(rounded) }] });
+        return [200, findBooking(id)];
+      }
+      if (method === 'GET' && sub === '/history') {
+        const offset = Number(q.get('offset')) || 0;
+        const limit = Number(q.get('limit')) || 50;
+        return [200, (history.get(id) || []).slice(offset, offset + limit)];
       }
       if (sub === '/comments') return [200, []];
       if (sub === '/recurring') {
