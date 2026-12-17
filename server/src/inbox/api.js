@@ -417,7 +417,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   r.post('/messages/:id/forward/preview', wrap(async (req, res) => {
     const m = await emailToForward(req);
     const mail = await buildForward(db, req.user, m.id, req.body || {}, { connectors });
-    res.json({ to: mail.to, from: mail.from, subject: mail.subject, body: mail.body, files: mail.files });
+    res.json({ to: mail.to, cc: mail.cc, bcc: mail.bcc, bcc_note: mail.bcc_note, from: mail.from, subject: mail.subject, body: mail.body, files: mail.files });
   }));
   r.post('/messages/:id/forward', wrap(async (req, res) => {
     const m = await emailToForward(req);

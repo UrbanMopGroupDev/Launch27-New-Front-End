@@ -33,11 +33,19 @@ Every email (and text) waits **60 seconds** before it goes, with a countdown and
   sends that one email on (its full text and its files, re-read from Gmail) to up to 5
   addresses, with an optional note on top, from the conversation's own UrbanMop address.
   **Sales** (`sales@urbanmop.ca`) is a one-click address (`FORWARD_SHORTCUTS` in
-  `server/src/inbox/forward.js`). The dialog shows exactly what will go before anything is
-  sent. A forward is a line on the conversation's timeline ("… forwarded the email … to …"),
-  not a message in the customer's thread: the conversation keeps its status and owner, and the
-  customer is not told. A reply to the forward goes to the address it was sent from and
-  arrives as its own conversation. In development and QA it is recorded, not sent.
+  `server/src/inbox/forward.js`). **Add Cc or Bcc** opens two more lines, up to 5 addresses
+  each. Cc is on the email everyone gets. Bcc is kept private by construction: each Bcc
+  address gets a separate copy addressed only to them, with a line on top saying it is a blind
+  copy and who the forward went to. No Bcc address is ever in the email the To and Cc people
+  receive, and Bcc people don't see each other. The To/Cc email goes first; if a blind copy
+  then fails, the dialog and the timeline line name it. An address typed on two lines is kept
+  on the first only. The original email's own Bcc is never quoted in a forward. The dialog
+  shows exactly what will go (blind copies included) before anything is sent. A forward is a
+  line on the conversation's timeline ("… forwarded the email … to … (Cc: …; Bcc: …)", seen
+  only by the team), not a message in the customer's thread: the conversation keeps its
+  status and owner, and the customer is not told. A reply to the forward goes to the address
+  it was sent from and arrives as its own conversation. In development and QA it is recorded,
+  not sent.
 - **Sending needs Google's permission**: reading and sending sign in separately
   (`gmail.readonly` and `gmail.send`). Until `gmail.send` is allowed in Google Workspace
   (setup step 3), replies show **not sent** with Google's reason, and reading keeps working.
