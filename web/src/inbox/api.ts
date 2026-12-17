@@ -83,6 +83,7 @@ export interface WorkspaceSettings {
   /** Unassigned stall alert: how many waiting, over how many minutes, repeated at most every N minutes (0 = off). */
   stall_alert_count: number;
   held_alert_minutes: number;
+  team_signature: string;
   held_escalate_minutes: number;
   stall_alert_minutes: number;
   stall_alert_every_minutes: number;
@@ -184,6 +185,19 @@ export interface Complaint {
   outcome?: 'return clean' | 'credit' | 'refund' | 'none' | 'pending';
   monetary_impact?: number | null;
   status?: 'open' | 'resolved';
+}
+
+export interface SignatureDetails {
+  title: string;
+  direct_phone: string;
+}
+/** team: everyone's emails end with the team signature (body, filled in with this person's details). */
+export interface MySignatureInfo {
+  body: string;
+  team: boolean;
+  custom: boolean;
+  fallback: string;
+  details: SignatureDetails;
 }
 
 export interface ConversationRow {
@@ -781,8 +795,9 @@ export const inbox = {
   setStatus: (status_id: number) => call<{ status_id: number; status: string; presence: Presence; requeued: number }>('PUT', '/me/status', { status_id }),
   setUserStatus: (userId: number, status_id: number) => call<{ requeued: number }>('PUT', `/users/${userId}/status`, { status_id }),
   workforce: () => call<Workforce>('GET', '/admin/workforce'),
-  signature: () => call<{ body: string; custom: boolean; fallback: string }>('GET', '/me/signature'),
-  saveSignature: (body: string) => call<{ body: string; custom: boolean; fallback: string }>('PUT', '/me/signature', { body }),
+  signature: () => call<MySignatureInfo>('GET', '/me/signature'),
+  saveSignature: (body: string) => call<MySignatureInfo>('PUT', '/me/signature', { body }),
+  saveSignatureDetails: (details: SignatureDetails) => call<MySignatureInfo>('PUT', '/me/signature-details', details),
   saveSettings: (patch: Partial<WorkspaceSettings>) => call<WorkspaceSettings>('PUT', '/admin/settings', patch),
   saveStatuses: (statuses: Partial<AgentStatus>[]) => call<AgentStatus[]>('PUT', '/admin/statuses', { statuses }),
   saveTeams: (teams: Team[]) => call<void>('PUT', '/admin/teams', { teams }),

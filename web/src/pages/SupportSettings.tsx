@@ -134,7 +134,7 @@ export function InboxSettingsPage() {
           {tab === 'statuses' && <StatusesSettings canEdit={canEdit} />}
           {tab === 'channels' && <ChannelsPanel isAdmin={isAdmin} canEdit={canEdit} />}
           {tab === 'photo' && <MyPhoto />}
-          {tab === 'signature' && <MySignature />}
+          {tab === 'signature' && <MySignature canEdit={canEdit} />}
           {tab === 'canned' && <CannedEditor canEdit={canEdit} />}
           {tab === 'history' && <HistoryPanel />}
           {tab === 'brands' && <BrandsSettings canEdit={isAdmin} />}
@@ -335,6 +335,7 @@ const SETTING_LABEL: Record<string, string> = {
   stall_alert_count: 'Unassigned alert: how many',
   held_alert_minutes: '"Still on it?" after (minutes)',
   held_escalate_minutes: 'Tell supervisors after (minutes)',
+  team_signature: 'Team email signature',
   stall_alert_minutes: 'Unassigned alert: waiting over',
   stall_alert_every_minutes: 'Unassigned alert: repeat every',
 };

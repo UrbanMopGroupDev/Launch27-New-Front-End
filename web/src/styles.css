@@ -2961,3 +2961,7 @@ body.ws-resizing iframe { pointer-events: none; }
 /* "Still on it?" on a conversation that is yours and untouched for an hour. */
 .still-on-it { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 24px 0; padding: 10px 14px; border: 1px solid #f3d58a; background: #fff8e6; border-radius: 10px; font-size: 13px; }
 .still-on-it .actions { display: flex; gap: 6px; flex: none; }
+
+/* My email signature: the two details each person adds to the team signature. */
+.sig-fields { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
+.sig-fields label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 220px; }
