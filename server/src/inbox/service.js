@@ -12,6 +12,7 @@ import { fillTemplate, templateVars } from './templates.js';
 import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
 import { holdOutbound } from './outbox.js';
 import { checkStall } from './routing-health.js';
+import { checkHeld } from './held.js';
 
 const DAY = 24 * 3600_000;
 export const REOPEN_WINDOW = { email: 14 * DAY, sms: 2 * DAY, voice: 2 * DAY, chat: 2 * DAY };
@@ -1339,5 +1340,7 @@ export async function tick(q, now = new Date(), { log = null } = {}) {
   const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors, assignWaiting });
   const stall = await checkStall(q, { now, supervisors, log, lastAlertAt: lastStallAlertAt });
   if (stall) lastStallAlertAt = now;
-  return { woke: woke.length, warned: warn.length, breached: breached.length, queueless: queueless.length, stalled: !!stall, ...wf };
+  // "Still on it?": owners of conversations untouched for an hour (held.js).
+  const held = await checkHeld(q, { now, settings: await getSettings(q), supervisors: await supervisors(q), notify });
+  return { woke: woke.length, warned: warn.length, breached: breached.length, queueless: queueless.length, stalled: !!stall, nudged: held.nudged.length, held_long: held.escalated.length, ...wf };
 }

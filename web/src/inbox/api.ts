@@ -19,6 +19,8 @@ export interface User {
   brand?: string | null;
   /** On the Residential team (active, home business Residential or both): can be given conversations. */
   assignable?: boolean;
+  /** When their profile photo was uploaded (none: initials). */
+  photo_at?: string | null;
   status?: (AgentStatus & { status_since: string | null }) | null;
   statuses?: AgentStatus[];
 }
@@ -80,6 +82,8 @@ export interface WorkspaceSettings {
   sms_opener: string;
   /** Unassigned stall alert: how many waiting, over how many minutes, repeated at most every N minutes (0 = off). */
   stall_alert_count: number;
+  held_alert_minutes: number;
+  held_escalate_minutes: number;
   stall_alert_minutes: number;
   stall_alert_every_minutes: number;
 }
@@ -201,6 +205,7 @@ export interface ConversationRow {
   queue_name: string | null;
   owner_id: number | null;
   owner_name: string | null;
+  owner_photo_at?: string | null;
   contact_id: number | null;
   contact_name: string | null;
   contact_roles: Role[] | null;
@@ -339,7 +344,9 @@ export interface ConversationDetail {
   contact: Contact | null;
   others: { id: number; channel: Channel; status: Status; subject: string | null; last_preview: string | null; last_message_at: string; l27_booking_id: number | null }[];
   queue: Queue | null;
-  owner: { id: number; name: string | null; email: string; presence: Presence } | null;
+  owner: { id: number; name: string | null; email: string; presence: Presence; photo_at?: string | null } | null;
+  /** "Still on it?": when the owner last touched it, and after how many minutes the box asks. */
+  untouched?: { since: string; alert_minutes: number } | null;
   sla_policy: SlaPolicy | null;
   // The linked booking's cleaner, when the conversation has no Cleaner set yet.
   cleaner_from_booking?: { id: number; name: string } | null;
@@ -766,6 +773,9 @@ export const inbox = {
   me: () => call<User>('GET', '/me'),
   setPresence: (presence: Presence) => call<{ presence: Presence; requeued: number }>('PUT', '/me/presence', { presence }),
   rename: (name: string) => call<User>('PATCH', '/me', { name }),
+  setPhoto: (type: string, data: string) => call<{ id: number; photo_at: string }>('PUT', '/me/photo', { type, data }),
+  removePhoto: () => call<void>('DELETE', '/me/photo'),
+  stillOnIt: (id: number) => call<unknown>('POST', `/conversations/${id}/still-on-it`),
   users: () => call<User[]>('GET', '/users'),
   updateUser: (id: number, patch: { role?: string; queue_ids?: number[]; name?: string; team_ids?: number[]; capacity?: Capacity; active?: boolean }) => call<User>('PATCH', `/users/${id}`, patch),
   setStatus: (status_id: number) => call<{ status_id: number; status: string; presence: Presence; requeued: number }>('PUT', '/me/status', { status_id }),

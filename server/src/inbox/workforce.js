@@ -14,6 +14,10 @@ export const DEFAULT_SETTINGS = {
   // Most open conversations one person holds at once, all channels together (an email, a
   // text, a chat and a call each count one), unless the agent has their own (capacity.total).
   default_limit: 7,
+  // "Still on it?": nudge the owner of an open conversation nothing has happened on for this
+  // many minutes (held.js; 0 = off), and tell supervisors past held_escalate_minutes (0 = off).
+  held_alert_minutes: 60,
+  held_escalate_minutes: 180,
   // Older per-channel limits. Kept so saved values still read; routing no longer uses them.
   default_capacity: { email: 10, sms: 6, chat: 3, voice: 1 },
   // Going offline hands open and snoozed work back to the queues (Kustomer's behaviour).

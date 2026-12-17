@@ -11,11 +11,12 @@ import { formatMinutes } from '../lib/routingRules';
 import { RulesEditor } from './RoutingRules';
 import { SmsPanel, TextOpener } from '../inbox/SmsPanel';
 import { MySignature, SenderName } from '../inbox/EmailSettings';
+import { MyPhoto } from '../inbox/MyPhoto';
 import { KustomerMigrationPanel } from '../inbox/KustomerMigrationPanel';
 import { BrandsSettings } from '../brands/BrandsSettings';
 import { AgentsSettings, HoursSettings, PoliciesSettings, QaCopySettings, QueuesSettings, StatusesSettings, TeamsSettings } from './WorkforceSettings';
 
-type Tab = 'kustomer' | 'signature' | 'channels' | 'rules' | 'queues' | 'sla' | 'hours' | 'policies' | 'agents' | 'teams' | 'statuses' | 'canned' | 'history' | 'writes' | 'qa' | 'brands' | 'placement';
+type Tab = 'kustomer' | 'photo' | 'signature' | 'channels' | 'rules' | 'queues' | 'sla' | 'hours' | 'policies' | 'agents' | 'teams' | 'statuses' | 'canned' | 'history' | 'writes' | 'qa' | 'brands' | 'placement';
 
 const SECTIONS: { title: string; items: { id: Tab; label: string; desc: string }[] }[] = [
   {
@@ -40,6 +41,7 @@ const SECTIONS: { title: string; items: { id: Tab; label: string; desc: string }
     title: 'Replies',
     items: [
       { id: 'channels', label: 'Channels', desc: 'Email and text: what is connected' },
+      { id: 'photo', label: 'My photo', desc: 'Shown beside the conversations you own' },
       { id: 'signature', label: 'My email signature', desc: 'The end of every email you send' },
       { id: 'canned', label: 'Saved replies', desc: 'Shortcuts for common answers' },
     ],
@@ -131,6 +133,7 @@ export function InboxSettingsPage() {
           {tab === 'teams' && <TeamsSettings canEdit={isAdmin} />}
           {tab === 'statuses' && <StatusesSettings canEdit={canEdit} />}
           {tab === 'channels' && <ChannelsPanel isAdmin={isAdmin} canEdit={canEdit} />}
+          {tab === 'photo' && <MyPhoto />}
           {tab === 'signature' && <MySignature />}
           {tab === 'canned' && <CannedEditor canEdit={canEdit} />}
           {tab === 'history' && <HistoryPanel />}
@@ -330,6 +333,8 @@ const SETTING_LABEL: Record<string, string> = {
   alert_on_long_away: 'alert on long statuses',
   settings_editors: 'who can change settings',
   stall_alert_count: 'Unassigned alert: how many',
+  held_alert_minutes: '"Still on it?" after (minutes)',
+  held_escalate_minutes: 'Tell supervisors after (minutes)',
   stall_alert_minutes: 'Unassigned alert: waiting over',
   stall_alert_every_minutes: 'Unassigned alert: repeat every',
 };
