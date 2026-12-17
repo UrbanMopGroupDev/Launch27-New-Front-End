@@ -1,4 +1,5 @@
 import { CleanerAdjustmentCard } from '../tracker/CleanerAdjustment';
+import { ClientCredits } from '../tracker/CaseV2';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -75,6 +76,7 @@ export function CustomerProfilePage() {
         <>
           <Customer360 contact={contact.data} full actions={actions} />
           <section className="card no-pad ct-adjust-wrap"><CleanerAdjustmentCard contact={contact.data} /></section>
+          <ClientCredits l27CustomerId={contact.data.l27_customer_id} contactId={contact.data.id} />
         </>
       ) : (
         <div className="muted">Loading…</div>

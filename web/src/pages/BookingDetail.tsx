@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ClientCredits } from '../tracker/CaseV2';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { l27, l27All } from '../api';
@@ -296,6 +297,7 @@ export function BookingDetailPage() {
               <CallButton phone={b.phone} to={{ name: b.user?.name, customerId: b.user?.id }} />
             </div>
             <CustomerTags customerId={b.user?.id} fallback={b.user?.tags_info} />
+            {b.user?.id ? <ClientCredits l27CustomerId={b.user.id} compact /> : null}
             {b.user?.id && <Link to={`/customers/${b.user.id}`} className="small">Open customer 360</Link>}
           </section>
 

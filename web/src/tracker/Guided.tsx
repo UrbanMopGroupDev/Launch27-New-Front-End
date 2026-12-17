@@ -6,7 +6,8 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { fmtDateTime } from '../format';
 import { inbox } from '../inbox/api';
-import { tracker, type ComplaintPatch, type ComplaintRecord, type TrackerField, type TrackerMeta } from './api';
+import { BookingPicker } from './CaseV2';
+import { tracker, type CaseBooking, type ComplaintPatch, type ComplaintRecord, type TrackerField, type TrackerMeta } from './api';
 import { CLOSED, NEED_TITLE, OUR_MOVE, PROMPTS, SHORT_NUDGE, WAITING_ON_CLIENT, costsSomething, missingBasics, missingToMoveOn, missingToResolve, needsProposal, prefilledOf, recleanMustBeDone, titleFor, tooShort, type NeedKind } from './guidedView';
 
 const text = (v: unknown) => (v === null || v === undefined ? '' : String(v));
@@ -207,17 +208,20 @@ export function NewComplaintGuided({ meta, onCancel, onMade }: { meta: TrackerMe
   const [type, setType] = useState('');
   const [service, setService] = useState('');
   const [title, setTitle] = useState('');
+  // Case v2: a case is about one booking; it fills the date, cleaners, service and price.
+  const v2 = !!meta.case_v2;
+  const [booking, setBooking] = useState<CaseBooking | null>(null);
   const found = useQuery({ queryKey: ['tracker', 'contact-search', customer], queryFn: () => inbox.findContacts(customer), enabled: !contact && customer.trim().length >= 2 });
   const types = meta.fields.find((f) => f.key === 'complaint_type')?.options || [];
   const name = contact ? contact.name : customer;
-  const ready = !!name.trim() && !!notes.trim() && !!type;
+  const ready = !!name.trim() && !!notes.trim() && !!type && (!v2 || !!booking);
   const make = useMutation({
     mutationFn: () => tracker.create({
       title: titleFor(title, name),
       ...(contact ? { contact_id: contact.id } : { customer_name: customer.trim() }),
       complaint_notes: notes.trim(),
       complaint_type: type,
-      original_service_date: service || null,
+      ...(v2 ? { l27_booking_id: booking?.id ?? null } : { original_service_date: service || null }),
     }),
     onSuccess: (d) => onMade(d.record.id),
   });
@@ -249,9 +253,19 @@ export function NewComplaintGuided({ meta, onCancel, onMade }: { meta: TrackerMe
             {types.map((o) => <option key={o}>{o}</option>)}
           </select>
         </label>
-        <label><span>Original Service Date <span className="ct-close-tag">optional</span></span>
-          <input type="date" value={service} onChange={(e) => setService(e.target.value)} />
-        </label>
+        {v2 ? (
+          <div className="ct-new-wide field-like" data-case="booking"><span>Booking<Req kind="now" /></span>
+            {booking ? (
+              <span className="ct-linked">#{booking.id} · {booking.date || 'no date'} · {booking.service || 'Service'}{booking.cleaners.length ? ` · ${booking.cleaners.join(', ')}` : ''} <button type="button" className="link small" onClick={() => setBooking(null)}>Change</button></span>
+            ) : (
+              <BookingPicker params={{ contact_id: contact?.id }} onPick={setBooking} />
+            )}
+          </div>
+        ) : (
+          <label><span>Original Service Date <span className="ct-close-tag">optional</span></span>
+            <input type="date" value={service} onChange={(e) => setService(e.target.value)} />
+          </label>
+        )}
         <label className="ct-new-wide"><span>What happened<Req kind="now" /></span>
           <textarea rows={3} value={notes} placeholder={PROMPTS.complaint_notes} onChange={(e) => setNotes(e.target.value)} />
           {tooShort('complaint_notes', notes) && <span className="ct-short">{SHORT_NUDGE}</span>}

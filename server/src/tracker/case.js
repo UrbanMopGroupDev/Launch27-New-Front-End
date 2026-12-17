@@ -359,8 +359,9 @@ export function createCase({ db, config, fetchImpl = fetch, log = { info() {}, w
         return `Closing notice sent. The case closes in ${plural(left, 'business day')} if the client doesn't reply.`;
       }
       const left = Math.max(0, s.autoclose_notice_days - quiet);
-      if (!s.emails.approved) return `Client hasn't replied in ${plural(quiet, 'business day')}. Client emails are off, so no closing notice goes out: follow up yourself${left ? ` in ${plural(left, 'day')}` : ' now'}.`;
-      return `Client hasn't replied in ${plural(quiet, 'business day')}. Closing notice goes out in ${plural(left, 'day')}.`;
+      const waited = quiet < 1 ? 'Waiting for the client to reply.' : `Client hasn't replied in ${plural(quiet, 'business day')}.`;
+      if (!s.emails.approved) return `${waited} Client emails are off, so no closing notice goes out: follow up yourself${left ? ` in ${plural(left, 'business day')}` : ' now'}.`;
+      return `${waited} The closing notice goes out in ${plural(left, 'business day')} if they don't reply.`;
     }
     if (cur.key === 'reclean_to_schedule') return 'Book the reclean with the client, then set Reclean Scheduled.';
     if (cur.key === 'reclean_scheduled') return feedbackDone(r, s) ? 'Reclean is booked. Close the case once it has happened.' : "Reclean is booked. Get the cleaner's feedback, then close the case once it has happened.";
@@ -412,7 +413,7 @@ export function createCase({ db, config, fetchImpl = fetch, log = { info() {}, w
           const p = priceResolution({ option: o.key }, m, s);
           preview = { face: p.face, cost: p.cost, band: marginImpact(m, p, s).verdict.band, needs_manager: needsManager(p, m, s) };
         }
-        return { ...o, preview, blocked: o.kind === 'reclean' && outside ? `Outside the ${s.reporting_window_days}-day window` : null };
+        return { ...o, preview, blocked: o.kind === 'reclean' && outside ? `Outside the ${s.reporting_window_days}-day window: office manager only` : null };
       }),
       margin,
       escalation: esc,

@@ -103,6 +103,9 @@ export const RESTORE_DAYS = 30;
 
 // Kustomer's saved searches under "Complaint Tracking", in its order, with its filters.
 // `where` is fixed SQL (no user input). `sort` is the view's own order when the user picks none.
+// Case v2: a case closed by itself (the client never replied) is counted on its own view, never
+// with the cases we resolved. close_reason is empty outside Case v2, so this changes nothing there.
+const NOT_AUTO_CLOSED = "coalesce(r.close_reason, '') NOT LIKE 'Auto-closed%'";
 export const VIEWS = [
   { slug: 'for-review', group: 'open', name: 'For Review', where: statusIs('For Review') },
   { slug: 'awaiting-client-response', group: 'open', name: 'Awaiting client response', where: statusIs('Awaiting client response') },
@@ -110,12 +113,12 @@ export const VIEWS = [
   { slug: 'to-schedule-a-reclean', group: 'open', name: 'To Schedule a Reclean', where: statusIs('To schedule a reclean') },
   { slug: 'reclean-scheduled', group: 'open', name: 'Reclean scheduled', where: statusIs('Reclean scheduled') },
   { slug: 'for-refund', group: 'open', name: 'For Refund', where: statusIs('For refund') },
-  { slug: 'monetary-impact-assessment', group: 'resolved', name: 'Monetary Impact Assessment', where: `${statusIs('Closed')} AND ${empty('manager_impact_assessment')}` },
+  { slug: 'monetary-impact-assessment', group: 'resolved', name: 'Monetary Impact Assessment', where: `${statusIs('Closed')} AND ${empty('manager_impact_assessment')} AND ${NOT_AUTO_CLOSED}` },
   // Closing now needs the cost (MIA) from whoever closes, so the managers' check moved here:
   // closed since that rule started (Nov 27, 2026) and no Manager Approval yet. A manager signs
   // off by picking themselves as Manager Approval.
   { slug: 'manager-review', group: 'resolved', extra: true, name: 'Closed - Awaiting Manager Review', where: `${statusIs('Closed')} AND r.closed_date >= DATE '${MANAGER_REVIEW_FROM}' AND ${empty('manager_approval')}`, sort: 'closed_date' },
-  { slug: 'all-closed', group: 'resolved', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')})` },
+  { slug: 'all-closed', group: 'resolved', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')}) AND ${NOT_AUTO_CLOSED}` },
   { slug: 'overview', group: 'all', name: 'All Complaints Overview', where: 'r.original_service_date IS NOT NULL' },
   { slug: 'um-portal-required', group: 'checks', name: 'Input to UM Portal Required', where: empty('input_into_um_portal'), sort: 'rating_days_left' },
   { slug: 'no-mia-categories', group: 'checks', name: 'No MIA Categories yet', where: empty('mia_categories') },

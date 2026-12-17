@@ -29,6 +29,51 @@ export interface TrackerMeta {
   resolve_fields?: string[];
   // How long a deleted complaint can be restored (days).
   restore_days?: number;
+  // Complaint Case v2 (COMPLAINT_CASE_V2): the case screen (CaseV2.tsx).
+  case_v2?: boolean;
+}
+
+// ---------- Complaint Case v2 (docs/complaint-case.md) ----------
+export type Band = 'green' | 'amber' | 'red';
+export interface CaseMoney {
+  booking_id: number; date: string | null; service: string | null; frequency: string | null; address: string | null; location: string | null;
+  revenue: number | null; labour: number; labour_from: 'launch27' | 'estimate'; wage: number; wage_from: 'launch27' | 'default'; hour_rate: number;
+  cleaners: { id: number | null; name: string; hours: number | null; rate: number | null; earned: number | null }[]; ltv: number | null; customer: string | null;
+}
+export interface CaseResolution { option: string; kind: 'credit' | 'comp_hours' | 'reclean' | 'apology' | 'refund'; label: string; face: number; cost: number; pct: number | null; hours: number | null; band: Band; picked_by_name: string; picked_at: string; red_reason: string | null; approval: 'pending' | 'approved' | 'not_needed' }
+export interface CaseOption { key: string; group: 'credit' | 'reclean' | 'apology' | 'refund'; kind: string; label: string; needs?: 'amount' | 'hours'; preview: { face: number; cost: number; band: Band; needs_manager: boolean } | null; blocked: string | null }
+export interface CaseEscalation { state: 'pending' | 'approved' | 'declined'; amount?: number; pct?: number | null; note?: string | null; requested_by_name?: string; requested_at?: string; decided_by_name?: string; decided_at?: string; decision_note?: string | null }
+export interface CasePhoto { id: number; source: 'email' | 'sms' | 'note' | 'upload'; filename: string | null; content_type: string | null; url: string; from_thread: boolean }
+export interface CaseInfo {
+  status: { key: string; label: string; color: string };
+  statuses: { key: string; status: string; label: string; color: string }[];
+  damage: { estimate: number | null; needs_manager: boolean; limit: number } | null;
+  days_open: number;
+  sla: { state: 'running' | 'paused' | 'stopped'; overdue: boolean; left_ms: number; due_at: string | null; text: string; budget_days: number };
+  first_response: { due_at: string; sent_at: string | null; late: boolean } | null;
+  missing: { key: string; label: string; done: boolean; pending?: boolean; field: string; blocks: boolean }[];
+  next_action: string;
+  window: { outside: boolean; days: number; text: string | null };
+  money: CaseMoney | null;
+  resolution: CaseResolution | null;
+  options: CaseOption[];
+  margin: { lines: { key: string; label: string; sign: string; amount: number; pct: number | null }[]; verdict: { band: Band; label: string; over_by: number; breakeven?: boolean } | null } | null;
+  escalation: { refund?: CaseEscalation; damage?: CaseEscalation };
+  photos: CasePhoto[];
+  history: { id: number; from_status: string | null; to_status: string; by_name: string | null; note: string | null; at: string }[];
+  close_reason: string | null;
+  limits: { complaint_note_min: number; cleaner_feedback_min: number; credit_cost_ratio: number; comp_hour_rate: number; refund_manager_over_pct: number; reclean_hours: number; notes_hard_block: boolean };
+  owner: { id: number | null; name: string | null };
+}
+export interface CaseBooking { id: number; date: string | null; cleaners: string[]; service: string | null; frequency: string | null; revenue: number | null; address: string | null; completed: boolean }
+export interface CaseCredit { id: number; record_id: number | null; amount: number; our_cost: number | null; kind: 'credit' | 'comp_hours'; hours: number | null; reason: string | null; issued_by_name: string | null; issued_on: string; expires_on: string | null; redeemed_on: string | null; redeemed_booking_id: number | null; status: 'Issued' | 'Redeemed' | 'Expired' }
+export interface CaseFlag { level: 'yellow' | 'red'; flagged_at: string; reasons: string[]; hours: number; signals: { category?: string; words?: string[] } }
+export interface CaseSettings {
+  first_response_days: number; resolution_days: number; autoclose_notice_days: number; autoclose_close_days: number; reporting_window_days: number;
+  overhead_pct: number; credit_cost_ratio: number; breakeven_tolerance: number; complaint_note_min: number; cleaner_feedback_min: number; unlogged_hours: number;
+  location_default: string; credit_expiry_days: number | null; damage_manager_over: number; refund_manager_over_pct: number; comp_hour_rate: number; notes_hard_block: boolean;
+  not_complaint_reasons: string[]; reclean_hours: number; wage_default: number;
+  emails: { approved: boolean; closing_notice: { subject: string; body: string }; auto_closed: { subject: string; body: string } };
 }
 export type ComplaintState = 'open' | 'snoozed' | 'done';
 // One complaint. The picklist and text fields are keyed by TrackerField.key.
@@ -59,13 +104,15 @@ export interface ComplaintRecord {
   deleted_by_name?: string | null;
   [field: string]: string | number | null | undefined | ComplaintCleaner[];
 }
+/** Complaint Case v2: where the case stands, what is missing, the margin (only when it is on). */
+export const caseOf = (r: ComplaintRecord) => (r as unknown as { case?: CaseInfo }).case;
 // A cleaner on a complaint: a Launch27 cleaner (id) or a name typed in that isn't linked (id null).
 export interface ComplaintCleaner { id: number | null; name: string }
 export const cleanersOf = (r: ComplaintRecord): ComplaintCleaner[] => (Array.isArray(r.cleaners) ? r.cleaners : []);
 export interface ComplaintComment { id: number; body: string; created_at: string; author_id: number | null; author: string | null }
 export interface ComplaintDetail { record: ComplaintRecord; comments: ComplaintComment[]; existing?: boolean }
 export interface ComplaintList { view: { slug: string; name: string }; sort: string; dir: 'asc' | 'desc'; rows: ComplaintRecord[] }
-export type ComplaintPatch = Record<string, string | number | null | { id?: number; name?: string }[]>;
+export type ComplaintPatch = Record<string, string | number | boolean | null | { id?: number; name?: string }[]>;
 export interface PositiveFeedback {
   conversation_id: number;
   flagged_at: string;
@@ -243,6 +290,21 @@ export const tracker = {
   loadStatus: () => call<LoadStatus>('GET', '/tracker/kustomer/load'),
   startLoad: () => call<LoadStatus>('POST', '/tracker/kustomer/load', {}),
   linkNames: () => call<{ users: number; cleaners: number }>('POST', '/tracker/link-names', {}),
+};
+
+// Complaint Case v2.
+export const kase = {
+  bookings: (p: { conversation_id?: number; contact_id?: number; l27_customer_id?: number; booking_id?: number }) => call<{ customer_id: number | null; rows: CaseBooking[]; linked_booking_id?: number | null }>('GET', `/tracker/case/bookings${qs(Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v == null ? undefined : String(v)])))}`),
+  resolve: (id: number, body: { option: string; amount?: number; hours?: number; confirm_reason?: string; note?: string }) => call<ComplaintDetail>('POST', `/tracker/complaints/${id}/resolution`, body),
+  decide: (id: number, body: { what: 'refund' | 'damage'; decision: 'approve' | 'decline'; note?: string }) => call<ComplaintDetail>('POST', `/tracker/complaints/${id}/escalation`, body),
+  addPhotos: (id: number, images: { filename: string; data: string }[]) => call<{ photos: CasePhoto[] }>('POST', `/tracker/complaints/${id}/photos`, { images }),
+  removePhoto: (photoId: number) => call<{ ok: boolean }>('DELETE', `/tracker/photos/${photoId}`),
+  credits: (p: { l27_customer_id?: number | null; contact_id?: number | null }) => call<{ active: CaseCredit[]; past: CaseCredit[] }>('GET', `/tracker/case/credits${qs({ l27_customer_id: p.l27_customer_id ? String(p.l27_customer_id) : undefined, contact_id: p.contact_id ? String(p.contact_id) : undefined })}`),
+  redeemCredit: (id: number, body: { booking_id?: number | null; action?: 'reopen' }) => call<{ ok: boolean }>('POST', `/tracker/case/credits/${id}`, body),
+  flag: (conversationId: number) => call<{ flag: CaseFlag | null }>('GET', `/tracker/case/flags/${conversationId}`),
+  dismissFlag: (conversationId: number, body: { reason: string; note?: string }) => call<{ ok: boolean }>('POST', `/tracker/case/flags/${conversationId}/dismiss`, body),
+  settings: () => call<{ settings: CaseSettings; can_edit: boolean }>('GET', '/tracker/case/settings'),
+  saveSettings: (body: Partial<CaseSettings>) => call<{ settings: CaseSettings; can_edit: boolean }>('PUT', '/tracker/case/settings', body),
 };
 
 export const adjustments = {

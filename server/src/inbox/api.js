@@ -1500,6 +1500,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const known = from ? await svc.contactsByIdentity(db, kind, from) : [];
     const lookup = !known.length && from ? await l27.identify(req.bearer, kind, from) : null;
     const result = await db.tx((q) => svc.ingestInbound(q, { ...m, external_id: m.external_id || undefined, meta: { simulated: true, by: req.user.email } }, { lookup }));
+    // Complaint Case v2: read it for complaint words now, not on the next timer tick.
+    if (tracker?.kase?.on) await tracker.kase.scan().catch(() => null);
     res.status(201).json(result);
   }));
 

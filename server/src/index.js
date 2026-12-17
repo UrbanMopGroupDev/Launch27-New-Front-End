@@ -183,6 +183,8 @@ if (config.sampleData && config.l27Mode === 'mock') {
 }
 await tracker.ensureSample().catch((err) => log.warn('complaint tracker: sample complaints not loaded', { error: err.message }));
 await tracker.engine.ensureDemo().catch((err) => log.warn('complaint engine demo: sample complaints not loaded', { error: err.message }));
+// Complaint Case v2: the first read sets where complaint detection starts (history is never flagged).
+if (tracker.kase.on) await tracker.kase.scan().catch((err) => log.warn('complaint cases: first scan failed', { error: err.message }));
 
 // In production the server also hosts the built front end.
 const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');

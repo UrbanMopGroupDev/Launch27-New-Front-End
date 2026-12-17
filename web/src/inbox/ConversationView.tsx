@@ -1,3 +1,4 @@
+import { ComplaintFlagBanner } from '../tracker/CaseV2';
 import { ComplaintButtons } from '../tracker/ConversationComplaint';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -130,6 +131,7 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
         </div>
       )}
       {error && <div className="error small">{error}</div>}
+      {!min && <ComplaintFlagBanner conversationId={c.id} />}
 
       {panel === 'done' && meta.data && <DonePanel key={c.id} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}

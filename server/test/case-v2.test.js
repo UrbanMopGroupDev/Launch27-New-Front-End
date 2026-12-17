@@ -352,7 +352,7 @@ describe('Complaint Case v2', () => {
       // Friday Jan 15: 4 business days. Nothing yet.
       s.time.now = Date.parse('2027-01-15T15:00:00Z');
       assert.deepEqual(await s.kase.autoClose(), { notices: 0, closed: 0, skipped: 0 });
-      assert.match((await get(s, r.id)).case.next_action, /hasn't replied in 4 business days\. Closing notice goes out in 1 day\./);
+      assert.match((await get(s, r.id)).case.next_action, /hasn't replied in 4 business days\. The closing notice goes out in 1 business day if they don't reply\./);
       // Monday Jan 18: 5 business days. The closing notice goes out, from the case's thread, signed with the owner's first name.
       s.time.now = Date.parse('2027-01-18T15:00:00Z');
       assert.deepEqual(await s.kase.autoClose(), { notices: 1, closed: 0, skipped: 0 });
