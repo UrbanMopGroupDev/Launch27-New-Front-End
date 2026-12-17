@@ -68,8 +68,12 @@ const initials = (name?: string | null) =>
     .map((c) => c!.toUpperCase())
     .join('') || '#';
 const AVATAR = ['#FDE68A:#78350F', '#FECACA:#7F1D1D', '#DDD6FE:#4C1D95', '#BBF7D0:#14532D', '#FBCFE8:#831843', '#BAE6FD:#0C4A6E', '#FED7AA:#7C2D12'];
-export function Avatar({ name, size = 36 }: { name?: string | null; size?: number }) {
+/** A team member's photo address (changes with each upload), or null when they have none. */
+export const photoUrl = (userId?: number | null, photoAt?: string | null) => (userId && photoAt ? `/api/users/${userId}/photo?v=${encodeURIComponent(photoAt)}` : null);
+
+export function Avatar({ name, size = 36, photo }: { name?: string | null; size?: number; photo?: string | null }) {
   const [bg, fg] = AVATAR[[...(name || '')].reduce((s, c) => s + c.charCodeAt(0), 0) % AVATAR.length].split(':');
+  if (photo) return <img className="avatar avatar-photo" src={photo} width={size} height={size} style={{ width: size, height: size }} alt="" aria-hidden="true" />;
   return (
     <span className="avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.36), background: bg, color: fg }} aria-hidden="true">
       {initials(name)}

@@ -217,3 +217,24 @@ Available, supervisors and admins get a notification (linking to the Routing che
 hour) and the server logs `routing stalled` with the reasons. The three numbers are in Support
 settings → Routing policies (`stall_alert_count`, `stall_alert_minutes`,
 `stall_alert_every_minutes`; a count of 0 turns it off).
+
+## "Still on it?" and owner photos
+
+**Still on it?** (`server/src/inbox/held.js`, run by the inbox tick every minute.) A conversation
+counts as touched when its owner writes or acts on it, the customer writes, or it is assigned or woken
+from snooze. When an open conversation has sat with an Available owner for an hour with nothing done
+on it, the owner gets a notification (one summary if several are waiting, at most once an hour each)
+and, in the conversation, a banner: **Still on it** (starts the clock again and leaves a line in the
+conversation), **Snooze** or **Done**. The rule of thumb: under 5 minutes, finish it and mark it done;
+waiting on something, snooze it. Nobody is nudged while Offline, on a break or snoozed.
+
+After three hours untouched, supervisors and admins are told once (one summary for several,
+linking to Supervisor). Both times are in Support settings → Routing policies
+(`held_alert_minutes` 60, `held_escalate_minutes` 180; 0 turns either off). Migration 0072 adds
+`conversations.held_nudged_at` and `held_escalated_at`.
+
+**Owner photos.** Everyone adds their own photo in Support settings → My photo. The browser cuts it
+to a square and shrinks it to 160 px before sending (`PUT /api/me/photo`, at most 300 KB; JPEG, PNG
+or WebP). It shows in a small circle beside the owner's name on inbox rows and in the conversation
+header; without a photo the initials show as before. Stored in `user_photos` (migration 0072),
+served at `/api/users/:id/photo` to signed-in staff only.

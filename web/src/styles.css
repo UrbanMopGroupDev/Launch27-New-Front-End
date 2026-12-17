@@ -2951,3 +2951,13 @@ body.ws-resizing iframe { pointer-events: none; }
 .composer:not(.collapsed) > .composer-tabs { padding-right: 44px; }
 .composer-collapse { position: absolute; top: 8px; right: 8px; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--muted, #6b7280); cursor: pointer; }
 .composer-collapse:hover { background: var(--hover, rgba(0,0,0,.05)); color: var(--text); }
+
+/* Team photos beside whoever owns a conversation (initials until they add one). */
+.avatar-photo { object-fit: cover; border-radius: 50%; flex: none; display: inline-block; background: var(--border); }
+.ws-owner { display: inline-flex; align-items: center; gap: 5px; }
+.conv-owner { display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; }
+.my-photo { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+
+/* "Still on it?" on a conversation that is yours and untouched for an hour. */
+.still-on-it { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 24px 0; padding: 10px 14px; border: 1px solid #f3d58a; background: #fff8e6; border-radius: 10px; font-size: 13px; }
+.still-on-it .actions { display: flex; gap: 6px; flex: none; }
