@@ -40,6 +40,7 @@ import { ApiCatalogPage } from './pages/ApiCatalog';
 import { InboxPage } from './pages/Inbox';
 import { ContactPage, InboxSettingsPage, SimulatorPage, SupervisorPage, CleanerRedirectPage } from './pages/SupportPages';
 import { ContactsPage } from './pages/Contacts';
+import { GoogleReviewsPage } from './pages/GoogleReviews';
 import { CallsPage } from './pages/Calls';
 
 // The map library is large, so the Routes page loads on demand.
@@ -68,6 +69,7 @@ export function App() {
         <Route path="calls" element={<CallsPage />} />
         <Route path="contacts" element={<ContactsPage />} />
         <Route path="contacts/:id" element={<ContactPage />} />
+        <Route path="google-reviews" element={<GoogleReviewsPage />} />
         <Route path="supervisor" element={<SupervisorPage />} />
         <Route path="inbox-simulator" element={<SimulatorPage />} />
         <Route path="inbox-settings" element={<InboxSettingsPage />} />

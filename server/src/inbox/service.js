@@ -6,9 +6,12 @@ import { addBusinessMinutes, URBANMOP_HOURS } from './hours.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel, isStopWord, isStartWord } from './normalize.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, sendOutbound } from './channels.js';
 import { attachmentName } from './email/mime.js';
-import { signatureHtml, signatureText, textToHtml } from './email/signature.js';
+import { signatureHtml, signatureText } from './email/signature.js';
+import { formatEmailBody } from './email/format.js';
 import { fillTemplate, templateVars } from './templates.js';
 import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
+import { holdOutbound } from './outbox.js';
+import { checkStall } from './routing-health.js';
 
 const DAY = 24 * 3600_000;
 export const REOPEN_WINDOW = { email: 14 * DAY, sms: 2 * DAY, voice: 2 * DAY, chat: 2 * DAY };
@@ -412,10 +415,12 @@ export async function removeIdentity(q, actor, identityId) {
 // ---------- assignment ----------
 
 // Push routing: give the conversation to the available queue member with the least open work.
-export async function autoAssign(q, conv) {
+export async function autoAssign(q, conv, { skip = null } = {}) {
   if (!conv.queue_id || conv.owner_id || conv.status !== 'open') return conv;
-  // Queue routing mode (least busy / round robin / manual), agent status and per-channel capacity.
-  const [pick] = await eligibleAgents(q, conv);
+  // Queue routing mode (least busy / round robin / manual), agent status and their limit
+  // (open conversations of every channel together).
+  // skip: the person it was just taken from, so "Unassigned" doesn't hand it straight back.
+  const [pick] = (await eligibleAgents(q, conv)).filter((u) => !skip || Number(u.id) !== Number(skip));
   if (!pick) return conv;
   const updated = await one(q, 'UPDATE conversations SET owner_id = $1, updated_at = now() WHERE id = $2 AND owner_id IS NULL RETURNING *', [pick.id, conv.id]);
   if (!updated) return conv;
@@ -423,6 +428,28 @@ export async function autoAssign(q, conv) {
   await event(q, conv.id, `Assigned to ${pick.name || pick.email} (routing)`, { type: 'assigned', to: pick.id, by: 'routing' });
   await notify(q, pick.id, 'assigned', conv.id, `New ${conv.channel} conversation assigned to you`);
   return updated;
+}
+
+// Refill: give waiting (open, unassigned) conversations to people who have room, most urgent
+// first. Runs when someone closes, snoozes or hands back a conversation, and on every worker
+// tick. Returns how many were assigned. Manual queues are left alone. A conversation someone
+// put back with Unassign doesn't go straight back to them (same as Unassign itself).
+export async function assignWaiting(q, { limit = 100 } = {}) {
+  const anyone = await one(q, "SELECT 1 FROM users WHERE presence = 'available' AND active LIMIT 1");
+  if (!anyone) return 0;
+  const waiting = await many(
+    q,
+    `SELECT c.*, (SELECT CASE WHEN m.meta->>'to' IS NULL AND m.meta->>'by' ~ '^[0-9]+$' THEN m.meta->>'from' END
+                  FROM messages m WHERE m.conversation_id = c.id AND m.kind = 'event' AND m.meta->>'type' = 'assigned'
+                  ORDER BY m.id DESC LIMIT 1) AS returned_by
+     FROM conversations c JOIN queues qu ON qu.id = c.queue_id
+     WHERE c.owner_id IS NULL AND c.status = 'open' AND qu.routing_mode <> 'manual'
+     ORDER BY c.priority DESC, c.sla_due_at ASC NULLS LAST, c.created_at ASC LIMIT $1`,
+    [limit],
+  );
+  let n = 0;
+  for (const { returned_by: skip, ...c } of waiting) if ((await autoAssign(q, c, { skip: skip ? Number(skip) : null })).owner_id) n++;
+  return n;
 }
 
 // ---------- inbound ----------
@@ -434,7 +461,9 @@ export async function autoAssign(q, conv) {
 // l27Shared: Launch27 customer ids that share the sender's number (the lookup couldn't tell
 // which one it is). The sender gets their own contact, not linked to any of them, and the
 // conversation notes the ids so an agent can link the right one.
-export async function ingestInbound(q, input, { lookup = null, now = new Date(), l27Shared = null } = {}) {
+// handledBy (calls): the agent who answered the call. The conversation is theirs, whoever had it.
+// urgent (calls): a missed call. Top priority; an owner who isn't available loses it to the queue.
+export async function ingestInbound(q, input, { lookup = null, now = new Date(), l27Shared = null, handledBy = null, urgent = false } = {}) {
   const channel = input.channel;
   if (!['email', 'sms', 'voice', 'chat'].includes(channel)) throw new InboxError(400, `Unknown channel: ${channel}`);
   if (input.external_id) {
@@ -545,9 +574,22 @@ export async function ingestInbound(q, input, { lookup = null, now = new Date(),
   );
 
   // 6. Hand it to someone
+  if (urgent) conv = await one(q, 'UPDATE conversations SET priority = 5 WHERE id = $1 RETURNING *', [conv.id]);
   if (conv.status === 'open') {
-    if (conv.owner_id) await notify(q, conv.owner_id, 'reply', conv.id, `New ${channel} from ${contact?.name || from}`);
-    else conv = await autoAssign(q, conv);
+    if (handledBy) conv = await giveToCaller(q, conv, handledBy, 'took the call');
+    else {
+      if (urgent && conv.owner_id) {
+        // A missed call needs a call back now: if its owner isn't available, the next person is.
+        const ownerId = conv.owner_id;
+        const owner = await one(q, 'SELECT name, email, presence FROM users WHERE id = $1', [ownerId]);
+        if (owner?.presence !== 'available') {
+          conv = await one(q, 'UPDATE conversations SET owner_id = NULL, updated_at = now() WHERE id = $1 RETURNING *', [conv.id]);
+          await event(q, conv.id, `Returned to the queue: missed call, ${owner?.name || owner?.email || 'the owner'} is not available`, { type: 'assigned', from: ownerId, to: null, by: 'missed_call' });
+        }
+      }
+      if (conv.owner_id) await notify(q, conv.owner_id, 'reply', conv.id, `New ${channel} from ${contact?.name || from}`);
+      else conv = await autoAssign(q, conv);
+    }
   }
   return { conversationId: conv.id, messageId: msg.id, isNew, reopened, contactId: contact?.id ?? null };
 }
@@ -601,9 +643,11 @@ async function findThreadRow(q, { channel, from, to, contactId, threadKey, refer
       [from, to, contactId ?? null],
     );
   }
-  // voice: join whatever is open with this person
+  // voice: a call is its own conversation on the person's timeline, never part of their text
+  // or email. It joins the call conversation still open with them (a missed call and its
+  // callback read as one), else starts a new one.
   if (contactId) {
-    const open = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contactId]);
+    const open = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND channel = 'voice' AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contactId]);
     if (open) return open;
   }
   return one(q, "SELECT * FROM conversations WHERE their_identity = $1 AND channel = 'voice' ORDER BY last_message_at DESC LIMIT 1", [from]);
@@ -611,11 +655,26 @@ async function findThreadRow(q, { channel, from, to, contactId, threadKey, refer
 
 // ---------- calls (RingCentral widget events) ----------
 
-// "Outbound call to Jane Smith, answered, 4 min": the line in the thread and on the card.
-// An outbound call names who was called.
+// The agent who answered or made a call owns the conversation, even when someone else had it
+// (they are told). Calls are logged by the agent's own phone in the portal, so we know who.
+async function giveToCaller(q, conv, user, why) {
+  if (Number(conv.owner_id) === Number(user.id)) return conv;
+  const before = conv.owner_id;
+  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [conv.id, user.id]);
+  const who = user.name || user.email;
+  await event(q, conv.id, `Assigned to ${who} (${why})`, { type: 'assigned', from: before ?? null, to: user.id, by: user.id, reason: why }, user.id);
+  if (before) await notify(q, before, 'assigned', conv.id, `${who} ${why} with this person, so the conversation is theirs now`);
+  return updated;
+}
+
+// "Outbound call, no answer" / "Inbound call, answered, 4 min": the line in the thread and on the card.
+const CALL_RESULT = { answered: 'answered', missed: 'missed', voicemail: 'voicemail', no_answer: 'no answer' };
+// An outbound call names who was called: "Outbound call to Jane Smith, answered, 4 min".
 export function callSummary(direction, call, name = null) {
+  const mins = call.duration_seconds ? Math.round(call.duration_seconds / 60) : 0;
+  const length = !call.duration_seconds ? '' : mins ? `, ${mins} min` : ', under a minute';
   const who = direction === 'out' && name ? ` to ${name}` : '';
-  return `${direction === 'in' ? 'Inbound' : 'Outbound'} call${who}, ${call.result || 'answered'}${call.duration_seconds ? `, ${Math.round(call.duration_seconds / 60)} min` : ''}`;
+  return `${direction === 'in' ? 'Inbound' : 'Outbound'} call${who}, ${CALL_RESULT[call.result] || call.result || 'answered'}${length}`;
 }
 
 // A contact with no name, or a placeholder such as "Unnamed", has no name to show.
@@ -681,31 +740,37 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
   }
   if (direction === 'in') {
     const summary = callSummary(direction, call);
-    const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now });
+    const res = await ingestInbound(q, { channel: 'voice', from: theirs, to: ours, body: summary, external_id: extId, at: call.started_at, meta: { call } }, { lookup, now, handledBy: !missed && user ? user : null, urgent: missed });
     await q.query("UPDATE messages SET kind = 'call', meta = meta || $2::jsonb WHERE id = $1", [res.messageId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, agent_id: user?.id })]);
     if (!missed && user) {
-      // Answered: the agent who took it owns it and the SLA clock stops.
-      await q.query("UPDATE conversations SET owner_id = COALESCE(owner_id, $2), awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1", [res.conversationId, user.id]);
+      // Answered: the agent who took it owns it (ingestInbound gave it to them) and the SLA clock stops.
+      await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1', [res.conversationId]);
     } else if (missed) {
       const voice = await one(q, "SELECT id FROM sla_policies WHERE slug = 'voice'");
       const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [res.conversationId]);
-      if (voice && !conv.sla_due_at) {
-        await q.query('UPDATE conversations SET sla_policy_id = $2, sla_due_at = $3 WHERE id = $1', [conv.id, voice.id, await slaDue(q, voice.id, new Date(call.started_at || now))]);
+      // The callback target; a reply target already due sooner stays.
+      const due = voice ? await slaDue(q, voice.id, new Date(call.started_at || now)) : null;
+      if (due && (!conv.sla_due_at || new Date(conv.sla_due_at) > due)) {
+        await q.query('UPDATE conversations SET sla_policy_id = $2, sla_due_at = $3 WHERE id = $1', [conv.id, voice.id, due]);
       }
     }
     return res;
   }
-  // Outbound: attach to the person's open conversation, or start a voice conversation owned by the caller.
+  // Outbound: the call conversation still open with this person (calling back a missed call
+  // stops its clock), else a new one owned by the caller. Never their text or email conversation.
   const phone = normalizePhone(theirs);
   if (!phone) throw new InboxError(400, `Can't read the number called: ${theirs}`);
   let contact = (await calledContact(q, phone, called, { actorId: user?.id ?? null })) || (await contactForIdentity(q, 'phone', phone, { lookup }));
   contact = await nameFromL27(q, contact, phone, lookup, { actorId: user?.id ?? null });
   const name = realName(contact.name) || realName(called?.name) || realName(lookup?.name);
   const summary = callSummary(direction, call, name);
-  let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
+  let conv = await one(q, "SELECT * FROM conversations WHERE contact_id = $1 AND channel = 'voice' AND status <> 'done' ORDER BY last_message_at DESC LIMIT 1", [contact.id]);
   if (!conv) {
     const ops = await one(q, "SELECT id FROM queues WHERE slug = 'operations'");
     conv = await one(q, "INSERT INTO conversations (contact_id, channel, our_identity, their_identity, queue_id, owner_id, routed_by) VALUES ($1,'voice',$2,$3,$4,$5,'Outbound call') RETURNING *", [contact.id, normalizePhone(ours), phone, ops?.id, user?.id ?? null]);
+  } else if (user) {
+    // Whoever calls the person (a call back included) owns their conversation.
+    conv = await giveToCaller(q, conv, user, 'made the call');
   }
   const msg = await one(
     q,
@@ -713,8 +778,10 @@ export async function logCall(q, user, call, { lookup = null, now = new Date(), 
      VALUES ($1,'call','out','voice',$2,$3,$4,$5,$6,$7::jsonb,$8) RETURNING *`,
     [conv.id, normalizePhone(ours), phone, summary, user?.id ?? null, extId, json({ result: call.result, duration_seconds: call.duration_seconds, recording_url: call.recording_url || null, called_name: name || undefined }), call.started_at ? new Date(call.started_at) : now],
   );
+  // The card on the timeline says what the last call was; only a call that reached them stops the clock.
+  await q.query('UPDATE conversations SET last_message_at = now(), last_preview = $2 WHERE id = $1', [conv.id, summary]);
   if (call.result !== 'no_answer') {
-    await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()), last_message_at = now(), last_preview = $2 WHERE id = $1', [conv.id, summary]);
+    await q.query('UPDATE conversations SET awaiting_reply_since = NULL, sla_due_at = NULL, first_response_at = COALESCE(first_response_at, now()) WHERE id = $1', [conv.id]);
   }
   return { conversationId: conv.id, messageId: msg.id, contactId: contact.id };
 }
@@ -754,7 +821,11 @@ export async function signatureFor(q, user) {
 }
 
 // cc (email): more addresses to copy, each checked.
-export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [] }, { connectors = {} } = {}) {
+// holdMs: wait this long before it goes (docs/inbox-undo-send.md). The staff routes always pass the 60 s hold: the
+// message is saved as "scheduled" and the outbox sends it when the time is up, unless someone unsends it first.
+// 0 sends at once (this function's own tests).
+export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [] }, { connectors = {}, holdMs = 0, now = new Date() } = {}) {
+  const typedText = body;
   const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [convId]);
   if (!conv) throw new InboxError(404, 'Conversation not found');
   // The composer sends one key per message: a repeated request returns the first one, unsent again.
@@ -807,9 +878,32 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
   let fromName = null;
   if (ch === 'email') {
     const sig = (await signatureFor(q, user)).body.trim();
-    html = `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.45;">${textToHtml(body.trimEnd())}${sig ? `<br><br>${signatureHtml(sig)}` : ''}</div>`;
-    if (sig) body = `${body.trimEnd()}\n\n${signatureText(sig)}`;
+    // Bold, italic, links and lists from the composer's toolbar (email/format.js): formatted in
+    // the HTML part, plain and readable in the text part and the timeline.
+    const formatted = formatEmailBody(body.trimEnd());
+    html = `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.45;">${formatted.html}${sig ? `<br><br>${signatureHtml(sig)}` : ''}</div>`;
+    body = sig ? `${formatted.text}\n\n${signatureText(sig)}` : formatted.text;
     fromName = (await getSettings(q)).email_from_name || null;
+  }
+  const outgoing = { channel: ch, from: fromId, to: target, cc: copies, subject: emailSubject, body, html, fromName, thread, attachments: files };
+  const keep = { attachments: files.length ? files.map((f) => ({ filename: f.filename, type: f.type, size: f.data.length })) : undefined, cc: copies.length ? copies : undefined };
+  if (holdMs > 0) {
+    // Held: saved now (the key's unique index stops a second copy), sent by the outbox when the time is up. The reply
+    // box is cleared (the text left it); everything that counts it as a reply (SLA, last message, the thread's
+    // subject) happens when it actually goes.
+    const sendAt = new Date(now.getTime() + holdMs);
+    const held = await one(
+      q,
+      `INSERT INTO messages (conversation_id, kind, direction, channel, from_addr, to_addr, subject, body, author_id, delivery_state, meta)
+       VALUES ($1,'message','out',$2,$3,$4,$5,$6,$7,'scheduled',$8::jsonb)
+       ON CONFLICT (conversation_id, (meta->>'idempotency_key')) WHERE meta ? 'idempotency_key' DO NOTHING RETURNING *`,
+      [convId, ch, fromId, target, emailSubject, body, user.id, json({ ...keep, ...(key ? { idempotency_key: key } : {}), send_at: sendAt.toISOString(), typed: String(typedText).slice(0, 20_000) })],
+    );
+    if (!held) return one(q, "SELECT * FROM messages WHERE conversation_id = $1 AND meta->>'idempotency_key' = $2", [convId, key]);
+    await holdOutbound(q, { messageId: held.id, sendAt, kind: 'reply', payload: outgoing });
+    await q.query('UPDATE conversations SET draft = NULL, draft_at = NULL, updated_at = now() WHERE id = $1', [convId]);
+    await audit(q, user.id, 'message.scheduled', 'conversation', convId, { message_id: held.id, channel: ch, to: target, send_at: sendAt.toISOString() });
+    return held;
   }
   // Saved first as "sending" (the key's unique index stops a second copy), then handed to the
   // provider; it only shows as sent once the provider has accepted it.
@@ -821,26 +915,42 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
     [convId, ch, fromId, target, emailSubject, body, user.id, json(key ? { idempotency_key: key } : {})],
   );
   if (!reserved) return one(q, "SELECT * FROM messages WHERE conversation_id = $1 AND meta->>'idempotency_key' = $2", [convId, key]);
-  const result = await sendOutbound({ channel: ch, from: fromId, to: target, cc: copies, subject: emailSubject, body, html, fromName, thread, attachments: files }, connectors);
+  const result = await sendOutbound(outgoing, connectors);
   // The sent email's Gmail id and mailbox, so its files can be downloaded later like received ones.
   const msg = await one(
     q,
     `UPDATE messages SET delivery_state = $2, external_id = $3, meta = meta || $4::jsonb WHERE id = $1 RETURNING *`,
-    [reserved.id, result.state, result.external_id || null, json({ provider: result.provider, note: result.note, message_id: result.message_id || undefined, mailbox: result.mailbox || undefined, gmail_id: result.provider === 'gmail' ? result.provider_id || undefined : undefined, attachments: files.length ? files.map((f) => ({ filename: f.filename, type: f.type, size: f.data.length })) : undefined, cc: copies.length ? copies : undefined })],
+    [reserved.id, result.state, result.external_id || null, json({ ...resultMeta(result), ...keep })],
   );
+  await afterReplySent(q, msg, result);
+  return msg;
+}
+
+/** What a send result adds to the message's meta. */
+export const resultMeta = (result) => ({ provider: result.provider, note: result.note, message_id: result.message_id || undefined, mailbox: result.mailbox || undefined, gmail_id: result.provider === 'gmail' ? result.provider_id || undefined : undefined });
+
+/**
+ * A reply has gone (or was tried): the conversation counts it. Run when it is sent at once, and by the outbox when a
+ * held one goes (clearDraft false: whatever was typed since stays in the box). msg: the message row (its state already
+ * set); result: what sendOutbound answered.
+ */
+export async function afterReplySent(q, msg, result, { clearDraft = true } = {}) {
+  const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [msg.conversation_id]);
+  if (!conv) return;
+  const ch = msg.channel;
   // The first email in a conversation names its subject and Gmail thread, so replies find it.
   if (ch === 'email' && conv.channel === 'email') {
-    await q.query('UPDATE conversations SET subject = COALESCE(subject, $2), thread_key = COALESCE(thread_key, $3) WHERE id = $1', [convId, emailSubject, result.thread_key || null]);
+    await q.query('UPDATE conversations SET subject = COALESCE(subject, $2), thread_key = COALESCE(thread_key, $3) WHERE id = $1', [conv.id, msg.subject, result.thread_key || null]);
   }
   await q.query(
     `UPDATE conversations SET first_response_at = COALESCE(first_response_at, now()), awaiting_reply_since = NULL,
-            sla_due_at = NULL, sla_warned_at = NULL, last_message_at = now(), last_preview = $2, draft = NULL, draft_at = NULL,
-            owner_id = CASE WHEN $4 THEN COALESCE(owner_id, $3) ELSE owner_id END, status = CASE WHEN status = 'snoozed' THEN 'open' ELSE status END, updated_at = now()
+            sla_due_at = NULL, sla_warned_at = NULL, last_message_at = now(), last_preview = $2,
+            draft = CASE WHEN $5 THEN NULL ELSE draft END, draft_at = CASE WHEN $5 THEN NULL ELSE draft_at END,
+            owner_id = CASE WHEN $4 AND $3::bigint IS NOT NULL THEN COALESCE(owner_id, $3) ELSE owner_id END, status = CASE WHEN status = 'snoozed' THEN 'open' ELSE status END, updated_at = now()
      WHERE id = $1`,
-    [convId, body.slice(0, 160), user.id, (await getSettings(q)).assign_on_reply],
+    [conv.id, String(msg.body || '').slice(0, 160), msg.author_id ?? null, (await getSettings(q)).assign_on_reply, clearDraft],
   );
-  await audit(q, user.id, 'message.sent', 'conversation', convId, { message_id: msg.id, channel: ch, to: target, state: result.state });
-  return msg;
+  await audit(q, msg.author_id, 'message.sent', 'conversation', conv.id, { message_id: msg.id, channel: ch, to: msg.to_addr, state: result.state });
 }
 
 // @mentions: @jane matches jane@urbanmop.ca or a user named Jane; @operations notifies a queue's members.
@@ -855,12 +965,51 @@ async function notifyMentions(q, user, convId, handles) {
 
 export const NOTE_MAX = 10_000;
 
-export async function addNote(q, user, convId, body) {
-  if (!body?.trim()) throw new InboxError(400, 'Write a note first');
-  if (body.length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
-  const msg = await one(q, "INSERT INTO messages (conversation_id, kind, body, author_id) VALUES ($1,'note',$2,$3) RETURNING *", [convId, body, user.id]);
+// Pictures on a note (pasted screenshots and the like): PNG, JPEG, GIF or WebP, told apart by
+// their first bytes, never by what the browser says. Kept in the portal, never sent anywhere.
+export const NOTE_IMAGES_MAX = 6;
+export const NOTE_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_MAGIC = [
+  ['image/png', (b) => b.length > 8 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG'],
+  ['image/jpeg', (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+  ['image/gif', (b) => b.length > 6 && b.toString('latin1', 0, 4) === 'GIF8'],
+  ['image/webp', (b) => b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP'],
+];
+export function readNoteImages(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw new InboxError(400, 'Pictures must be a list');
+  return list.map((f) => {
+    const data = Buffer.from(String(f?.data || ''), 'base64');
+    const filename = attachmentName(f?.filename || 'Screenshot.png');
+    if (!data.length) throw new InboxError(400, `${filename} is empty`);
+    if (data.length > NOTE_IMAGE_BYTES) throw new InboxError(413, `${filename} is ${(data.length / 1048576).toFixed(1)} MB; a picture on a note can be up to ${NOTE_IMAGE_BYTES / 1048576} MB`);
+    const type = IMAGE_MAGIC.find(([, test]) => test(data))?.[0];
+    if (!type) throw new InboxError(400, `${filename} isn't a picture the portal can show (PNG, JPEG, GIF or WebP)`);
+    return { filename, type, data };
+  });
+}
+async function storeNoteImages(q, user, noteId, images) {
+  const stored = [];
+  for (const img of images) {
+    const row = await one(q, 'INSERT INTO note_images (message_id, filename, content_type, size, data, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id', [noteId, img.filename, img.type, img.data.length, img.data, user.id]);
+    stored.push({ id: Number(row.id), filename: img.filename, type: img.type, size: img.data.length });
+  }
+  return stored;
+}
+const noteImagesOf = (note) => (Array.isArray(note?.meta?.images) ? note.meta.images : []);
+
+export async function addNote(q, user, convId, body, images = []) {
+  const pictures = readNoteImages(images);
+  if (!body?.trim() && !pictures.length) throw new InboxError(400, 'Write a note first');
+  if (String(body || '').length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
+  if (pictures.length > NOTE_IMAGES_MAX) throw new InboxError(400, `A note can carry up to ${NOTE_IMAGES_MAX} pictures`);
+  let msg = await one(q, "INSERT INTO messages (conversation_id, kind, body, author_id) VALUES ($1,'note',$2,$3) RETURNING *", [convId, String(body || ''), user.id]);
+  if (pictures.length) {
+    const stored = await storeNoteImages(q, user, msg.id, pictures);
+    msg = await one(q, 'UPDATE messages SET meta = meta || $2::jsonb WHERE id = $1 RETURNING *', [msg.id, json({ images: stored })]);
+  }
   await notifyMentions(q, user, convId, mentionHandles(body));
-  await audit(q, user.id, 'note.added', 'conversation', convId, { message_id: msg.id });
+  await audit(q, user.id, 'note.added', 'conversation', convId, { message_id: msg.id, images: pictures.length || undefined });
   return msg;
 }
 
@@ -872,20 +1021,40 @@ export const canEditNote = (user, note) => !!user && (['supervisor', 'admin'].in
  * marked edited (who, when) and the text it had before is kept in the audit log. Anyone newly
  * @mentioned is notified; people mentioned before are not notified again.
  */
-export async function editNote(q, user, convId, noteId, body) {
+export async function editNote(q, user, convId, noteId, body, { addImages = [], removeImages = [] } = {}) {
   const note = await one(q, "SELECT * FROM messages WHERE id = $1 AND conversation_id = $2 AND kind = 'note'", [noteId, convId]);
   if (!note) throw new InboxError(404, 'Note not found');
   if (!canEditNote(user, note)) throw new InboxError(403, 'Only the person who wrote this note, a supervisor or an admin can change it');
   const text = String(body ?? '');
-  if (!text.trim()) throw new InboxError(400, 'A note cannot be empty');
+  const pictures = readNoteImages(addImages);
+  const drop = new Set((Array.isArray(removeImages) ? removeImages : []).map(Number).filter(Number.isInteger));
+  const kept = noteImagesOf(note).filter((img) => !drop.has(Number(img.id)));
+  const removed = noteImagesOf(note).filter((img) => drop.has(Number(img.id)));
+  if (!text.trim() && !kept.length && !pictures.length) throw new InboxError(400, 'A note cannot be empty. To take it away, delete it.');
   if (text.length > NOTE_MAX) throw new InboxError(400, `A note can be up to ${NOTE_MAX.toLocaleString('en-CA')} characters`);
-  if (text === note.body) return { ...note, author_name: await authorName(q, note.author_id) };
-  const edited = { edited_at: new Date().toISOString(), edited_by: user.id, edited_by_name: user.name || user.email || null, edits: (Number(note.meta?.edits) || 0) + 1 };
+  if (kept.length + pictures.length > NOTE_IMAGES_MAX) throw new InboxError(400, `A note can carry up to ${NOTE_IMAGES_MAX} pictures`);
+  if (text === note.body && !pictures.length && !removed.length) return { ...note, author_name: await authorName(q, note.author_id) };
+  if (removed.length) await q.query('DELETE FROM note_images WHERE message_id = $1 AND id = ANY($2::bigint[])', [note.id, removed.map((img) => Number(img.id))]);
+  const added = await storeNoteImages(q, user, note.id, pictures);
+  const edited = { edited_at: new Date().toISOString(), edited_by: user.id, edited_by_name: user.name || user.email || null, edits: (Number(note.meta?.edits) || 0) + 1, images: [...kept, ...added] };
   const msg = await one(q, 'UPDATE messages SET body = $2, meta = meta || $3::jsonb WHERE id = $1 RETURNING *', [note.id, text, json(edited)]);
   const before = mentionHandles(note.body);
   await notifyMentions(q, user, convId, [...mentionHandles(text)].filter((h) => !before.has(h)));
-  await audit(q, user.id, 'note.edited', 'conversation', convId, { message_id: note.id, before: note.body, after: text });
+  await audit(q, user.id, 'note.edited', 'conversation', convId, { message_id: note.id, before: note.body, after: text, images_added: added.length || undefined, images_removed: removed.length ? removed.map((img) => img.filename) : undefined });
   return { ...msg, author_name: await authorName(q, msg.author_id) };
+}
+
+/**
+ * Delete an internal note added by mistake: the same people who may change it. It goes from
+ * the conversation with its pictures; its text, who wrote it and when stay in the audit log.
+ */
+export async function deleteNote(q, user, convId, noteId) {
+  const note = await one(q, "SELECT * FROM messages WHERE id = $1 AND conversation_id = $2 AND kind = 'note'", [noteId, convId]);
+  if (!note) throw new InboxError(404, 'Note not found');
+  if (!canEditNote(user, note)) throw new InboxError(403, 'Only the person who wrote this note, a supervisor or an admin can delete it');
+  await q.query('DELETE FROM messages WHERE id = $1', [note.id]);
+  await audit(q, user.id, 'note.deleted', 'conversation', convId, { message_id: note.id, author_id: note.author_id, created_at: note.created_at, body: note.body, images: noteImagesOf(note).map((img) => img.filename) });
+  return { deleted: true, id: Number(note.id) };
 }
 
 const authorName = async (q, id) => (id == null ? null : (await one(q, 'SELECT name FROM users WHERE id = $1', [id]))?.name || null);
@@ -962,6 +1131,8 @@ export async function updateConversation(q, user, convId, patch) {
   if (label) await event(q, convId, `${label} by ${user.name || user.email}`, { type: 'updated', changes }, user.id);
   await audit(q, user.id, 'conversation.updated', 'conversation', convId, changes);
   if (changes.queue && !updated.owner_id) updated = await autoAssign(q, updated);
+  // Closing or snoozing frees a place: the next waiting conversation goes out now.
+  if (changes.status && conv.status === 'open' && conv.owner_id) await assignWaiting(q);
   return updated;
 }
 
@@ -1065,6 +1236,8 @@ export async function mergeConversations(q, user, keepId, mergeIds) {
   const donor = keep.complaint == null ? drops.find((d) => d.complaint != null) : null;
   if (donor) await q.query('UPDATE conversations SET complaint = NULL WHERE id = $1', [donor.id]);
   await audit(q, user.id, 'conversation.merged', 'conversation', keepN, { merged: drops.map((d) => ({ id: Number(d.id), channel: d.channel, subject: d.subject, status: d.status, owner_id: d.owner_id == null ? null : Number(d.owner_id) })), messages_moved: moved });
+  // The merged conversations no longer count against their owners: the next waiting one goes out.
+  if (drops.some((d) => d.status === 'open' && d.owner_id)) await assignWaiting(q);
   return updated;
 }
 
@@ -1081,17 +1254,42 @@ export async function claim(q, user, convId) {
   return updated;
 }
 
+// Who a conversation can be handed to: active people who work Residential (home brand
+// Residential, or none = both). Commercial-only staff work on Commercial's own platform.
+export const ASSIGNABLE_SQL = "u.active IS NOT FALSE AND u.brand IS DISTINCT FROM 'commercial'";
+
+// Reassign, take over or return to the queue. Any active person may do it, whoever owns the
+// conversation now (as in Kustomer); open and snoozed conversations only (reopen a done one first).
 export async function assign(q, actor, convId, userId, reason = null) {
-  const target = userId ? await one(q, 'SELECT * FROM users WHERE id = $1', [userId]) : null;
+  const target = userId ? await one(q, `SELECT u.*, (${ASSIGNABLE_SQL}) AS assignable FROM users u WHERE u.id = $1`, [userId]) : null;
   if (userId && !target) throw new InboxError(404, 'User not found');
-  const before = await one(q, 'SELECT owner_id FROM conversations WHERE id = $1', [convId]);
+  if (target && !target.assignable) throw new InboxError(400, `${target.name || target.email} isn't on the Residential team, so they can't take Residential conversations`);
+  const before = await one(q, 'SELECT c.owner_id, c.status, u.name AS owner_name, u.email AS owner_email FROM conversations c LEFT JOIN users u ON u.id = c.owner_id WHERE c.id = $1 FOR UPDATE OF c', [convId]);
   if (!before) throw new InboxError(404, 'Conversation not found');
-  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [convId, userId || null]);
-  const who = target ? target.name || target.email : 'the queue';
-  await event(q, convId, `${target ? 'Assigned to' : 'Returned to'} ${who} by ${actor.name || actor.email}${reason ? ` (${reason})` : ''}`, { type: 'assigned', from: before.owner_id, to: userId || null, by: actor.id, reason }, actor.id);
-  if (target && target.id !== actor.id) await notify(q, target.id, 'assigned', convId, `${actor.name || actor.email} assigned you a conversation`);
-  await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from: before.owner_id, to: userId || null, reason });
-  return target ? updated : autoAssign(q, updated);
+  if (!['open', 'snoozed'].includes(before.status)) throw new InboxError(409, 'This conversation is done. Reopen it first, then reassign it.');
+  const from = before.owner_id == null ? null : Number(before.owner_id);
+  const to = target ? Number(target.id) : null;
+  if (from === to) return one(q, 'SELECT * FROM conversations WHERE id = $1', [convId]);
+  const updated = await one(q, 'UPDATE conversations SET owner_id = $2, updated_at = now() WHERE id = $1 RETURNING *', [convId, to]);
+  const name = (u) => u?.name || u?.email;
+  const actorName = name(actor);
+  const prevName = from ? before.owner_name || before.owner_email : null;
+  const targetName = name(target);
+  const note = reason ? ` (${reason})` : '';
+  let text;
+  if (to && to === Number(actor.id)) text = prevName ? `${actorName} took over from ${prevName}` : `Taken by ${actorName}`;
+  else if (to) text = !prevName ? `Assigned to ${targetName} by ${actorName}` : from === Number(actor.id) ? `Reassigned to ${targetName} by ${actorName}` : `Reassigned from ${prevName} to ${targetName} by ${actorName}`;
+  else text = prevName && from !== Number(actor.id) ? `Returned to the queue from ${prevName} by ${actorName}` : `Returned to the queue by ${actorName}`;
+  const detail = { previous_assignee_id: from, new_assignee_id: to, changed_by: Number(actor.id), reason: reason || null };
+  await event(q, convId, `${text}${note}`, { type: 'assigned', from, to, by: actor.id, reason, ...detail }, actor.id);
+  if (to && to !== Number(actor.id)) await notify(q, to, 'assigned', convId, prevName && from !== Number(actor.id) ? `${actorName} gave you a conversation from ${prevName}` : `${actorName} assigned you a conversation`);
+  if (from && from !== Number(actor.id)) await notify(q, from, 'assigned', convId, to === Number(actor.id) ? `${actorName} took over your conversation` : to ? `${actorName} moved your conversation to ${targetName}` : `${actorName} returned your conversation to the queue`);
+  await audit(q, actor.id, 'conversation.assigned', 'conversation', convId, { from, to, reason, ...detail });
+  // Unassigned: back in the queue for whoever is free next, but not straight back to the person it came from.
+  const result = target ? updated : await autoAssign(q, updated, { skip: from });
+  // Moving it off someone frees a place for them.
+  if (from) await assignWaiting(q);
+  return result;
 }
 
 // Hand an agent's open and snoozed work back to the queues.
@@ -1130,7 +1328,13 @@ export async function setPresence(q, user, presence) {
 
 // ---------- background tick: snoozes and SLA alarms ----------
 
-export async function tick(q, now = new Date()) {
+// When the routing stall alert last went out (one server process).
+let lastStallAlertAt = null;
+export function resetStallAlert() {
+  lastStallAlertAt = null;
+}
+
+export async function tick(q, now = new Date(), { log = null } = {}) {
   const woke = await many(q, "UPDATE conversations SET status = 'open', snooze_until = NULL, updated_at = now() WHERE status = 'snoozed' AND snooze_until <= $1 RETURNING *", [now]);
   for (const c of woke) {
     await event(q, c.id, 'Snooze ended', { type: 'woken' });
@@ -1161,6 +1365,17 @@ export async function tick(q, now = new Date()) {
     const targets = new Set([c.owner_id, ...(await supervisors(q)).map((s) => s.id)].filter(Boolean));
     for (const id of targets) await notify(q, id, 'sla_breach', c.id, 'A reply target was missed');
   }
-  const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors });
-  return { woke: woke.length, warned: warn.length, breached: breached.length, ...wf };
+  // A waiting conversation with no queue is never looked at by routing (its queue was removed,
+  // or it was opened with none): it goes to the Default Queue so someone gets it.
+  const queueless = await many(
+    q,
+    `UPDATE conversations SET queue_id = (SELECT id FROM queues WHERE slug = 'fallback'), updated_at = now()
+     WHERE status = 'open' AND owner_id IS NULL AND queue_id IS NULL AND merged_into_id IS NULL
+       AND EXISTS (SELECT 1 FROM queues WHERE slug = 'fallback') RETURNING id`,
+  );
+  for (const c of queueless) await event(q, c.id, 'Put in Default Queue: it had no queue, so routing could not give it to anyone', { type: 'routed', rule: 'No queue' });
+  const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors, assignWaiting });
+  const stall = await checkStall(q, { now, supervisors, log, lastAlertAt: lastStallAlertAt });
+  if (stall) lastStallAlertAt = now;
+  return { woke: woke.length, warned: warn.length, breached: breached.length, queueless: queueless.length, stalled: !!stall, ...wf };
 }

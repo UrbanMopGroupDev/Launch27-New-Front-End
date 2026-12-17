@@ -58,6 +58,11 @@ const PATHS: Record<string, string[]> = {
   'chevron-down': ['m6 9 6 6 6-6'],
   'panel-close': ['M4 5h16v14H4z', 'M9.5 5v14', 'm16 10-2 2 2 2'],
   'panel-open': ['M4 5h16v14H4z', 'M9.5 5v14', 'm14 10 2 2-2 2'],
+  'list-bullets': ['M9 6h11', 'M9 12h11', 'M9 18h11', 'M4.5 6h.01', 'M4.5 12h.01', 'M4.5 18h.01'],
+  'list-numbers': ['M10 6h10', 'M10 12h10', 'M10 18h10', 'M4 5l1.5-1v5', 'M4 14.5a1.5 1.5 0 1 1 2.5 1.1L4 18h3'],
+  link: ['M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1', 'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'],
+  image: ['M4 5h16v14H4z', 'M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z', 'm4 17 5-5 4 4 2-2 5 5'],
+  trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v6', 'M14 11v6'],
 };
 
 export type IconName = keyof typeof PATHS;

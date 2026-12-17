@@ -1,6 +1,6 @@
 // Workforce: agent statuses, teams, capacity and workspace routing policies.
 // Modelled on Kustomer's settings so the team keeps the same mental model:
-//   Available  -> receives pushed work (up to capacity per channel)
+//   Available  -> receives pushed work (up to their limit: open conversations of any channel)
 //   Away       -> custom reasons (Busy, Break, Lunch, Meeting...), no new work; keeps or
 //                 returns current work per status; optional time limit alerts supervisors
 //   Offline    -> no work; open conversations go back to their queues
@@ -11,7 +11,10 @@ const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 export const CHANNELS = ['email', 'sms', 'chat', 'voice'];
 
 export const DEFAULT_SETTINGS = {
-  // Max open conversations per agent per channel, unless the agent has their own.
+  // Most open conversations one person holds at once, all channels together (an email, a
+  // text, a chat and a call each count one), unless the agent has their own (capacity.total).
+  default_limit: 7,
+  // Older per-channel limits. Kept so saved values still read; routing no longer uses them.
   default_capacity: { email: 10, sms: 6, chat: 3, voice: 1 },
   // Going offline hands open and snoozed work back to the queues (Kustomer's behaviour).
   offline_returns_work: true,
@@ -37,6 +40,17 @@ export const DEFAULT_SETTINGS = {
   // The name customers see on our emails ("UrbanMop Residential <info@…>"). Empty: the
   // EMAIL_FROM_NAME setting on the server (else "UrbanMop").
   email_from_name: '',
+  // How the first text we send in a conversation starts: filled into the reply box for the
+  // agent to carry on from (they can change or delete it). {{first_name}} is the person's
+  // first name, {{my_first_name}} the agent's. Empty: no opener.
+  sms_opener: "Hi {{first_name}}, it's {{my_first_name}} from UrbanMop. ",
+  // Routing stall alert: when this many conversations have waited unassigned over
+  // stall_alert_minutes while someone is Available, supervisors and admins get a notification
+  // (at most once every stall_alert_every_minutes) and the server logs "routing stalled".
+  // 0 turns it off.
+  stall_alert_count: 10,
+  stall_alert_minutes: 15,
+  stall_alert_every_minutes: 60,
 };
 
 export const SETTINGS_EDITORS = ['everyone', 'supervisors', 'admins'];
@@ -130,12 +144,19 @@ export function validateSettings(patch) {
     else if (typeof def === 'number') {
       const n = Number(v);
       if (!Number.isFinite(n) || n < 0) throw new Error(`${k} must be a number 0 or more`);
-      out[k] = n;
+      if (k === 'default_limit' && n > 99) throw new Error('The limit per person must be 0–99');
+      out[k] = k === 'default_limit' ? Math.floor(n) : n;
     } else if (k === 'default_capacity') out[k] = normalizeCapacity(v, def);
     else if (k === 'email_from_name') {
       const name = String(v ?? '').replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim();
       if (name.length > 60) throw new Error('The sender name can be up to 60 characters');
       out[k] = name;
+    } else if (k === 'sms_opener') {
+      // One line, kept short: it is the start of a text message. A trailing space stays so
+      // the agent types straight on.
+      const opener = String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/^\s+/, '').replace(/\s+$/, ' ');
+      if (opener.trim().length > 120) throw new Error('The text opener can be up to 120 characters');
+      out[k] = opener.trim() ? opener : '';
     } else if (k === 'settings_editors') {
       if (!SETTINGS_EDITORS.includes(v)) throw new Error('settings_editors must be everyone, supervisors or admins');
       out[k] = v;
@@ -144,22 +165,31 @@ export function validateSettings(patch) {
   return out;
 }
 
+// A person's own limits: `total` (all channels together, what routing uses) and the older
+// per-channel numbers.
 export function normalizeCapacity(v, fallback = {}) {
   const out = {};
-  for (const ch of CHANNELS) {
+  for (const ch of ['total', ...CHANNELS]) {
     const n = v?.[ch];
     if (n === undefined || n === null || n === '') {
       if (fallback[ch] !== undefined) out[ch] = fallback[ch];
       continue;
     }
     const num = Math.floor(Number(n));
-    if (!Number.isFinite(num) || num < 0 || num > 99) throw new Error(`Capacity for ${ch} must be 0–99`);
+    if (!Number.isFinite(num) || num < 0 || num > 99) throw new Error(ch === 'total' ? 'The limit must be 0–99' : `Capacity for ${ch} must be 0–99`);
     out[ch] = num;
   }
   return out;
 }
 
-// Effective capacity for one agent and channel.
+// Most open conversations this person may hold, all channels together.
+export function limitFor(user, settings) {
+  const own = user?.capacity?.total;
+  if (own !== undefined && own !== null && own !== '') return Number(own);
+  return Number(settings?.default_limit ?? DEFAULT_SETTINGS.default_limit);
+}
+
+// Older per-channel capacity for one agent and channel (no longer used by routing).
 export function capacityFor(user, channel, settings) {
   const own = user?.capacity?.[channel];
   if (own !== undefined && own !== null) return Number(own);
@@ -191,13 +221,13 @@ export async function eligibleAgents(q, conv) {
   const rows = await many(
     q,
     `SELECT DISTINCT u.id, u.name, u.email, u.capacity, u.presence_at, u.last_assigned_at,
-            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS load,
-            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open' AND c.channel = $2) AS channel_load
+            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS load
      FROM users u JOIN queue_agents a ON a.user_id = u.id
      WHERE a.queue_id = $1 AND u.presence = 'available' AND u.active`,
-    [conv.queue_id, conv.channel],
+    [conv.queue_id],
   );
-  const open = rows.filter((u) => u.channel_load < capacityFor(u, conv.channel, settings));
+  // One limit for all channels together: emails, texts, chats and calls each count one.
+  const open = rows.filter((u) => u.load < limitFor(u, settings));
   const t = (d) => (d ? new Date(d).getTime() : 0);
   return open.sort((a, b) =>
     queue.routing_mode === 'round_robin'
@@ -207,7 +237,7 @@ export async function eligibleAgents(q, conv) {
 }
 
 // Background checks: queue overflow, too-long away statuses, idle agents going offline.
-export async function workforceTick(q, { now = new Date(), notify, event, autoAssign, requeue, supervisors } = {}) {
+export async function workforceTick(q, { now = new Date(), notify, event, autoAssign, requeue, supervisors, assignWaiting } = {}) {
   const settings = await getSettings(q);
   // Overflow: unassigned past the queue's limit moves to its overflow queue (once).
   const over = await many(
@@ -255,5 +285,8 @@ export async function workforceTick(q, { now = new Date(), notify, event, autoAs
       idled++;
     }
   }
-  return { overflowed: over.length, alerted, idled };
+  // Refill: hand waiting conversations to anyone Available with room (someone closed one,
+  // came back, or had their limit raised since the conversation arrived).
+  const refilled = assignWaiting ? await assignWaiting(q) : 0;
+  return { overflowed: over.length, alerted, idled, refilled };
 }

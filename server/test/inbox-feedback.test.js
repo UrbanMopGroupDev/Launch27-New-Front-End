@@ -17,7 +17,12 @@ describe('personalization variables', () => {
     assert.equal(templateKey('my_first_name'), 'my_first_name');
     assert.equal(templateKey('agent.firstName'), 'my_first_name');
     assert.equal(templateKey('user.name'), 'my_name');
-    for (const w of ['eta', 'next_booking', 'customer.email', 'booking.date', '']) assert.equal(templateKey(w), null, w);
+    for (const w of ['eta', 'customer.email', '']) assert.equal(templateKey(w), null, w);
+    // The booking's date and time are filled in the reply box; the server has no booking, so it never sends them raw.
+    assert.equal(templateKey('next_booking'), 'booking');
+    assert.equal(templateKey('booking.date'), 'booking_date');
+    assert.equal(templateKey('booking_time'), 'booking_time');
+    assert.deepEqual(fillTemplate('See you {{booking_date}}', templateVars({ contactName: 'Ada' })).unknown, ['{{booking_date}}']);
   });
 
   test('each recipient gets their own name; someone with no name on file is "there"', () => {
@@ -162,7 +167,7 @@ describe('Ops Portal feedback: service', () => {
     const call2 = await db.tx((q) => svc.logCall(q, agent, { call_id: 'fb-2', direction: 'outbound', from: '613-691-9880', to: '613-555-0206', result: 'no_answer', started_at: at(6).toISOString() }, { lookup: { name: 'Jessica Major', roles: ['customer'], l27_customer_id: 702, identities: [] } }));
     assert.equal(Number((await conv(call2.conversationId)).contact_id), Number(theirs));
     assert.equal(Number((await conv(texted.conversationId)).contact_id), Number(theirs), 'their text moved with them');
-    assert.match((await db.query('SELECT body FROM messages WHERE id = $1', [call2.messageId])).rows[0].body, /^Outbound call to Jessica Major, /);
+    assert.equal((await conv(call2.conversationId)).last_preview, 'Outbound call to Jessica Major, no answer');
     // A contact someone named is left as it is.
     const named = await ingest({ channel: 'sms', from: '613-555-0207', to: UM.smsOttawa, body: 'Hello', at: t0 });
     const nid = (await conv(named.conversationId)).contact_id;

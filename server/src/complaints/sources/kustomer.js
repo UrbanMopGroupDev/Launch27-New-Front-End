@@ -27,13 +27,24 @@ async function errorDetail(res) {
   return text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]').replace(/\+?\d[\d\s().-]{8,}\d/g, '[phone]').slice(0, 300) || null;
 }
 
+// The one POST this client makes: Kustomer's searches (POST /v1/<object>/search) only read,
+// but take their query as a body. Any other path is refused here, so the client still cannot
+// change anything in Kustomer.
+const SEARCH_PATH = /^\/v1\/[a-z]+\/search$/;
+export const isSearchPath = (pathname) => SEARCH_PATH.test(pathname);
+
 export function createKustomerClient({ apiKey, fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), baseUrl = BASE }) {
   // pathOrLink may already carry a query string (a JSON:API links.next).
-  async function get(pathOrLink, query = {}) {
+  const get = (pathOrLink, query = {}) => send('GET', pathOrLink, query);
+  /** A Kustomer search: read-only, its criteria in the body. pathOrLink may be a links.next. */
+  const search = (pathOrLink, body, query = {}) => send('POST', pathOrLink, query, body);
+  async function send(method, pathOrLink, query = {}, body = undefined) {
     const u = new URL(pathOrLink, baseUrl);
     for (const [k, v] of Object.entries(query)) if (v != null && v !== '') u.searchParams.set(k, String(v));
+    if (method !== 'GET' && !isSearchPath(u.pathname)) throw new KustomerError(400, `Refused: only Kustomer searches may be POSTed (${u.pathname})`);
     for (let attempt = 0; ; attempt++) {
-      const res = await fetchImpl(u.toString(), { method: 'GET', headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
+      const headers = { authorization: `Bearer ${apiKey}`, accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) };
+      const res = await fetchImpl(u.toString(), { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(30_000) });
       if (res.status === 429 && attempt < 5) {
         await sleep(Math.min(60, Number(res.headers.get('retry-after')) || 2 ** attempt) * 1000);
         continue;
@@ -59,7 +70,7 @@ export function createKustomerClient({ apiKey, fetchImpl = fetch, sleep = (ms) =
       body = await get(body.links.next);
     }
   }
-  return { get, pages };
+  return { get, search, pages };
 }
 
 // The request shapes we try for "all objects of this klass", in order; the first Kustomer

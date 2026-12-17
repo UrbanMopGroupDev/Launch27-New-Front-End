@@ -53,7 +53,8 @@ describe('booking changes: what one write was, in words', () => {
     assert.equal(d('POST', '/v1/staff/bookings/700/complete').what, 'Marked complete');
     assert.equal(d('POST', '/v1/staff/bookings/700/future', edit()).what, 'Booking edited (this and the rest of the series)');
     assert.equal(d('PUT', '/v1/staff/bookings/700', edit({ is_mass_update: true })).what, 'Booking edited (this and the rest of the series)');
-    assert.equal(d('PUT', '/v1/staff/bookings/700/tip', { tip: 5 }).what, 'Tip changed');
+    assert.deepEqual(d('PUT', '/v1/staff/bookings/700/tip', { tip: 5 }), { kind: 'charge', what: 'Tip set', changes: [{ field: 'Tip', to: '$5.00' }] });
+    assert.deepEqual(d('PUT', '/v1/staff/bookings/700/tip', { tip: 0 }), { kind: 'charge', what: 'Tip removed', changes: [{ field: 'Tip', to: '$0.00' }] });
     assert.equal(d('POST', '/v1/staff/bookings/700/something_new').what, 'Change sent to Launch27 (POST something_new)');
   });
 });
@@ -114,8 +115,8 @@ describe('booking changes: the list for one booking', () => {
       [at('2026-12-10T15:30:00Z'), 'platform', 'Kim Example', 'Booking edited', 'blocked'],
       [at('2026-12-10T15:00:00Z'), 'platform', 'Kim Example', 'Booking edited', 'done'],
     ]);
-    // Launch27's own Changes list is not read: said plainly, never made up.
-    assert.deepEqual(l27, { available: false, why: 'not_recorded' });
+    // Launch27's own Changes list is read by the page with the person's own login.
+    assert.deepEqual(l27, { available: true, read_by: 'browser' });
   });
 
   test('an edit is compared with the last one Launch27 took, not with one that was never sent', async () => {
@@ -193,7 +194,7 @@ describe('/api/bookings/:id/changes', () => {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.deepEqual(body.events.map((e) => [e.what, e.changes]), [['Booking cancelled', [{ field: 'Reason', to: 'Away' }]]]);
-    assert.equal(body.launch27_history.available, false);
+    assert.equal(body.launch27_history.available, true);
     assert.equal((await fetch(`${base}/api/bookings/abc/changes`, { headers: { cookie } })).status, 400);
     assert.deepEqual(outbound.slice(before), []);
   });

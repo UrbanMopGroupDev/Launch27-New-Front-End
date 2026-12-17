@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { configErrors, loadConfig, resolveAppEnv } from '../src/config.js';
 import { openDb } from '../src/db/index.js';
-import { loadMigrations, migrationStatus, runMigrations, splitStatements } from '../src/db/migrate.js';
+import { REPLACED, loadMigrations, migrationStatus, runMigrations, splitStatements } from '../src/db/migrate.js';
 import { createApp } from '../src/app.js';
 import { SessionStore } from '../src/sessions.js';
 import { createLogger, redact } from '../src/log.js';
@@ -80,6 +80,41 @@ describe('migrations', () => {
     await runMigrations(db, { migrations });
     const edited = migrations.map((m, i) => (i === 0 ? { ...m, checksum: 'different' } : m));
     await assert.rejects(runMigrations(db, { migrations: edited }), /were edited/);
+    await db.close();
+  });
+
+  // Applied migrations are recorded by number: two files with one number (e.g. one added on
+  // develop and one on a hotfix to main) can't both apply, and stop every deploy.
+  test('every migration has its own number', () => {
+    const seen = new Map();
+    for (const m of loadMigrations()) {
+      assert.ok(!seen.has(m.version), `${m.name} and ${seen.get(m.version)} share number ${m.version}: give the one not yet in production the next free number`);
+      seen.set(m.version, m.name);
+    }
+  });
+
+  test('a migration recorded under a replaced name moves to the file that replaces it (same SQL only)', async () => {
+    const db = await openDb({ migrate: false });
+    const migrations = loadMigrations();
+    await runMigrations(db, { migrations });
+    const { checksum } = REPLACED['0063_complaint_delete'];
+    // As the dev database has it: develop's complaint delete recorded as 0063, no 0063_kustomer_cutover, no 0071.
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0063', '0071')");
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0063', '0063_complaint_delete', $1)", [checksum]);
+    await runMigrations(db, { migrations });
+    const rows = (await db.query("SELECT version, name FROM schema_migrations WHERE version IN ('0063', '0071') ORDER BY version")).rows;
+    assert.deepEqual(rows.map((r) => r.name), ['0063_kustomer_cutover', '0071_complaint_records_deleted']);
+    assert.ok((await migrationStatus(db)).every((s) => s.state === 'applied'));
+    // A different file under the old name is left alone (and reads as edited).
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0063', '0071')");
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0063', '0063_complaint_delete', 'other')");
+    await assert.rejects(runMigrations(db, { migrations }), /were edited/);
+    // As the dev database has it once develop also got 0071: both recorded. The old record goes.
+    const replacement = migrations.find((m) => m.name === '0071_complaint_records_deleted');
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0063', '0071')");
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0063', '0063_complaint_delete', $1), ('0071', $2, $3)", [checksum, replacement.name, replacement.checksum]);
+    assert.deepEqual(await runMigrations(db, { migrations }), ['0063_kustomer_cutover']);
+    assert.ok((await migrationStatus(db)).every((s) => s.state === 'applied'));
     await db.close();
   });
 

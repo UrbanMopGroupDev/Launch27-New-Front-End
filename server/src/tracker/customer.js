@@ -133,18 +133,31 @@ export function buildCustomerProfile({ record, complaints, visits = null, today,
   given.total_mia = Math.round(given.total_mia);
 
   // Cleaner pattern: does it keep being the same cleaner?
+  // A complaint about two cleaners counts once for each of them.
+  const cleanersOf = (c) => {
+    const list = Array.isArray(c.cleaners) && c.cleaners.length ? c.cleaners : [{ id: c.cleaner_id, name: c.cleaner_name }];
+    const seen = new Map();
+    for (const x of list) {
+      const k = x.id ? `id:${x.id}` : nameKey(x.name) ? `n:${nameKey(x.name)}` : null;
+      if (k && !seen.has(k)) seen.set(k, x.name);
+    }
+    return seen;
+  };
   const byCleaner = new Map();
+  let withCleaner = 0;
   for (const c of all) {
-    const k = c.cleaner_id ? `id:${c.cleaner_id}` : nameKey(c.cleaner_name) ? `n:${nameKey(c.cleaner_name)}` : null;
-    if (!k) continue;
-    const e = byCleaner.get(k) || { name: c.cleaner_name, n: 0 };
-    e.n++;
-    byCleaner.set(k, e);
+    const mine = cleanersOf(c);
+    if (mine.size) withCleaner++;
+    for (const [k, name] of mine) {
+      const e = byCleaner.get(k) || { name, n: 0 };
+      e.n++;
+      byCleaner.set(k, e);
+    }
   }
-  const cleaners = [...byCleaner.values()].sort((a, b) => b.n - a.n);
-  const thisKey = record.cleaner_id ? `id:${record.cleaner_id}` : nameKey(record.cleaner_name) ? `n:${nameKey(record.cleaner_name)}` : null;
-  const sameAsBefore = thisKey ? (byCleaner.get(thisKey)?.n || 0) - 1 : 0;
-  const withCleaner = cleaners.reduce((s, c) => s + c.n, 0);
+  // Only one complaint names anyone: that is one visit's crew (all of them shown), not a pattern.
+  const only = withCleaner === 1 ? all.map(cleanersOf).find((m) => m.size) : null;
+  const cleaners = only ? [{ name: [...only.values()].join(', '), n: 1 }] : [...byCleaner.values()].sort((a, b) => b.n - a.n);
+  const sameAsBefore = Math.max(0, ...[...cleanersOf(record).keys()].map((k) => (byCleaner.get(k)?.n || 0) - 1));
   const pattern = !withCleaner ? null : cleaners[0].n >= 2 && cleaners[0].n / withCleaner >= 0.5 ? 'same_cleaner' : cleaners.length >= 2 ? 'different_cleaners' : 'one';
 
   // Still with us after past complaints?

@@ -16,8 +16,9 @@ export const OUR_MOVE: { status: string; label: string }[] = [
   { status: 'Complaint Resolved | For Internal Investigation', label: 'The client is sorted, we are still investigating' },
 ];
 
-type Values = Record<string, string | number | null | undefined>;
-const filled = (v: unknown) => v !== null && v !== undefined && String(v).trim() !== '';
+// A complaint's fields; cleaners is a list (several cleaners on one complaint).
+type Values = Record<string, string | number | null | undefined | readonly unknown[]>;
+const filled = (v: unknown) => (Array.isArray(v) ? v.length > 0 : v !== null && v !== undefined && String(v).trim() !== '');
 
 /** A typed cost as a number: null when empty, NaN when it isn't an amount. */
 export function amountOf(v: unknown): number | null {

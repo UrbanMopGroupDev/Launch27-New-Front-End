@@ -12,6 +12,7 @@ import { FreqPill } from '../schedule/ui';
 import { AvailabilityCalendar } from '../schedule/AvailabilityCalendar';
 import type { Contact } from './api';
 import { ConversationHistory } from './Customer360';
+import { CleanerHome } from './CleanerHome';
 import { displayIdentity } from './util';
 
 type Tracking = { enroute_started_at?: string | null; checkin_at?: string | null; checkout_at?: string | null };
@@ -110,6 +111,7 @@ function InactiveProfile({ tid, contact, onText, onEmail, editContact, report }:
       <section className="card pn-card">
         <PinnedNotes teamId={tid} who={name.split(' ')[0]} />
       </section>
+      <CleanerHome tid={tid} name={name} />
       {contact && (
         <section className="card cp-card">
           <div className="cp-card-head"><h2>Messages with {name.split(' ')[0]}</h2></div>
@@ -190,6 +192,7 @@ export function CleanerProfile({ tid, contact, onText, onEmail, editContact }: {
           )}
         </div>
         <aside className="cp-side">
+          <CleanerHome tid={c.id} name={c.name} />
           <HoursCard p={p} />
           {p.rules.length > 0 && (
             <section className="card cp-card">

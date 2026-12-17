@@ -6,6 +6,7 @@ import { createAdjustments } from './tracker/adjustments.js';
 import { createInboxRouter } from './inbox/api.js';
 import { tokenMatches } from './qa/service.js';
 import { guardConnectors } from './inbox/channels.js';
+import { SEND_HOLD_MS, createOutbox } from './inbox/outbox.js';
 import { createL27Client } from './inbox/lookup.js';
 import { createLogger, requestLogger } from './log.js';
 import { migrationStatus } from './db/migrate.js';
@@ -20,7 +21,7 @@ const FORWARD_HEADERS = ['accept', 'content-type'];
 
 export function createApp(
   config,
-  { fetchImpl = fetch, sessions = new SessionStore({ secret: config.sessionSecret }), db = null, connectors = {}, log = createLogger({ level: 'warn' }), jobs = null, qa = {}, segments = null, schedule = null, reports = null, lateAlerts = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null } = {},
+  { fetchImpl = fetch, sessions = new SessionStore({ secret: config.sessionSecret }), db = null, connectors = {}, log = createLogger({ level: 'warn' }), jobs = null, qa = {}, segments = null, schedule = null, reports = null, lateAlerts = null, writes = null, commercial = null, placement = null, commercialPlan = null, complaints = null, smsProviders = {}, kustomerMigration = null, kpi = null, tracker = null, adjustments = null, sendHoldMs = SEND_HOLD_MS, startOutbox = false } = {},
 ) {
   const app = express();
   // Behind Railway's (or any) HTTPS proxy: trust X-Forwarded-* so secure cookies work.
@@ -260,7 +261,13 @@ export function createApp(
   // The support workspace (conversations, contacts, routing). Needs a database.
   if (db) {
     const l27 = createL27Client({ baseUrl: config.l27BaseUrl, fetchImpl });
-    app.use('/api', createInboxRouter({ db, sessions, cookieName: COOKIE, config, l27, connectors: guardConnectors(connectors, config.notificationsMode), log, qa, segments, schedule, reports, lateAlerts, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker: tracker || createTracker({ db, config, fetchImpl, log, complaints, reports, connectors }), adjustments: adjustments || createAdjustments({ db, config, fetchImpl, log }) }));
+    const guarded = guardConnectors(connectors, config.notificationsMode);
+    // Undo send (docs/inbox-undo-send.md): every email and text waits 60 s; the outbox sends it when its time is up.
+    // The server (index.js) starts it; tests run it themselves (app.locals.outbox.release).
+    const outbox = createOutbox({ db, connectors: guarded, log: (lvl, msg, f) => log(lvl, msg, f) });
+    app.locals.outbox = outbox;
+    if (startOutbox) outbox.start();
+    app.use('/api', createInboxRouter({ db, sessions, cookieName: COOKIE, config, l27, connectors: guarded, sendHoldMs, log, qa, segments, schedule, reports, lateAlerts, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker: tracker || createTracker({ db, config, fetchImpl, log, complaints, reports, connectors }), adjustments: adjustments || createAdjustments({ db, config, fetchImpl, log }) }));
   }
 
   // Last-resort error handler: log it (without personal data), answer generically.

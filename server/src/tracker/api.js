@@ -10,7 +10,8 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
       try {
         await fn(req, res);
       } catch (err) {
-        if (err.status) return res.status(err.status).json({ error: err.message });
+        // fix: what an admin changes when the cause is outside the portal (e.g. the Sheets API off).
+        if (err.status) return res.status(err.status).json({ error: err.message, ...(err.fix ? { fix: err.fix } : {}) });
         throw err;
       }
     });
@@ -22,13 +23,31 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
   // Launch27's cleaners, read with the signed-in user's session (cached by the client).
   const teamsFor = (req) => (l27?.teams && req.bearer ? () => l27.teams(req.bearer) : null);
   // A cleaner picked by id: the name stored is Launch27's, never one sent by the browser.
+  // Several cleaners come as `cleaners`: [{ id }] for a Launch27 cleaner, [{ name }] for a name
+  // typed in that nobody linked yet.
   async function withCleaner(req, body) {
-    if (body.cleaner_id === undefined || body.cleaner_id === null || body.cleaner_id === '') return body;
-    const teams = teamsFor(req);
-    if (!teams) throw Object.assign(new Error('Launch27 cleaners are not available right now'), { status: 503 });
-    const t = (await teams()).find((x) => Number(x.id) === Number(body.cleaner_id));
-    if (!t) throw Object.assign(new Error('Cleaner: not found in Launch27'), { status: 400 });
-    return { ...body, cleaner_id: Number(t.id), cleaner_name: cleanerTitle(t) };
+    const picked = Array.isArray(body.cleaners);
+    if (body.cleaners !== undefined && body.cleaners !== null && !picked) throw Object.assign(new Error('Cleaner: send a list'), { status: 400 });
+    const single = !picked && !(body.cleaner_id === undefined || body.cleaner_id === null || body.cleaner_id === '');
+    const needsTeams = single || (picked && body.cleaners.some((c) => c?.id != null && c.id !== ''));
+    if (!picked && !single) return body;
+    let list = [];
+    if (needsTeams) {
+      const teams = teamsFor(req);
+      if (!teams) throw Object.assign(new Error('Launch27 cleaners are not available right now'), { status: 503 });
+      list = await teams();
+    }
+    const find = (id) => {
+      const t = list.find((x) => Number(x.id) === Number(id));
+      if (!t) throw Object.assign(new Error('Cleaner: not found in Launch27'), { status: 400 });
+      return { id: Number(t.id), name: cleanerTitle(t) };
+    };
+    if (single) {
+      const t = find(body.cleaner_id);
+      return { ...body, cleaner_id: t.id, cleaner_name: t.name };
+    }
+    const { cleaner_id: _id, cleaner_name: _name, ...rest } = body;
+    return { ...rest, cleaners: body.cleaners.map((c) => (c?.id != null && c.id !== '' ? find(c.id) : { id: null, name: String(c?.name ?? '') })) };
   }
   const found = (res, value) => (value ? res.json(value) : res.status(404).json({ error: 'Not found' }));
 
@@ -53,10 +72,10 @@ export function registerTrackerRoutes(r, { tracker, adjustments, needRole, wrap,
     r.get('/tracker/complaints/:id/customer', h(async (req, res) => found(res, await tracker.customerProfile(id(req)))));
     r.get('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.get(id(req)))));
     r.patch('/tracker/complaints/:id', h(async (req, res) => found(res, await tracker.patch(req.user, id(req), await withCleaner(req, req.body || {})))));
+    r.post('/tracker/complaints/:id/comments', h(async (req, res) => res.status(201).json(await tracker.comment(req.user, id(req), req.body?.body))));
     // Delete a complaint made by mistake, and restore it (the person who deleted it, or a lead).
     r.delete('/tracker/complaints/:id', h(async (req, res) => res.json(await tracker.remove(req.user, id(req)))));
     r.post('/tracker/complaints/:id/restore', h(async (req, res) => found(res, await tracker.restore(req.user, id(req)))));
-    r.post('/tracker/complaints/:id/comments', h(async (req, res) => res.status(201).json(await tracker.comment(req.user, id(req), req.body?.body))));
     r.get('/tracker/conversations/:id', h(async (req, res) => res.json({ complaints: await tracker.forConversation(id(req)), positive: await tracker.positiveFor(id(req)) })));
     r.get('/tracker/contacts/:id/complaints', h(async (req, res) => res.json(await tracker.forContact(id(req)))));
     r.get('/tracker/positive-feedback', h(async (req, res) => res.json(await tracker.positiveList())));

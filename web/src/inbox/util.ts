@@ -58,11 +58,15 @@ export function firstName(contact?: Pick<Contact, 'name'> | null) {
 const THEIRS = ['customer', 'cleaner', 'contact', 'recipient', 'client', 'person', 'team'];
 const MINE = ['my', 'me', 'agent', 'user', 'currentuser', 'sender', 'author'];
 const FIELD: Record<string, string> = { firstname: 'first_name', first: 'first_name', lastname: 'last_name', last: 'last_name', name: 'name', fullname: 'name', displayname: 'name' };
+// The booking the conversation is about (else the person's next one): filled in the reply box,
+// where the booking is known; the server sends nothing still in {{ }}.
+const BOOKING: Record<string, string> = { booking: 'booking', nextbooking: 'booking', bookingdate: 'booking_date', nextbookingdate: 'booking_date', appointmentdate: 'booking_date', visitdate: 'booking_date', bookingtime: 'booking_time', nextbookingtime: 'booking_time', appointmenttime: 'booking_time', visittime: 'booking_time' };
 
 /** The portal's name for a variable as written ("customer.firstName" -> "first_name"), or null. */
 export function templateKey(raw: string): string | null {
   const k = String(raw || '').toLowerCase().replace(/[^a-z]/g, '');
   if (FIELD[k]) return FIELD[k];
+  if (BOOKING[k]) return BOOKING[k];
   for (const p of MINE) if (k.startsWith(p) && FIELD[k.slice(p.length)]) return `my_${FIELD[k.slice(p.length)]}`;
   for (const p of THEIRS) if (k.startsWith(p) && FIELD[k.slice(p.length)]) return FIELD[k.slice(p.length)];
   return null;
@@ -129,6 +133,35 @@ export function displayIdentity(value?: string | null) {
   return m ? `(${m[1]}) ${m[2]}-${m[3]}` : value || '';
 }
 
+// The reply box starts as a one-line "Reply…" bar; opening or closing it is remembered for this
+// browser tab's session (sessionStorage), across conversations. Closing it never clears a draft.
+export const composerOpen = {
+  get(): boolean {
+    try {
+      return sessionStorage.getItem('composer:open') === '1';
+    } catch {
+      return false;
+    }
+  },
+  set(open: boolean) {
+    try {
+      sessionStorage.setItem('composer:open', open ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+/** What the collapsed bar says about an unsent draft: null when there is none. */
+export function draftSummary(text: string, files = 0, opener?: string | null): string | null {
+  const t = text.trim();
+  const written = t && !(opener && t === opener.trim()) ? t.replace(/\s+/g, ' ') : '';
+  if (!written && !files) return null;
+  const words = written.length > 70 ? `${written.slice(0, 70).trimEnd()}…` : written;
+  const extra = files ? `${files} file${files === 1 ? '' : 's'}` : '';
+  return [words, extra].filter(Boolean).join(' · ');
+}
+
 // localStorage can be missing or throw (private windows); drafts are a convenience only.
 export const drafts = {
   get(key: string) {
@@ -170,6 +203,17 @@ export function dayBucket(iso?: string | null, now = Date.now()): string {
   return new Date(iso).toLocaleDateString('en-CA', { timeZone: TIMEZONE, month: 'long', year: 'numeric' });
 }
 
+// A row in the work list: its subject on a line of its own and the latest message under it, so a
+// long subject (Kustomer names a text conversation after its first message) never hides the
+// latest reply. The subject is left out when it only repeats the start of that message.
+export function rowLines(subject?: string | null, preview?: string | null): { subject: string | null; preview: string } {
+  const flat = (v?: string | null) => String(v || '').replace(/\s+/g, ' ').trim();
+  const s = flat(subject).replace(/(\.{3}|…)$/, '').trim();
+  const p = flat(preview);
+  const repeats = !!s && p.toLowerCase().startsWith(s.toLowerCase());
+  return { subject: s && !repeats ? flat(subject) : null, preview: p };
+}
+
 // Short timestamp on a row: "2:15 p.m." today, "Mon 2:15 p.m." this week, "Oct 3" before that.
 export function rowTime(iso?: string | null, now = Date.now()): string {
   if (!iso) return '';
@@ -177,6 +221,24 @@ export function rowTime(iso?: string | null, now = Date.now()): string {
   const opts: Intl.DateTimeFormatOptions =
     diff <= 0 ? { hour: 'numeric', minute: '2-digit' } : diff < 7 ? { weekday: 'short', hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric' };
   return new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, ...opts });
+}
+
+// Exact time on a line of a conversation's history: "8:43 p.m." today, "Dec 13, 8:43 p.m." before
+// that, with the year once it isn't this year.
+export function exactTime(iso?: string | null, now = Date.now()): string {
+  if (!iso) return '';
+  const t = new Date(iso);
+  const year = (d: Date | number) => new Date(d).toLocaleDateString('en-CA', { timeZone: TIMEZONE, year: 'numeric' });
+  const opts: Intl.DateTimeFormatOptions =
+    dayKey(t.getTime()) === dayKey(now)
+      ? { hour: 'numeric', minute: '2-digit' }
+      : { month: 'short', day: 'numeric', ...(year(t) === year(now) ? {} : { year: 'numeric' }), hour: 'numeric', minute: '2-digit' };
+  return t.toLocaleString('en-CA', { timeZone: TIMEZONE, ...opts });
+}
+
+// The same moment in full, for the hover text: "Sunday, December 13, 2026 at 8:43 p.m."
+export function fullTime(iso?: string | null): string {
+  return iso ? new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, dateStyle: 'full', timeStyle: 'short' }) : '';
 }
 
 export type Since = '' | 'today' | '7d' | '30d';
@@ -212,13 +274,137 @@ export const prefs = {
   },
 };
 
-// "Monday, December 14, 2026 at 4:01 p.m.": a full date and time, for a tooltip.
-export function fullTime(iso?: string | null): string {
-  return iso ? new Date(iso).toLocaleString('en-CA', { timeZone: TIMEZONE, dateStyle: 'full', timeStyle: 'short' }) : '';
-}
-
 /** Who may change an internal note after it was added (the server checks the same): its author, supervisors and admins. */
 export function canEditNote(user: { id: number; role: string } | null | undefined, note: { author_id: number | null; kind: string }): boolean {
   if (!user || note.kind !== 'note') return false;
   return user.role === 'supervisor' || user.role === 'admin' || (note.author_id != null && Number(note.author_id) === Number(user.id));
+}
+
+// Notification emails (Launch27 and other booking systems) are laid out with tables and spacer
+// rows; as text they arrive with runs of empty lines, lines of spaces and invisible characters,
+// which filled the thread with blank space. Shown here without them: one empty line between
+// paragraphs at most. (The server tidies new emails the same way; this covers ones already in.)
+const INVISIBLE = /[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u206a-\u206f\u3164\ufeff\uffa0]|\u034f|\u17b4|\u17b5/g;
+export function tidyEmailText(text: string | null | undefined): string {
+  return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/&(zwnj|zwj|shy|#8203|#847|#x200b|#x200c|#xad);/gi, '')
+    .replace(INVISIBLE, '')
+    .replace(/[ \t\u00a0]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// The Done pop-up's who / reason / outcome, remembered on this computer per person, so closing
+// one cleaner availability change after another doesn't mean picking the same three each time.
+// Notes and cancellation reasons are never carried over: they belong to one ticket.
+export interface LastDisposition { audience?: string; reason?: string; outcome?: string }
+export const REPEAT_REASONS = ['Cleaner availability'];
+export const lastDisposition = {
+  get(userId: number | undefined): LastDisposition | null {
+    if (!userId) return null;
+    try {
+      const v = JSON.parse(localStorage.getItem(`inbox:lastDisposition:${userId}`) || 'null');
+      return v && typeof v === 'object' ? { audience: v.audience || undefined, reason: v.reason || undefined, outcome: v.outcome || undefined } : null;
+    } catch {
+      return null;
+    }
+  },
+  set(userId: number | undefined, d: LastDisposition) {
+    if (!userId) return;
+    try {
+      localStorage.setItem(`inbox:lastDisposition:${userId}`, JSON.stringify({ audience: d.audience, reason: d.reason, outcome: d.outcome }));
+    } catch {
+      /* not remembered */
+    }
+  },
+};
+/**
+ * What the Done pop-up starts with for a ticket. Fresh every time (who guessed from the person),
+ * except straight after a repeated kind of close, such as a cleaner availability change: then
+ * the last who / reason / outcome are filled in, when they fit this person.
+ */
+export function startingDisposition(roles: string[], last: LastDisposition | null): { audience?: string; reason?: string; outcome?: string; carried: boolean } {
+  const guess = roles.includes('cleaner') ? 'Cleaner' : roles.includes('applicant') ? 'Applicant' : roles.includes('customer') ? 'Customer' : undefined;
+  const fits = !!last?.reason && REPEAT_REASONS.includes(last.reason) && (!guess || !last.audience || last.audience === guess);
+  if (fits) return { audience: last!.audience || guess, reason: last!.reason, outcome: last!.outcome, carried: true };
+  return { audience: guess, carried: false };
+}
+
+
+// Email formatting in the reply box. The box stays plain text; the toolbar writes the marks the
+// server turns into a formatted email (server/src/inbox/email/format.js): **bold**, *italic*,
+// [text](address), "- " bullets and "1. " numbered lines. Returns the new text and selection.
+export type EmailFormat = 'bold' | 'italic' | 'bullets' | 'numbers' | 'link';
+export function formatSelection(text: string, start: number, end: number, kind: EmailFormat, href?: string): { text: string; start: number; end: number } {
+  const before = text.slice(0, start);
+  const picked = text.slice(start, end);
+  const after = text.slice(end);
+  if (kind === 'bold' || kind === 'italic') {
+    const mark = kind === 'bold' ? '**' : '*';
+    // Pressed again on text already marked: the marks come off.
+    if (before.endsWith(mark) && after.startsWith(mark) && !(kind === 'italic' && (before.endsWith('**') || after.startsWith('**')))) {
+      return { text: before.slice(0, -mark.length) + picked + after.slice(mark.length), start: start - mark.length, end: end - mark.length };
+    }
+    // Spaces picked up by a double-click stay outside the marks.
+    const lead = /^\s*/.exec(picked)![0];
+    const trail = /\s*$/.exec(picked.slice(lead.length))![0];
+    const core = picked.slice(lead.length, picked.length - trail.length);
+    const word = core || (kind === 'bold' ? 'bold text' : 'italic text');
+    const s = before.length + lead.length + mark.length;
+    return { text: `${before}${lead}${mark}${word}${mark}${trail}${after}`, start: s, end: s + word.length };
+  }
+  if (kind === 'link') {
+    if (!href) return { text, start, end };
+    const label = picked.trim() || href.replace(/^(https?:\/\/|mailto:|tel:)/, '');
+    const out = `[${label}](${href})`;
+    return { text: before + out + after, start: start + out.length, end: start + out.length };
+  }
+  // Lists work on whole lines: every line the selection touches.
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+  const nl = text.indexOf('\n', Math.max(end - (end > start && text[end - 1] === '\n' ? 1 : 0), start));
+  const lineEnd = nl === -1 ? text.length : nl;
+  const lines = text.slice(lineStart, lineEnd).split('\n');
+  const BULLET = /^\s*[-*•]\s+/;
+  const NUMBER = /^\s*\d{1,3}[.)]\s+/;
+  const re = kind === 'bullets' ? BULLET : NUMBER;
+  const all = lines.filter((l) => l.trim()).every((l) => re.test(l)) && lines.some((l) => l.trim());
+  let n = 0;
+  const next = lines.map((l) => {
+    const bare = l.replace(BULLET, '').replace(NUMBER, '');
+    if (all) return bare; // pressed again: the list comes off
+    if (!l.trim() && lines.length > 1) return l;
+    n += 1;
+    return kind === 'bullets' ? `- ${bare}` : `${n}. ${bare}`;
+  });
+  const block = next.join('\n');
+  return { text: text.slice(0, lineStart) + block + text.slice(lineEnd), start: lineStart + block.length, end: lineStart + block.length };
+}
+
+/** A link typed into the email toolbar, as an address the server keeps as a link (else null). */
+export function linkAddress(typed: string): string | null {
+  const s = typed.trim();
+  if (/^(https?:\/\/|mailto:|tel:)\S+$/i.test(s)) return s;
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return `mailto:${s}`;
+  if (/^\+?[\d\s().-]{7,}$/.test(s)) return `tel:${s.replace(/[^\d+]/g, '')}`;
+  if (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(s)) return `https://${s}`;
+  return null;
+}
+
+// Pictures on an internal note: the kinds the server takes (it checks the bytes too), up to 6 of 5 MB.
+export const NOTE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+export const NOTE_IMAGES_MAX = 6;
+export const NOTE_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Which of these files can go on a note (already holding `have`), and what to say about the rest. */
+export function pickNoteImages(files: File[], have: number): { images: File[]; note: string | null } {
+  const stamp = () => new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ');
+  const left: string[] = [];
+  const images: File[] = [];
+  for (const f of files) {
+    if (!NOTE_IMAGE_TYPES.includes(f.type)) left.push(`${f.name} isn't a picture (PNG, JPEG, GIF or WebP)`);
+    else if (f.size > NOTE_IMAGE_BYTES) left.push(`${f.name} is over 5 MB`);
+    else if (have + images.length >= NOTE_IMAGES_MAX) left.push(`a note holds up to ${NOTE_IMAGES_MAX} pictures`);
+    else images.push(f.name === 'image.png' ? new File([f], `Screenshot ${stamp()}.png`, { type: f.type }) : f);
+  }
+  return { images, note: left.length ? `Not added: ${[...new Set(left)].join('; ')}.` : null };
 }

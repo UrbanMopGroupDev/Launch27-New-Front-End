@@ -22,6 +22,7 @@ import { createCommercial } from './commercial/service.js';
 import { createWorkforce } from './commercial/workforce.js';
 import { createPlacement } from './placement/service.js';
 import { sandboxEmail, sandboxSms } from './inbox/channels.js';
+import { SEND_HOLD_MS } from './inbox/outbox.js';
 import { createGmailClient, createGmailConnector } from './inbox/email/gmail.js';
 import { createTwilioClient } from './inbox/sms/twilio.js';
 import { createTwilioChannel } from './inbox/sms/twilio-channel.js';
@@ -173,6 +174,9 @@ const trackerTeams = async () => {
   return bearer ? migrationL27.teams(bearer) : null;
 };
 const adjustments = createAdjustments({ db, config, fetchImpl, log });
+// Production: try the pay adjustments sheet once at start-up, so a problem only an admin can fix
+// (the Google Sheets API off, the sheet not shared) is in the deploy log and on the form at once.
+adjustments.check().catch(() => {});
 const app = createApp(config, { db, sessions, fetchImpl, log, jobs, connectors, qa: { store: qaStore, sender: qaSender }, segments, schedule, reports, lateAlerts, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker, adjustments });
 if (config.sampleData && config.l27Mode === 'mock') {
   await loadSampleInbox(db, { fetchImpl, baseUrl: config.l27BaseUrl, log: (level, msg, fields) => log[level](msg, fields) }).catch((err) => log.error('sample inbox failed', { error: err.message }));
@@ -192,7 +196,7 @@ app.get('*', (req, res, next) => {
 // Failures are logged and counted; /readyz reports the worker as failing after 5 in a row.
 const worker = setInterval(async () => {
   try {
-    await db.tx((q) => tick(q));
+    await db.tx((q) => tick(q, new Date(), { log }));
     emailSync?.maybeRun()?.catch((err) => log.error('email sync failed', { error: err.message }));
     for (const p of Object.values(smsProviders)) await p.tick();
     await sessions.purgeExpired();
@@ -217,8 +221,13 @@ const worker = setInterval(async () => {
 }, config.workerIntervalMs);
 worker.unref();
 
+// Undo send (docs/inbox-undo-send.md): held emails and texts go when their 60 seconds are up (checked every 2 s).
+// Held ones that came due while the server was down go now.
+if (!app.locals.outbox) throw new Error('The outbox for held messages did not start (no database?)');
+app.locals.outbox.start();
+
 const server = app.listen(config.port, () => {
-  log.info('server started', { port: config.port, l27: config.l27Mode, writes: config.allowWrites, notifications: config.notificationsMode, database: db.kind });
+  log.info('server started', { port: config.port, l27: config.l27Mode, writes: config.allowWrites, notifications: config.notificationsMode, database: db.kind, sendHold: `${SEND_HOLD_MS / 1000} s, undo on` });
 });
 
 // Railway sends SIGTERM before replacing a deployment: finish in-flight requests, close the pool.
@@ -226,6 +235,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
     log.info('shutting down', { signal });
     clearInterval(worker);
+    app.locals.outbox?.stop();
     server.close(() => db.close().finally(() => process.exit(0)));
     setTimeout(() => process.exit(0), 10_000).unref();
   });

@@ -61,6 +61,17 @@ cleaner and by person:
 | Customer Name | Contact, and through it the Launch27 customer (search by name, email or phone) | `contact_id`, `l27_customer_id` |
 | Case Opened By, CS Agent, Case Closed By, Manager Approval | Staff login | `<field>_user_id` |
 
+**Several cleaners on one complaint** (migration `0067_complaint_cleaners.sql`). Cleaner Name
+takes more than one cleaner, for a clean two or more were sent to: pick each from the list (on
+the complaint, and in **New complaint**), remove one with its ×; 6 at most. `cleaners` (jsonb)
+holds the list as `[{ id, name }]` when there are several; Cleaner Name is then every name
+joined with ", " (so the list, search and sort keep working) and `cleaner_id` the first linked
+one. One cleaner is stored as before. The API takes `cleaners: [{ id }]` (or `{ name }` for a
+name nobody linked) on create, change and bulk change, and still takes a single `cleaner_id`.
+The customer card's cleaner pattern counts such a complaint once for each of its cleaners.
+Cleaner reports and raise readiness are not changed by this: they count the complaint marked
+on a conversation, which has one cleaner.
+
 The name stays beside each id. Case Opened By is the login that makes the complaint; when the
 status becomes Closed, Case Closed By and Closed Date fill in (once; reclosing keeps the first).
 A name from Kustomer is matched when exactly one login (by name or email) or one Launch27 cleaner
@@ -136,8 +147,8 @@ complaint can't be changed or commented on until it is restored. Deleting doesn'
 and the Kustomer refresh leaves a deleted complaint deleted (it counts as edited here). Making a
 complaint from the same conversation again makes a new one. Every delete and restore is in the
 audit log. `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore`;
-the `deleted_at` / `deleted_by` columns come from migration 0071 (on develop they were already
-added by `0063_complaint_delete.sql`, so 0071 changes nothing here). With or without the guided
+the `deleted_at` / `deleted_by` columns come from migration 0071 (on the dev database they were already
+added by develop's old `0063_complaint_delete.sql`, so 0071 changed nothing there). With or without the guided
 tracker (it used to be guided only). Tests: `server/test/tracker-delete.test.js`.
 
 **From a conversation.** "Complaint" in the conversation toolbar opens the complaint already
@@ -183,7 +194,7 @@ the tracker is exactly as described above; nothing below applies.
 | Needed fields, view groups, guided views | `server/src/tracker/fields.js` (`CREATE_FIELDS`, `RESOLVE_FIELDS`, `VIEW_GROUPS`) |
 | Status rules | `server/src/tracker/service.js` |
 | Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
-| Table changes | `server/migrations/0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
+| Table changes | `server/migrations/0071_complaint_records_deleted.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
 | Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |
 
 **One status.** "Mark done" is gone. **Update status** asks one question:
@@ -242,6 +253,14 @@ Service Date, Cleaner Name (only when one cleaner did the visit), Frequency (whe
 the picklist's) and Location, never over something typed. The complaint shows what was filled
 and from which visit (`source_meta.prefilled`) until it is closed.
 
+**Delete.** (On with the switch off too, as in production; described above.) Anyone can delete a complaint, after a warning that names it ("Delete this
+complaint?" / Keep it / Delete complaint). A deleted complaint leaves every list, count, the
+customer's history, High complainers and the Inbox strip. It is kept in the database
+(`deleted_at`, `deleted_by`; nothing is purged) and listed under **Deleted (last 30 days)**,
+where the person who deleted it, a supervisor or an admin can **Restore** it for 30 days. A
+deleted complaint cannot be changed or commented on until it is restored. Both actions go in the
+audit log (`complaint.deleted`, `complaint.restored`).
+
 **Left menu.** The same saved views, grouped: In progress, Resolved, Follow-ups, Everything.
 
 **Not built yet.** Drafting Complaint Notes from the conversation or a call for the agent to
@@ -290,6 +309,24 @@ raw, so typed text can never run as a formula.
   the tab name in `PAY_ADJUSTMENTS_RANGE` doesn't exist. Until Dec 14 2026 every 403 and 404 read
   "share the sheet as Editor", including when the sheet was already shared. The daily read of the
   sheet logs the same reasons (`pay adjustments sync failed`).
+- **Google Sheets API turned off** (seen Dec 15 2026: "Google Sheets API has not been used in
+  project … or it is disabled"). The portal's Google service account (`GMAIL_SERVICE_ACCOUNT_JSON`,
+  the same one that reads the mailboxes) belongs to a Google Cloud project where only the Gmail API
+  is on. Nothing in the portal can fix this; an admin of that Cloud project does, once:
+  1. Google Cloud console, signed in as someone who manages the service account's project (the
+     project number is the one in the error; the form shows it under "For an admin").
+  2. APIs & Services › Library › **Google Sheets API** (`sheets.googleapis.com`) › **Enable**.
+  3. Wait a few minutes, then Submit again. No variable changes and no redeploy; the sheet's
+     sharing (Editor for the service account) stays as it is.
+  The form says this in one line, keeps what was typed, and shows the exact project, API and a link
+  to Google's page for it under **For an admin: what to turn on** (`sheetProblem` returns the fix
+  from Google's own answer: the project is the one Google names, never guessed). The submission is
+  recorded as failed in `pay_adjustment_submissions`.
+- **Checked at start-up** (production): the server reads one cell of the sheet when it starts. A
+  problem only an admin can fix is in the deploy log (`pay adjustments sheet: Submit will fail until
+  this is fixed`, with the project and link) and is shown on the form before anyone types. Once it
+  is fixed, the form clears within 5 minutes or on the next successful Submit
+  (`pay adjustments sheet: reachable again`).
 - Only production writes to the sheet (`PAY_ADJUSTMENTS_SHEET_ID`, `GMAIL_SERVICE_ACCOUNT_JSON`).
   In dev and QA a submission is recorded and marked as a test; Google is never called.
 - No approval workflow: "Approved by" is a typed name, as in Kustomer.

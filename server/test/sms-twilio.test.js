@@ -134,7 +134,8 @@ describe('Twilio SMS', () => {
     });
     await twilio.start();
     const router = createSmsRouter([twilio].map((p) => ({ name: p.provider, connector: p.connector, numbers: p.numbers })));
-    server = createApp(config, { db, fetchImpl: l27Fetch, connectors: { sms: router }, smsProviders: { twilio } }).listen(0);
+    // Sending at once: these tests are about sending itself; the 60 s hold has its own (inbox-undo-send.test.js).
+    server = createApp(config, { db, fetchImpl: l27Fetch, connectors: { sms: router }, smsProviders: { twilio }, sendHoldMs: 0 }).listen(0);
     base = `http://127.0.0.1:${server.address().port}`;
     admin = (await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@urbanmop.ca', password: 'x' }) })).headers.get('set-cookie').split(';')[0];
     await api('/api/me');
