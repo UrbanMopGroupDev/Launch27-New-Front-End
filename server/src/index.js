@@ -166,7 +166,7 @@ const kustomerMigration = createKustomerMigration({
 await kustomerMigration.recover();
 // Complaints tracker and Cleaner Adjustment form (the office's two Kustomer tools). Production
 // loads recent complaints from Kustomer on request; dev and QA get a few invented ones.
-const tracker = createTracker({ db, config, fetchImpl, log, complaints, reports, connectors });
+const tracker = createTracker({ db, config, fetchImpl, log, complaints, reports, connectors, classifier: createClassifier({ apiKey: config.anthropicApiKey, log }) });
 // Kustomer's complaints, kept in step every 15 minutes in production (read-only on Kustomer).
 const trackerBearer = createSyncBearer({ config, fetchImpl });
 const trackerTeams = async () => {
@@ -207,6 +207,7 @@ const worker = setInterval(async () => {
     await kpi.cancellations.pauseTick(localDate(Date.now())).catch((err) => log.error('pause reminders failed', { error: err.message }));
     complaints.maybeRun().catch((err) => log.error('complaints automatic update failed', { error: err.message }));
     tracker.maybeSync({ teams: trackerTeams });
+    tracker.kase.tick().catch((err) => log.error('complaint cases: tick failed', { error: err.message }));
     lateAlerts.maybeRun().catch((err) => log.error('late alerts failed', { error: err.message }));
     await reports.raiseDigest().catch((err) => log.error('monthly raise check failed', { error: err.message }));
     await placement.purge();

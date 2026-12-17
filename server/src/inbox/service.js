@@ -824,7 +824,8 @@ export async function signatureFor(q, user) {
 // holdMs: wait this long before it goes (docs/inbox-undo-send.md). The staff routes always pass the 60 s hold: the
 // message is saved as "scheduled" and the outbox sends it when the time is up, unless someone unsends it first.
 // 0 sends at once (this function's own tests).
-export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [] }, { connectors = {}, holdMs = 0, now = new Date() } = {}) {
+// signature false: the text is already signed (the complaint case's own client emails).
+export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [] }, { connectors = {}, holdMs = 0, now = new Date(), signature = true } = {}) {
   const typedText = body;
   const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [convId]);
   if (!conv) throw new InboxError(404, 'Conversation not found');
@@ -877,7 +878,7 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
   let html = null;
   let fromName = null;
   if (ch === 'email') {
-    const sig = (await signatureFor(q, user)).body.trim();
+    const sig = signature ? (await signatureFor(q, user)).body.trim() : '';
     // Bold, italic, links and lists from the composer's toolbar (email/format.js): formatted in
     // the HTML part, plain and readable in the text part and the timeline.
     const formatted = formatEmailBody(body.trimEnd());

@@ -274,7 +274,8 @@ describe('Complaint tracking, guided, over the API', () => {
 
     const db = await openDb();
     const mock = createMockLaunch27({ password: 'demo' });
-    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' });
+    // The guided tracker by itself: Complaint Case v2 (case-v2.test.js) builds on it and has its own rules.
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo', COMPLAINT_CASE_V2: '0' });
     const server = createApp(config, { db, fetchImpl: mock, log: quiet }).listen(0);
     await new Promise((r) => server.once('listening', r));
     try {
