@@ -700,8 +700,20 @@ export interface ChannelStatus {
   sms: { state: ChannelState; provider: string | null; providers: SmsProviderStatus[]; problems?: { provider: 'twilio' | null; problem: string }[] };
 }
 
+/** What a forward is asked to do: addresses as typed (comma separated), and a note on top. */
+export interface ForwardAsk {
+  to: string;
+  cc?: string;
+  bcc?: string;
+  note?: string;
+}
+
 export interface ForwardPreview {
   to: string[];
+  cc: string[];
+  /** Blind copies: each one is a separate email to that address, with bcc_note on top. */
+  bcc: string[];
+  bcc_note: string | null;
   from: string | null;
   subject: string;
   body: string;
@@ -857,8 +869,9 @@ export const inbox = {
   saveDraft: (id: number, text: string) => call<{ ok: true }>('PUT', `/conversations/${id}/draft`, { text }),
   bulkDone: (ids: number[], disposition?: Disposition) => call<{ done: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/done', { ids, disposition }),
   /** Forward one email to other addresses: the preview is exactly what would be sent. */
-  forwardPreview: (messageId: number, to: string, note?: string) => call<ForwardPreview>('POST', `/messages/${messageId}/forward/preview`, { to, note }),
-  forward: (messageId: number, body: { to: string; note?: string; idempotency_key?: string }) => call<{ event: Message; forward: { to: string[]; state: string; files_sent: string[]; files_left: string[] } }>('POST', `/messages/${messageId}/forward`, body),
+  forwardPreview: (messageId: number, body: ForwardAsk) => call<ForwardPreview>('POST', `/messages/${messageId}/forward/preview`, body),
+  forward: (messageId: number, body: ForwardAsk & { idempotency_key?: string }) =>
+    call<{ event: Message; forward: { to: string[]; cc: string[]; bcc: string[]; bcc_failed: { to: string; note: string }[]; state: string; files_sent: string[]; files_left: string[] } }>('POST', `/messages/${messageId}/forward`, body),
   personHistory: (id: number) => call<{ messages: Message[]; conversations: number }>('GET', `/conversations/${id}/history`),
   suggested: () => call<{ recent: SuggestedContact[]; frequent: SuggestedContact[] }>('GET', '/contacts/suggested'),
   addEvent: (id: number, text: string, meta: Record<string, unknown> = {}) => call<Message>('POST', `/conversations/${id}/events`, { text, meta }),

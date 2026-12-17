@@ -778,13 +778,18 @@ function FullEmail({ m }: { m: Message }) {
 // "Forward": send this one email on to someone else (sales@, a colleague), with a note on top.
 // What is shown under "This will be sent" is exactly what goes out. The conversation stays as
 // it is; a line on its timeline says who forwarded it to whom.
+// Cc is on the email everyone gets. Bcc stays private: each Bcc address gets a separate copy
+// addressed only to them, so the To and Cc people (and the other Bcc people) never see it.
 function ForwardEmail({ m }: { m: Message }) {
   const queryClient = useQueryClient();
   const meta = useMeta();
   const [open, setOpen] = useState(false);
   const [to, setTo] = useState('');
+  const [cc, setCc] = useState('');
+  const [bcc, setBcc] = useState('');
+  const [copies, setCopies] = useState(false);
   const [note, setNote] = useState('');
-  const [asked, setAsked] = useState({ to: '', note: '' });
+  const [asked, setAsked] = useState({ to: '', cc: '', bcc: '', note: '' });
   const [done, setDone] = useState<string | null>(null);
   const key = useRef('');
   useEffect(() => {
@@ -795,28 +800,42 @@ function ForwardEmail({ m }: { m: Message }) {
   }, [open]);
   // The preview follows what is typed, a moment after typing stops.
   useEffect(() => {
-    const t = setTimeout(() => setAsked({ to: to.trim(), note: note.trim() }), 400);
+    const t = setTimeout(() => setAsked({ to: to.trim(), cc: cc.trim(), bcc: bcc.trim(), note: note.trim() }), 400);
     return () => clearTimeout(t);
-  }, [to, note]);
+  }, [to, cc, bcc, note]);
   const ready = /\S+@\S+\.\S+/.test(asked.to);
-  const preview = useQuery({ queryKey: ['inbox', 'forward-preview', m.id, asked.to, asked.note], queryFn: () => inbox.forwardPreview(m.id, asked.to, asked.note), enabled: open && ready, retry: false });
+  const preview = useQuery({
+    queryKey: ['inbox', 'forward-preview', m.id, asked.to, asked.cc, asked.bcc, asked.note],
+    queryFn: () => inbox.forwardPreview(m.id, { to: asked.to, cc: asked.cc || undefined, bcc: asked.bcc || undefined, note: asked.note || undefined }),
+    enabled: open && ready,
+    retry: false,
+  });
   const send = useMutation({
-    mutationFn: () => inbox.forward(m.id, { to: to.trim(), note: note.trim() || undefined, idempotency_key: key.current }),
+    mutationFn: () => inbox.forward(m.id, { to: to.trim(), cc: cc.trim() || undefined, bcc: bcc.trim() || undefined, note: note.trim() || undefined, idempotency_key: key.current }),
     onSuccess: (r) => {
-      setDone(`Forwarded to ${r.forward.to.join(', ')}${r.forward.state === 'sandbox' ? ' (test environment: recorded, not sent)' : ''}.${r.forward.files_left.length ? ` Not included: ${r.forward.files_left.join(', ')}.` : ''}`);
+      const f = r.forward;
+      const failed = f.bcc_failed || [];
+      setDone(
+        `Forwarded to ${f.to.join(', ')}${f.cc?.length ? `, Cc ${f.cc.join(', ')}` : ''}${f.bcc?.length ? `, Bcc ${f.bcc.join(', ')}` : ''}${f.state === 'sandbox' ? ' (test environment: recorded, not sent)' : ''}.` +
+          `${f.files_left.length ? ` Not included: ${f.files_left.join(', ')}.` : ''}` +
+          `${failed.length ? ` The blind copy to ${failed.map((x) => x.to).join(', ')} didn't go out (${failed[0].note}); forward it to them again if they still need it.` : ''}`,
+      );
       queryClient.invalidateQueries({ queryKey: ['inbox'] });
     },
   });
   const start = () => {
     key.current = crypto.randomUUID();
     setTo('');
+    setCc('');
+    setBcc('');
+    setCopies(false);
     setNote('');
     setDone(null);
     send.reset();
     setOpen(true);
   };
   const shortcuts = meta.data?.forward_to || [];
-  const current = to.trim() === asked.to && note.trim() === asked.note;
+  const current = to.trim() === asked.to && cc.trim() === asked.cc && bcc.trim() === asked.bcc && note.trim() === asked.note;
   const sandbox = meta.data?.channels?.email?.state === 'sandbox';
   const add = (address: string) => setTo((cur) => (cur.toLowerCase().includes(address.toLowerCase()) ? cur : cur.trim() ? `${cur.trim().replace(/[,;]$/, '')}, ${address}` : address));
   return (
@@ -846,6 +865,21 @@ function ForwardEmail({ m }: { m: Message }) {
                     <span className="muted">Several addresses: separate them with commas.</span>
                   </div>
                 )}
+                {copies ? (
+                  <>
+                    <label className="forward-field">
+                      <span>Cc</span>
+                      <input type="text" inputMode="email" autoComplete="off" placeholder="Copy others: everyone sees these addresses" value={cc} onChange={(e) => setCc(e.target.value)} />
+                    </label>
+                    <label className="forward-field">
+                      <span>Bcc (private)</span>
+                      <input type="text" inputMode="email" autoComplete="off" placeholder="Blind copy: nobody else sees these addresses" value={bcc} onChange={(e) => setBcc(e.target.value)} />
+                      <span className="small muted forward-hint">Each Bcc address gets its own copy, so the people on To and Cc, and the other Bcc people, never see it.</span>
+                    </label>
+                  </>
+                ) : (
+                  <button type="button" className="link small forward-add-copies" onClick={() => setCopies(true)}>Add Cc or Bcc</button>
+                )}
                 <label className="forward-field">
                   <span>Note on top (optional)</span>
                   <textarea rows={2} maxLength={2000} placeholder="Why you're sending it, or what you need from them" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -853,10 +887,21 @@ function ForwardEmail({ m }: { m: Message }) {
                 {ready && preview.error && <div className="error small">{(preview.error as Error).message}</div>}
                 {ready && preview.data && (
                   <div className="forward-preview">
-                    <div className="small muted">This will be sent{preview.data.from ? ` from ${preview.data.from}` : ''} to {preview.data.to.join(', ')}:</div>
+                    <div className="small muted">
+                      This will be sent{preview.data.from ? ` from ${preview.data.from}` : ''} to {preview.data.to.join(', ')}
+                      {preview.data.cc?.length ? `, with a copy (Cc) to ${preview.data.cc.join(', ')}` : ''}:
+                    </div>
                     <div className="small"><b>{preview.data.subject}</b></div>
                     <div className="pre small">{preview.data.body}</div>
                     {preview.data.files.length > 0 && <div className="small muted">Files on this email, sent along when they can still be read from the mailbox: {preview.data.files.map((f) => f.filename).join(', ')}</div>}
+                    {preview.data.bcc?.length > 0 && (
+                      <div className="small forward-bcc">
+                        <div className="muted">
+                          Blind copies (Bcc), each sent on its own to {preview.data.bcc.join(', ')}. Nobody on To or Cc sees them. Each starts with this line, then the email above:
+                        </div>
+                        <div className="pre">{preview.data.bcc_note}</div>
+                      </div>
+                    )}
                   </div>
                 )}
                 {sandbox && <div className="small muted">Test environment: the forward is recorded here, not sent.</div>}
