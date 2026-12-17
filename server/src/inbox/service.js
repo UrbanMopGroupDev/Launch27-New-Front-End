@@ -6,7 +6,7 @@ import { addBusinessMinutes, URBANMOP_HOURS } from './hours.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel, isStopWord, isStartWord } from './normalize.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, sendOutbound } from './channels.js';
 import { attachmentName } from './email/mime.js';
-import { signatureHtml, signatureText } from './email/signature.js';
+import { fillTeamSignature, signatureHtml, signatureText } from './email/signature.js';
 import { formatEmailBody } from './email/format.js';
 import { fillTemplate, templateVars } from './templates.js';
 import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
@@ -774,13 +774,22 @@ export function readAttachments(list, channel) {
   return files;
 }
 
-// The agent's email signature: their own (Support settings -> My email signature), else their
-// name and the business's sender name.
+// The agent's email signature. With a team signature (Support settings -> My email signature, on
+// by default) everyone in the Residential inbox uses it, filled in with their own name, title,
+// email and direct phone; their own signature is kept but not used. Commercial staff, and
+// everyone when the team signature is empty, use their own, else their name and the business.
 export async function signatureFor(q, user) {
+  const me = (await one(q, 'SELECT id, name, email, brand, job_title, direct_phone FROM users WHERE id = $1', [user.id])) || user;
   const own = await one(q, 'SELECT body FROM user_signatures WHERE user_id = $1', [user.id]);
   const settings = await getSettings(q);
-  const fallback = [user.name || '', settings.email_from_name || 'UrbanMop'].filter(Boolean).join('\n');
-  return { body: own?.body ?? fallback, custom: !!own, fallback };
+  const fallback = [me.name || '', settings.email_from_name || 'UrbanMop'].filter(Boolean).join('\n');
+  const details = { title: me.job_title || '', direct_phone: me.direct_phone || '' };
+  const template = String(settings.team_signature || '').trim();
+  if (template && me.brand !== 'commercial') {
+    const body = fillTeamSignature(template, { name: me.name, email: me.email, ...details });
+    return { body, team: true, custom: false, fallback, details };
+  }
+  return { body: own?.body ?? fallback, team: false, custom: !!own, fallback, details };
 }
 
 // cc (email): more addresses to copy, each checked.

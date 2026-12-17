@@ -157,3 +157,21 @@ Agents can only pick "from" addresses that are in `GMAIL_MAILBOXES`.
   it is skipped at once and the mail after it is read in the same pass. A message that fails
   for another reason is tried three times, then given up on ("gave up on an email" in the log)
   without holding up the rest of the mailbox.
+
+## Team signature
+
+Every email from the Residential inbox ends with one team signature (Support settings → My email
+signature; `team_signature` in the workspace settings, `server/src/inbox/email/signature.js`
+`fillTeamSignature`). The default has the person's name, job title, "UrbanMop Residential", the
+main line (613) 691-9880, their direct phone, their email and the refer-a-friend offer
+("Refer a friend and you both receive a $25 Amazon Gift card. Get It Now", linking to
+share.urbanmop.ca/email-signature).
+
+- Each person adds their **job title** and, if they have one, a **direct phone**
+  (`PUT /api/me/signature-details`; `users.job_title`, `users.direct_phone`, migration 0073).
+  Name and email come from their login. A line whose detail is empty is left out.
+- Whoever can change Support settings edits the team signature (`{{name}}`, `{{title}}`,
+  `{{email}}`, `{{direct_phone}}`), restores the default, or empties it to go back to personal
+  signatures. Agents can't change it, so the offer stays on every email.
+- Personal signatures (`user_signatures`) are kept but not used while the team signature is on.
+  Commercial staff (`users.brand = 'commercial'`) keep their own.

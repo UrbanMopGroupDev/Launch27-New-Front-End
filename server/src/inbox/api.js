@@ -21,6 +21,7 @@ import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
 import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
+import { cleanPhone } from './email/signature.js';
 import { lastTouch } from './held.js';
 import { routingHealth } from './routing-health.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
@@ -564,6 +565,15 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const body = String(req.body?.body ?? '').replace(/\r\n/g, '\n').slice(0, 2000).trim();
     if (body) await db.query('INSERT INTO user_signatures (user_id, body) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET body = EXCLUDED.body, updated_at = now()', [req.user.id, body]);
     else await db.query('DELETE FROM user_signatures WHERE user_id = $1', [req.user.id]);
+    res.json(await svc.signatureFor(db, req.user));
+  }));
+  // The two details each person adds to the team signature: job title and direct phone (both optional).
+  r.put('/me/signature-details', wrap(async (req, res) => {
+    const title = String(req.body?.title ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (title.length > 80) throw new svc.InboxError(400, 'The job title can be up to 80 characters');
+    const phone = cleanPhone(req.body?.direct_phone);
+    if (phone === null) throw new svc.InboxError(400, "That direct phone doesn't look like a phone number");
+    await db.query('UPDATE users SET job_title = $2, direct_phone = $3 WHERE id = $1', [req.user.id, title || null, phone || null]);
     res.json(await svc.signatureFor(db, req.user));
   }));
 
