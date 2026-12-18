@@ -12,12 +12,16 @@ messages sent.
 | Booking edited, cancelled, restored, marked complete; cleaners set or taken off; comment added; charge, tip or fee changed | The platform's write log (every change this platform sends to Launch27) | The person signed in | For an edit: compared with the last edit the platform sent for this booking. The first edit shows what was saved (date and time, length, cleaners). |
 | A change that did not happen | The same log | The person signed in | Marked **Refused** (Launch27 said no), **Not sent** (saving to Launch27 was off) or **Failed** (no answer). |
 | Date or time changed, cleaner changed, booking cancelled, made in Launch27 itself | The planner comparing two reads of Launch27 (every few minutes) | Not recorded | Yes. The time is when the platform noticed it, not when it was made. |
+| Tip added, changed or removed in Launch27 itself (a client tipping online, or someone in Launch27) | The planner comparing the tip on the booking between two reads (`booking_tip_changes`), past visits included | Not recorded here; Launch27's own Changes list names them when it can be read | Yes. The time is when it was noticed; the note says it was made after the read before. |
+| Tip on the booking that no other line explains | The booking itself (`summary.tip`) | Not recorded | Only the amount; the row says when isn't recorded. |
 | Text or email sent to the customer or cleaner | Inbox conversations linked to the booking | The sender, or "Sent automatically" | The line links to the conversation; the message text stays there. |
 | Booking created; booking cancelled (reason, fee) | The booking itself, as Launch27 returns it | Launch27's "created by" / "cancelled by" | — |
 | Comment added | The booking's comments in Launch27 | Office, Cleaner or Customer | — |
 
 The same thing is never listed twice: a change sent from the platform and the planner noticing it
-a few minutes later are one line (the platform's, which knows who).
+a few minutes later are one line (the platform's, which knows who). A tip the planner noticed that
+Launch27's own Changes list also has (same amount, made after the read before) is Launch27's line,
+which says who (e.g. "Ada Example (client)") and when.
 
 Never shown: the customer's details and payment fields from a saved booking request. Service and
 frequency changes show as "changed" (their values are Launch27 ids).
@@ -34,8 +38,9 @@ email Launch27 sent. It is read in the browser through the `/l27` pass-through w
 person's own Launch27 login (nothing is stored), 50 at a time (**Load older changes from Launch27**).
 Since it is Launch27's own record, there is nothing to backfill: older changes are there too.
 
-If Launch27 refuses it, the tab says so at the bottom and lists the rest as before. The booking's
-own "created" and "cancelled" lines are dropped when the history already has them.
+If Launch27 refuses it, or answers with something other than a list, the tab says so at the
+bottom and lists the rest as before (tips included: see below). The booking's own "created" and
+"cancelled" lines are dropped when the history already has them.
 
 ## Tips
 
@@ -56,19 +61,44 @@ In Changes, a tip saved here is one line (the platform's, with who and whether L
 Launch27's amount before. Code: `web/src/lib/tip.ts` (`parseTip`, `saveTip`),
 `web/src/components/TipEditor.tsx`.
 
+### A tip a client adds in Launch27
+
+A client usually tips online after the visit. Changes lists it in three ways, so it shows even when
+Launch27's own Changes list can't be read:
+
+1. **Noticed by the platform.** The planner's reads of Launch27 keep each booking's tip
+   (`summary.tip`): the hourly full read covers 13 weeks back and 8 weeks ahead, the quick read the
+   next 14 days. When a booking's tip differs from the read before, it is kept in
+   `booking_tip_changes` (booking, tip before and after, the read that saw it and the read before)
+   and listed as **Tip added / Tip changed / Tip removed**, `$0.00 → $20.00`, within about an hour.
+   Who made it isn't known from the read; the note says it was made in Launch27 after the read
+   before. A read from before tips were kept is not compared, so nothing is listed for tips
+   already there. A tip saved with the platform's Tip button and seen on the next read stays
+   one line (the platform's).
+2. **Launch27's own Changes list**, when it can be read, has the same tip with who (shown as
+   client, cleaner or office) and the exact time; then that line replaces the noticed one.
+3. **The tip on the booking.** A tip that no line explains (added with the booking, or before the
+   platform kept tips) is still listed: **Tip on the booking**, its amount, and "When: not
+   recorded".
+
+Code: `tipOf` and `tipChanges` in `server/src/schedule/service.js` (recorded in `sync`), the tip
+lines in `server/src/inbox/booking-changes.js`, and `mergeEvents` / `withBookingTip` in
+`web/src/lib/bookingChanges.ts`. Migration `0075_booking_tip_changes.sql`.
+
 ## Rules
 
 - The tab itself is read only: it sends nothing to Launch27 and changes nothing (Tip is on the Booking tab).
 - Everyone signed in can see it, like the booking page itself.
 - `GET /api/bookings/:id/changes` reads only the platform's database (`l27_writes`,
-  `schedule_changes`, `messages`). The booking's own facts and Launch27's Changes list are added in
-  the browser.
+  `schedule_changes`, `booking_tip_changes`, `messages`). The booking's own facts (tip included)
+  and Launch27's Changes list are added in the browser.
 
 ## In the code
 
 - `server/src/inbox/booking-changes.js`: `describeWrite` (a write-log line in words),
   `createBookingChanges().list`, the route.
 - `web/src/lib/bookingChanges.ts`: `launch27Events` (created, cancelled, comments), `historyEvents`
-  (Launch27's Changes list), `withHistory`, `mergeEvents`.
+  (Launch27's Changes list), `withHistory`, `mergeEvents`, `withBookingTip`.
   `web/src/components/BookingChanges.tsx`: the tab. `web/src/pages/BookingDetail.tsx`: the tabs.
-- Tests: `server/test/booking-changes.test.js`, `web/src/lib/bookingChanges.test.ts`, `web/src/lib/tip.test.ts`.
+- Tests: `server/test/booking-changes.test.js`, `server/test/schedule.test.js` (tips changed in
+  Launch27), `web/src/lib/bookingChanges.test.ts`, `web/src/lib/tip.test.ts`.
