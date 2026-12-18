@@ -33,6 +33,10 @@ const COMPLAINT_TYPES = [
   'Personal Hygiene',
 ];
 
+// How a complaint can end (Kustomer's Final Resolution Category). The guided tracker offers the
+// same list for what was proposed.
+const RESOLUTIONS = ['Reclean', 'No Action Required', 'Complimentary Clean', 'Partial Refund', 'Full Refund', 'Partial Refund & Complimentary Clean', 'Discount on next appointment', 'Complimentary Add-ons', 'Complimentary Add-ons plus Discount', 'Reimbursement/Repair Reimbursement', 'Gift Card', 'Others'];
+
 export const PANELS = [
   { key: 'info', label: 'Complaint Information' },
   { key: 'resolution', label: 'Resolution Information' },
@@ -60,9 +64,12 @@ export const FIELDS = [
   { key: 'case_opened_by', label: 'Case Opened By', type: 'user', id: 'case_opened_by_user_id', panel: 'info', k: 'osNameStr' },
   { key: 'cs_agent', label: 'CS Agent', type: 'user', id: 'cs_agent_user_id', panel: 'info', k: 'csAgentStr' },
 
+  // Guided tracker only (no Kustomer field): what we offered, picked from the same list as the
+  // final resolution so the two can be compared. `proposed_solution` holds the line that goes with it.
+  { key: 'proposed_solution_category', label: 'Proposed Solution', type: 'select', options: RESOLUTIONS, panel: 'resolution', guided: true },
   { key: 'proposed_solution', label: 'Proposed Solution', type: 'long', panel: 'resolution', k: 'proposedSolutionTxt' },
   { key: 'reclean_scheduling_required', label: 'Reclean Scheduling Required', type: 'select', options: ['Yes', 'Done'], panel: 'resolution', k: 'recleanSchedulingRequiredStr' },
-  { key: 'final_resolution_category', label: 'Final Resolution Category', type: 'select', options: ['Reclean', 'No Action Required', 'Complimentary Clean', 'Partial Refund', 'Full Refund', 'Partial Refund & Complimentary Clean', 'Discount on next appointment', 'Complimentary Add-ons', 'Complimentary Add-ons plus Discount', 'Reimbursement/Repair Reimbursement', 'Gift Card', 'Others'], panel: 'resolution', k: 'finalResolutionCategoryStr' },
+  { key: 'final_resolution_category', label: 'Final Resolution Category', type: 'select', options: RESOLUTIONS, panel: 'resolution', k: 'finalResolutionCategoryStr' },
   { key: 'final_resolution_details', label: 'Final Resolution Details', type: 'long', panel: 'resolution', k: 'finalResolutionDetailsTxt' },
   { key: 'is_client_fully_satisfied', label: 'Is the client fully satisfied?', type: 'select', options: ['Yes', 'No', 'Maybe, client is unresponsive'], panel: 'resolution', k: 'isTheClientFullySatisfiedStr' },
   { key: 'input_into_um_portal', label: 'Input into UM Portal?', type: 'select', options: YES_NO, panel: 'resolution', k: 'inputIntoUmPortalStr' },
@@ -97,25 +104,28 @@ export const RESTORE_DAYS = 30;
 // Kustomer's saved searches under "Complaint Tracking", in its order, with its filters.
 // `where` is fixed SQL (no user input). `sort` is the view's own order when the user picks none.
 export const VIEWS = [
-  { slug: 'for-review', name: 'For Review', where: statusIs('For Review') },
-  { slug: 'awaiting-client-response', name: 'Awaiting client response', where: statusIs('Awaiting client response') },
-  { slug: 'damaged-item', name: 'Damaged Item - Pending for Repair/Reimbursement', where: statusIs('Damaged item for repair/reimbursement in process') },
-  { slug: 'to-schedule-a-reclean', name: 'To Schedule a Reclean', where: statusIs('To schedule a reclean') },
-  { slug: 'reclean-scheduled', name: 'Reclean scheduled', where: statusIs('Reclean scheduled') },
-  { slug: 'for-refund', name: 'For Refund', where: statusIs('For refund') },
-  { slug: 'monetary-impact-assessment', name: 'Monetary Impact Assessment', where: `${statusIs('Closed')} AND ${empty('manager_impact_assessment')}` },
+  { slug: 'for-review', group: 'open', name: 'For Review', where: statusIs('For Review') },
+  { slug: 'awaiting-client-response', group: 'open', name: 'Awaiting client response', where: statusIs('Awaiting client response') },
+  { slug: 'damaged-item', group: 'open', name: 'Damaged Item - Pending for Repair/Reimbursement', where: statusIs('Damaged item for repair/reimbursement in process') },
+  { slug: 'to-schedule-a-reclean', group: 'open', name: 'To Schedule a Reclean', where: statusIs('To schedule a reclean') },
+  { slug: 'reclean-scheduled', group: 'open', name: 'Reclean scheduled', where: statusIs('Reclean scheduled') },
+  { slug: 'for-refund', group: 'open', name: 'For Refund', where: statusIs('For refund') },
+  { slug: 'monetary-impact-assessment', group: 'resolved', name: 'Monetary Impact Assessment', where: `${statusIs('Closed')} AND ${empty('manager_impact_assessment')}` },
   // Closing now needs the cost (MIA) from whoever closes, so the managers' check moved here:
   // closed since that rule started (Nov 27, 2026) and no Manager Approval yet. A manager signs
   // off by picking themselves as Manager Approval.
-  { slug: 'manager-review', extra: true, name: 'Closed - Awaiting Manager Review', where: `${statusIs('Closed')} AND r.closed_date >= DATE '${MANAGER_REVIEW_FROM}' AND ${empty('manager_approval')}`, sort: 'closed_date' },
-  { slug: 'all-closed', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')})` },
-  { slug: 'overview', name: 'All Complaints Overview', where: 'r.original_service_date IS NOT NULL' },
-  { slug: 'um-portal-required', name: 'Input to UM Portal Required', where: empty('input_into_um_portal'), sort: 'rating_days_left' },
-  { slug: 'no-mia-categories', name: 'No MIA Categories yet', where: empty('mia_categories') },
-  { slug: 'um-portal-positive', name: 'Input to UM Portal - Positive Feedback', kind: 'conversations' },
-  { slug: 'resolved-internal', name: 'Complaint Resolved | For Internal Investigation', where: statusIs('Complaint Resolved | For Internal Investigation') },
+  { slug: 'manager-review', group: 'resolved', extra: true, name: 'Closed - Awaiting Manager Review', where: `${statusIs('Closed')} AND r.closed_date >= DATE '${MANAGER_REVIEW_FROM}' AND ${empty('manager_approval')}`, sort: 'closed_date' },
+  { slug: 'all-closed', group: 'resolved', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')})` },
+  { slug: 'overview', group: 'all', name: 'All Complaints Overview', where: 'r.original_service_date IS NOT NULL' },
+  { slug: 'um-portal-required', group: 'checks', name: 'Input to UM Portal Required', where: empty('input_into_um_portal'), sort: 'rating_days_left' },
+  { slug: 'no-mia-categories', group: 'checks', name: 'No MIA Categories yet', where: empty('mia_categories') },
+  { slug: 'um-portal-positive', group: 'checks', name: 'Input to UM Portal - Positive Feedback', kind: 'conversations' },
+  { slug: 'resolved-internal', group: 'open', name: 'Complaint Resolved | For Internal Investigation', where: statusIs('Complaint Resolved | For Internal Investigation') },
+  // Guided tracker only. Marked Done before "Update status" replaced it, and never given the
+  // status Closed: each needs its real status.
+  { slug: 'marked-done', group: 'open', guided: true, name: 'Marked done, not closed', where: `r.state = 'done' AND NOT (${statusIs('Closed')}) ` },
   // Deleted in the last 30 days: can still be restored. The only view that shows deleted ones.
-  { slug: 'deleted', deleted: true, name: 'Deleted (last 30 days)', where: `r.deleted_at > now() - interval '${RESTORE_DAYS} days'`, sort: 'deleted_at' },
+  { slug: 'deleted', group: 'all', deleted: true, name: 'Deleted (last 30 days)', where: `r.deleted_at > now() - interval '${RESTORE_DAYS} days'`, sort: 'deleted_at' },
 ];
 
 // The list's columns, as in Kustomer's complaint searches.
@@ -208,3 +218,54 @@ export function missingToClose(r) {
   return out;
 }
 export const CLOSE_FIELDS = ['final_resolution_category', 'manager_impact_assessment', 'mia_categories'];
+
+// ---------- Guided tracker (TRACKER_GUIDED) ----------
+export const VIEW_GROUPS = [
+  { key: 'open', label: 'In progress' },
+  { key: 'resolved', label: 'Resolved' },
+  { key: 'checks', label: 'Follow-ups' },
+  { key: 'all', label: 'Everything' },
+];
+// A new complaint needs these, unless it is made from a conversation (one click from the Inbox:
+// the page then lists what is still missing).
+export const CREATE_FIELDS = ['customer_name', 'complaint_notes', 'complaint_type'];
+// A complaint can be Closed ("fully resolved") once these are filled. MIA Categories only when
+// it cost something; a final resolution of Reclean needs the re-clean Done.
+export const RESOLVE_FIELDS = ['proposed_solution_category', 'proposed_solution', 'reclean_scheduling_required', 'final_resolution_category', 'final_resolution_details', 'is_client_fully_satisfied', 'manager_impact_assessment', 'mia_categories', 'complaint_type', 'complaint_category', 'tier_level'];
+// What the guided tracker calls a field, and the answers it offers, where that differs from Kustomer's.
+export const GUIDED_FIELDS = {
+  proposed_solution: { label: 'Proposed Solution Details' },
+  reclean_scheduling_required: { label: 'Re-clean needed?', options: ['No', 'Yes', 'Done'] },
+};
+/** The fields of a complaint: Kustomer's as they are, or the guided tracker's. */
+export const fieldsFor = (guided) => (guided ? FIELDS.map((f) => (GUIDED_FIELDS[f.key] ? { ...f, ...GUIDED_FIELDS[f.key] } : f)) : FIELDS.filter((f) => !f.guided));
+// Once the status moves past "For Review" we have offered the client something: say what.
+export const PROPOSE_FIELDS = ['proposed_solution_category', 'proposed_solution'];
+// Statuses that mean a re-clean is on its way.
+export const RECLEAN_STATUSES = ['To schedule a reclean', 'Reclean scheduled'];
+const filled = (v) => v !== null && v !== undefined && String(v).trim() !== '';
+const labelOf = (key) => fieldsFor(true).find((f) => f.key === key)?.label || key;
+/** What a complaint still needs before its status can move past For Review: [{ key, label }]. */
+export function missingToMoveOn(r) {
+  return PROPOSE_FIELDS.filter((key) => !filled(r[key])).map((key) => ({ key, label: labelOf(key) }));
+}
+/** The keys a complaint still needs before it can be created (guided tracker). */
+export function missingToCreate(r) {
+  return CREATE_FIELDS.filter((k) => !filled(r[k]) && !(k === 'customer_name' && r.contact_id));
+}
+/** What a complaint still needs before it can be Closed (guided tracker): [{ key, label }]. */
+export function missingToResolve(r) {
+  const out = [];
+  for (const key of RESOLVE_FIELDS) {
+    if (key === 'manager_impact_assessment') {
+      const mia = amountOf(r.manager_impact_assessment);
+      if (mia === null) out.push({ key, label: 'Manager Impact Assessment (the cost in dollars; 0 if none)' });
+      else if (Number.isNaN(mia) || mia < 0) out.push({ key, label: 'Manager Impact Assessment as a dollar amount' });
+    } else if (key === 'mia_categories') {
+      const mia = amountOf(r.manager_impact_assessment);
+      if (mia > 0 && !filled(r.mia_categories)) out.push({ key, label: 'MIA Categories (it cost something)' });
+    } else if (!filled(r[key])) out.push({ key, label: labelOf(key) });
+    else if (key === 'reclean_scheduling_required' && r.final_resolution_category === 'Reclean' && r[key] !== 'Done') out.push({ key, label: `${labelOf(key)} set to Done (the final resolution is a re-clean)` });
+  }
+  return out;
+}

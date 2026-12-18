@@ -8,7 +8,8 @@ export interface TrackerMeta {
   fields: TrackerField[];
   panels: { key: string; label: string }[];
   statuses: string[];
-  views: { slug: string; name: string; kind: 'complaints' | 'conversations'; columns: { key: string; label: string }[] }[];
+  views: { slug: string; name: string; kind: 'complaints' | 'conversations'; group?: string; columns: { key: string; label: string }[] }[];
+  view_groups?: { key: string; label: string }[];
   sync_minutes: number;
   columns: { key: string; label: string }[];
   rating_days: number;
@@ -18,6 +19,14 @@ export interface TrackerMeta {
   playbook: boolean;
   // Off: exactly Kustomer's tracker. On (TRACKER_EXTRAS): playbook card, What we did, credits, closing rules.
   extras: boolean;
+  // The Complaint engine demo (dev and QA only): prewritten replies on each complaint.
+  engine?: boolean;
+  // Guided tracker (TRACKER_GUIDED): Update status in place of Mark done, Delete with restore,
+  // and the fields a complaint needs to be created and to be resolved.
+  guided?: boolean;
+  create_fields?: string[];
+  propose_fields?: string[];
+  resolve_fields?: string[];
   // How long a deleted complaint can be restored (days).
   restore_days?: number;
 }
@@ -71,7 +80,7 @@ export interface PositiveFeedback {
   owner: string | null;
 }
 export interface LoadStatus { connected: boolean; sync_minutes: number; auto?: boolean; running: boolean; started_at: string | null; finished_at: string | null; error: string | null; result: null | { seen: number; loaded: number; unchanged?: number; kept_as_edited: number; comments: number; linked_conversation: number; linked_contact: number; linked?: { users: number; cleaners: number } } }
-export interface ConversationComplaints { complaints: Pick<ComplaintRecord, 'id' | 'title' | 'state'>[]; positive: { conversation_id: number; flagged_at: string; done_at: string | null } | null }
+export interface ConversationComplaints { complaints: (Pick<ComplaintRecord, 'id' | 'title' | 'state'> & { open?: boolean })[]; positive: { conversation_id: number; flagged_at: string; done_at: string | null } | null }
 
 // What has kept clients before for this kind of complaint (the Complaint playbook).
 export interface GuidanceOption { rung: string; name: string; saved: number | null; decided: number; avg_cost: number | null; n: number }
@@ -129,6 +138,26 @@ export interface Decisions {
   credit_amounts: number[]; credit_expiry_days: number; log: DecisionLog[]; credits: CustomerCredit[];
 }
 export interface DecisionForm { chosen_response: string; real_cost: string; approved_by?: string; approval_link?: string; root_cause?: string; note?: string; credit_amount?: string; credit_expires_on?: string }
+
+// The Complaint engine demo (server/src/tracker/engine.js): the replies to choose from on a
+// complaint, each with its email written. Every number is a sample, not the playbook's.
+export type EngineState = 'recommended' | 'alternative' | 'not_recommended' | 'not_allowed';
+export interface EngineOption {
+  rank: number; key: string; label: string; state: EngineState; state_label: string; sendable: boolean;
+  why: string | null; reason: string | null; kept: number | null; of: number | null; avg_cost: number | null;
+  confidence: 'High' | 'Medium' | 'Low' | null; status: string | null; email: { subject: string; body: string } | null;
+}
+export interface EngineSend {
+  id: number; option_key: string; option_label: string; option_state: EngineState; subject: string; edited: boolean;
+  conversation_id: number | null; delivery_state: string | null; status_set: string | null; sent_by_name: string | null; created_at: string;
+}
+export interface EnginePlan {
+  available: boolean; demo?: boolean; closed?: boolean;
+  scenario?: string | null; label?: string; basis?: 'type' | 'notes'; escalated?: boolean; reason?: string;
+  similar?: number; summary?: string; options?: EngineOption[];
+  client?: string | null; to?: string | null; in_thread?: boolean; cannot_send?: string | null;
+  sends?: EngineSend[]; sent?: EngineSend;
+}
 
 // The customer behind a complaint (server/src/tracker/customer.js).
 export type ToneKey = 'mild' | 'frustrated' | 'angry' | 'threat_leave' | 'threat_review';
@@ -195,16 +224,18 @@ export const tracker = {
   customer: (id: number) => call<CustomerProfile>('GET', `/tracker/complaints/${id}/customer`),
   highComplainers: (include: 'high' | 'all') => call<{ include: string; customers: HighComplainer[] }>('GET', `/tracker/high-complainers${qs({ include })}`),
   guidance: (id: number) => call<Guidance>('GET', `/tracker/complaints/${id}/guidance`),
+  engine: (id: number) => call<EnginePlan>('GET', `/tracker/complaints/${id}/engine`),
+  engineSend: (id: number, body: { option: string; subject: string; body: string }) => call<EnginePlan>('POST', `/tracker/complaints/${id}/engine/send`, body),
   decisions: (id: number) => call<Decisions>('GET', `/tracker/complaints/${id}/decisions`),
   logDecision: (id: number, body: DecisionForm) => call<Decisions>('POST', `/tracker/complaints/${id}/decisions`, body),
   credits: () => call<{ credits: CustomerCredit[]; open: number; open_total: number }>('GET', '/tracker/credits'),
   setCredit: (id: number, body: { action: 'redeem' | 'void' | 'reopen'; booking_id?: string }) => call<CustomerCredit>('POST', `/tracker/credits/${id}`, body),
   create: (body: ComplaintPatch) => call<ComplaintDetail>('POST', '/tracker/complaints', body),
+  remove: (id: number) => call<{ id: number; deleted: boolean }>('DELETE', `/tracker/complaints/${id}`),
+  restore: (id: number) => call<ComplaintDetail>('POST', `/tracker/complaints/${id}/restore`),
   patch: (id: number, body: ComplaintPatch) => call<ComplaintDetail>('PATCH', `/tracker/complaints/${id}`, body),
   bulk: (ids: number[], patch: ComplaintPatch) => call<{ updated: number }>('POST', '/tracker/complaints/bulk', { ids, patch }),
   comment: (id: number, body: string) => call<ComplaintComment>('POST', `/tracker/complaints/${id}/comments`, { body }),
-  remove: (id: number) => call<{ id: number; deleted: boolean }>('DELETE', `/tracker/complaints/${id}`),
-  restore: (id: number) => call<ComplaintDetail>('POST', `/tracker/complaints/${id}/restore`),
   forConversation: (id: number) => call<ConversationComplaints>('GET', `/tracker/conversations/${id}`),
   forContact: (id: number) => call<(Pick<ComplaintRecord, 'id' | 'title' | 'state' | 'created_at'> & { status: string | null; original_service_date: string | null })[]>('GET', `/tracker/contacts/${id}/complaints`),
   positive: () => call<PositiveFeedback[]>('GET', '/tracker/positive-feedback'),

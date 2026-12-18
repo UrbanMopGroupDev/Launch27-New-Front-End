@@ -5,9 +5,10 @@
 // (src/complaints, complaint_cases) is separate and is not read or changed here.
 import { createKustomerClient, discover } from '../complaints/sources/kustomer.js';
 import { audit } from '../inbox/service.js';
-import { CLOSE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, MANAGER_REVIEW_FROM, RESTORE_DAYS, VIEW_COLUMNS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, missingToClose } from './fields.js';
+import { CLOSE_FIELDS, CREATE_FIELDS, FIELDS, FIELD_KEYS, LIST_COLUMNS, MANAGER_REVIEW_FROM, PROPOSE_FIELDS, RECLEAN_STATUSES, RESOLVE_FIELDS, RESTORE_DAYS, VIEW_COLUMNS, VIEW_GROUPS, PANELS, STATUSES, TYPE_TO_PLAYBOOK, USER_LINKS, VIEWS, cleanValue, fieldsFor, missingToClose, missingToCreate, missingToMoveOn, missingToResolve } from './fields.js';
 import { categoryLabel, causeLabel, causeRules, classifyRules, HARD_ROUTES } from '../complaints/taxonomy.js';
 import { createDecisions } from './decisions.js';
+import { createEngine } from './engine.js';
 import { LEVEL_RULES, buildCustomerProfile, toneOf } from './customer.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
@@ -31,6 +32,7 @@ export const CLEANERS_SQL = `CASE WHEN jsonb_array_length(r.cleaners) > 0 THEN r
     ELSE '[]'::jsonb END`;
 const BASE_SQL = `r.id, r.source, r.source_id, r.title, r.state, r.snooze_until, r.conversation_id, r.contact_id, r.l27_customer_id, r.l27_booking_id,
   r.cleaner_id, ${CLEANERS_SQL} AS cleaners, ${USER_LINKS.map((l) => `r.${l.id}`).join(', ')}, r.assigned_user_id, r.created_by, r.created_at, r.updated_at, ${FIELD_SQL},
+  r.source_meta->'prefilled' AS prefilled,
   COALESCE(u.name, u.email) AS assigned_user,
   (SELECT count(*)::int FROM complaint_record_comments cm WHERE cm.record_id = r.id) AS comment_count,
   r.deleted_at, r.deleted_by, (SELECT COALESCE(du.name, du.email) FROM users du WHERE du.id = r.deleted_by) AS deleted_by_name`;
@@ -66,6 +68,7 @@ export function fromKustomer(kobject) {
   const rel = kobject.relationships || {};
   const out = {};
   for (const f of FIELDS) {
+    if (!f.k) continue; // not a Kustomer field
     const v = custom[f.k];
     if (v === null || v === undefined || v === '') out[f.key] = null;
     else if (f.type === 'date') out[f.key] = torontoDay(v);
@@ -154,13 +157,18 @@ export function cleanerIndex(teams) {
   return seen;
 }
 
-export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null, reports = null }) {
+export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), complaints = null, reports = null, connectors = {} }) {
   const ratingDays = Number(config.ratingLinkDays) > 0 ? Number(config.ratingLinkDays) : 5;
   // Kustomer first: the tracker is Kustomer's complaint tracker, as it is. What Kustomer doesn't
   // have (the playbook card and ranked options, "What we did", client credits, the closing rules
   // and the manager review view) is kept but switched off until TRACKER_EXTRAS is turned on.
   const extras = !!config.trackerExtras;
-  const ACTIVE_VIEWS = VIEWS.filter((v) => extras || !v.extra);
+  // Guided tracker: one status ("Update status" in place of Mark done), Delete with restore, and
+  // what a complaint needs to be created and to be Closed. Off = Kustomer's tracker as it was.
+  const guided = !!config.trackerGuided;
+  // The complaint's fields as this mode names them (the guided tracker renames two and adds one).
+  const F = fieldsFor(guided);
+  const ACTIVE_VIEWS = VIEWS.filter((v) => (extras || !v.extra) && (guided || !v.guided));
   // A deleted complaint is in no view, count or report; only the Deleted view lists it.
   const LIVE = 'r.deleted_at IS NULL';
   const whereOf = (v) => (v.deleted ? v.where : `${LIVE} AND (${v.where})`);
@@ -178,10 +186,11 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   async function meta() {
     const users = await many(db, 'SELECT id, name, email FROM users WHERE active ORDER BY lower(COALESCE(name, email))');
     return {
-      fields: FIELDS.map(({ k: _k, ...f }) => f),
+      fields: F.map(({ k: _k, guided: _g, ...f }) => f),
       panels: PANELS,
       statuses: STATUSES,
-      views: ACTIVE_VIEWS.map((v) => ({ slug: v.slug, name: v.name, kind: v.kind || 'complaints', columns: VIEW_COLUMNS[v.slug] || [] })),
+      views: ACTIVE_VIEWS.map((v) => ({ slug: v.slug, name: v.name, kind: v.kind || 'complaints', group: v.group || 'all', columns: VIEW_COLUMNS[v.slug] || [] })),
+      view_groups: VIEW_GROUPS,
       sync_minutes: syncMinutes,
       columns: LIST_COLUMNS,
       rating_days: ratingDays,
@@ -190,6 +199,11 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       close_fields: extras ? CLOSE_FIELDS : [],
       playbook: extras && !!complaints,
       extras,
+      engine: engine.on,
+      guided,
+      create_fields: guided ? CREATE_FIELDS : [],
+      propose_fields: guided ? PROPOSE_FIELDS : [],
+      resolve_fields: guided ? RESOLVE_FIELDS : [],
       restore_days: RESTORE_DAYS,
     };
   }
@@ -252,7 +266,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   /** Request body -> { column: value } for the complaint's own fields (only keys that were sent). */
   function fieldValues(body) {
     const out = {};
-    for (const f of FIELDS) if (body[f.key] !== undefined) out[f.key] = cleanValue(f, body[f.key]);
+    for (const f of F) if (body[f.key] !== undefined) out[f.key] = cleanValue(f, body[f.key]);
     return out;
   }
   const idOrNull = (v, what) => {
@@ -262,11 +276,57 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     return n;
   };
 
+  // Launch27's frequency names -> the tracker's picklist (nothing when it is none of them).
+  const frequencyOf = (name) => {
+    const n = String(name || '').toLowerCase();
+    if (/one\s*-?\s*time/.test(n)) return 'One Time';
+    if (/tri\s*-?\s*weekly|every\s*3/.test(n)) return null;
+    if (/bi\s*-?\s*weekly|every\s*(2|two)/.test(n)) return 'Bi-weekly';
+    if (/weekly/.test(n)) return 'Weekly';
+    if (/month/.test(n)) return 'Monthly';
+    return null;
+  };
+  /**
+   * Fills a new complaint's empty fields from the visit it is about, where the visit history has
+   * it: the booking the conversation is linked to, else the visit on the service date given,
+   * else the client's latest visit in the last 30 days (a guess: the page says so). Only what
+   * the person left empty. Returns what was filled, for the page to show, or null.
+   */
+  async function fillFromVisit(values, { l27Customer, l27Booking }) {
+    const v = await visitsFor(l27Customer, values.customer_name).catch(() => null);
+    if (!v?.visits?.length) return null;
+    const day = today();
+    let visit = null;
+    let guess = false;
+    if (l27Booking) visit = v.visits.find((x) => Number(x.id) === Number(l27Booking)) || null;
+    if (!visit && values.original_service_date) visit = v.visits.filter((x) => x.date === values.original_service_date).at(-1) || null;
+    if (!visit && !values.original_service_date && !l27Booking) {
+      const from = torontoDay(Date.parse(`${day}T12:00:00Z`) - 30 * 86_400_000);
+      visit = v.visits.filter((x) => x.date <= day && x.date >= from).at(-1) || null;
+      guess = !!visit;
+    }
+    if (!visit) return null;
+    const keys = [];
+    const put = (key, value) => {
+      if (value === null || value === undefined || value === '' || (values[key] !== undefined && values[key] !== null)) return;
+      values[key] = value;
+      keys.push(key);
+    };
+    put('original_service_date', visit.date);
+    if (visit.teams.length === 1 && visit.teams[0].name && !values.cleaner_name) {
+      put('cleaner_name', cleanerTitle({ title: visit.teams[0].name }));
+      if (keys.includes('cleaner_name') && Number(visit.teams[0].id) > 0) values.cleaner_id = Number(visit.teams[0].id);
+    }
+    put('frequency', frequencyOf(visit.freq));
+    put('location', visit.location ? String(visit.location).slice(0, 500) : null);
+    return keys.length ? { visit_date: visit.date, keys, guess } : null;
+  }
+
   // "Complaint" on a conversation opens the complaint already made for it, or makes one.
   async function create(user, body = {}) {
     const convId = body.conversation_id == null ? null : idOrNull(body.conversation_id, 'Conversation');
     if (convId) {
-      const existing = await one(db, "SELECT id FROM complaint_records WHERE conversation_id = $1 AND deleted_at IS NULL AND state <> 'done' ORDER BY id DESC LIMIT 1", [convId]);
+      const existing = await one(db, `SELECT id FROM complaint_records WHERE conversation_id = $1 AND deleted_at IS NULL AND ${guided ? "status IS DISTINCT FROM 'Closed'" : "state <> 'done'"} ORDER BY id DESC LIMIT 1`, [convId]);
       if (existing) return { ...(await get(Number(existing.id))), existing: true };
     }
     const values = fieldValues(body);
@@ -292,6 +352,14 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       l27Customer ??= co.l27_customer_id ? Number(co.l27_customer_id) : null;
       values.customer_name ??= co.name || null;
     }
+    // Made by hand, a complaint says who, what happened and what kind. From a conversation it
+    // stays one click; the page lists what is still missing.
+    if (guided && !convId) {
+      const missing = missingToCreate({ ...values, contact_id: contactId });
+      if (missing.length) throw fail(400, `To create a complaint, fill in: ${missing.map((k) => F.find((f) => f.key === k).label).join('; ')}`);
+    }
+    // Guided: what Launch27 already knows about the visit goes in, so nobody retypes it.
+    const prefilled = guided ? await fillFromVisit(values, { l27Customer, l27Booking }) : null;
     values.status ??= 'For Review';
     values.complaint_created_on ??= today();
     if (values.case_opened_by === undefined) {
@@ -299,8 +367,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       values.case_opened_by_user_id = Number(user.id);
     }
     const title = String(body.title || '').trim().slice(0, 500) || `Complaint for ${values.customer_name || 'a client'}`;
-    const cols = ['title', 'conversation_id', 'contact_id', 'l27_customer_id', 'l27_booking_id', 'created_by', ...Object.keys(values)];
-    const params = [title, convId, contactId, l27Customer, l27Booking, user.id, ...Object.values(values)];
+    const cols = ['title', 'conversation_id', 'contact_id', 'l27_customer_id', 'l27_booking_id', 'created_by', 'source_meta', ...Object.keys(values)];
+    const params = [title, convId, contactId, l27Customer, l27Booking, user.id, JSON.stringify(prefilled ? { prefilled } : {}), ...Object.values(values)];
     const row = await one(db, `INSERT INTO complaint_records (${cols.join(', ')}, edited_at) VALUES (${cols.map((c, i) => `$${i + 1}${c === 'cleaners' ? '::jsonb' : ''}`).join(', ')}, now()) RETURNING id`, params);
     await audit(db, user.id, 'complaint.created', 'complaint_record', row.id, { conversation_id: convId });
     return { ...(await get(Number(row.id))), existing: false };
@@ -315,6 +383,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     }
     if (body.state !== undefined) {
       if (!['open', 'snoozed', 'done'].includes(body.state)) throw fail(400, 'Unknown state');
+      if (guided && body.state === 'done') throw fail(400, 'Use "Update status" to finish a complaint');
       set.state = body.state;
       if (body.state === 'snoozed') {
         const until = Date.parse(body.snooze_until);
@@ -341,7 +410,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   }
 
   async function applyPatch(q, user, id, set) {
-    const before = await one(q, `SELECT id, status, deleted_at, closed_date, case_closed_by, assigned_user_id, ${CLOSE_FIELDS.join(', ')} FROM complaint_records WHERE id = $1`, [id]);
+    const before = await one(q, `SELECT id, status, state, deleted_at, closed_date, case_closed_by, assigned_user_id, ${[...new Set([...CLOSE_FIELDS, ...RESOLVE_FIELDS])].join(', ')} FROM complaint_records WHERE id = $1`, [id]);
     if (!before) throw fail(404, 'Complaint not found');
     if (before.deleted_at) throw fail(409, 'This complaint was deleted. Restore it to change it.');
     const values = { ...set };
@@ -363,11 +432,30 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     // already Closed (older ones may have gaps), a change may fill gaps one field at a time but
     // never open a new one.
     const after = { ...before, ...values };
-    if (extras && after.status === 'Closed') {
-      const missing = missingToClose(after);
-      const already = before.status === 'Closed' ? new Set(missingToClose(before)) : new Set();
+    if ((extras || guided) && after.status === 'Closed') {
+      const needs = guided ? (r) => missingToResolve(r).map((m) => m.label) : missingToClose;
+      const missing = needs(after);
+      const already = before.status === 'Closed' ? new Set(needs(before)) : new Set();
       const added = missing.filter((m) => !already.has(m));
       if (added.length) throw fail(400, before.status === 'Closed' ? `A closed complaint needs: ${added.join('; ')}` : `To close this complaint, fill in: ${missing.join('; ')}`);
+    }
+    // Guided: once the status moves past For Review we have offered the client something, so the
+    // complaint says what (the pick and a line). Closing asks for the same, with the rest.
+    if (guided && values.status !== undefined && values.status !== before.status && values.status !== 'For Review' && values.status !== 'Closed') {
+      const missing = missingToMoveOn(after);
+      if (missing.length) throw fail(400, `Before the status moves on, say what we proposed: ${missing.map((m) => m.label).join('; ')}`);
+    }
+    // A re-clean status answers "Re-clean needed?" on its own.
+    if (guided && RECLEAN_STATUSES.includes(values.status) && values.reclean_scheduling_required === undefined && !['Yes', 'Done'].includes(before.reclean_scheduling_required)) {
+      values.reclean_scheduling_required = 'Yes';
+    }
+    // Guided: the status is the one thing to read. Closed is done; any other status given to a
+    // complaint that was marked Done opens it again.
+    if (guided && values.status !== undefined && values.state === undefined) {
+      if (values.status === 'Closed') {
+        values.state = 'done';
+        values.snooze_until = null;
+      } else if (before.state === 'done') values.state = 'open';
     }
     // Kustomer stamps the closed date when the status becomes Closed; who closed it is stamped too.
     if (values.status === 'Closed' && before.status !== 'Closed') {
@@ -461,7 +549,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
   }
 
   async function forConversation(convId) {
-    return many(db, 'SELECT id, title, state, status FROM complaint_records r WHERE conversation_id = $1 AND deleted_at IS NULL ORDER BY id DESC', [convId]);
+    const rows = await many(db, 'SELECT id, title, state, status FROM complaint_records r WHERE conversation_id = $1 AND deleted_at IS NULL ORDER BY id DESC', [convId]);
+    return rows.map((r) => ({ ...r, open: guided ? r.status !== 'Closed' : r.state !== 'done' }));
   }
   async function forContact(contactId) {
     return many(db, `SELECT r.id, r.title, r.state, r.status, r.original_service_date::text AS original_service_date, r.created_at FROM complaint_records r WHERE r.contact_id = $1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC LIMIT 100`, [contactId]);
@@ -605,7 +694,7 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
     }
     if (!id) return { visits: null, l27: null, byName: false };
     const list = snap.byCustomer.get(Number(id)) || snap.byCustomer.get(String(id)) || [];
-    return { visits: list.map((v) => ({ date: v.date, at: v.at, teams: v.teams || [], revenue: v.revenue, freq: v.freq })), l27: Number(id), byName };
+    return { visits: list.map((v) => ({ id: v.id, date: v.date, at: v.at, teams: v.teams || [], revenue: v.revenue, freq: v.freq, location: v.location_name || null })), l27: Number(id), byName };
   }
 
   async function customerProfile(id) {
@@ -879,6 +968,8 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
 
   // Decision logging and the credits ledger (decisions.js).
   const decisions = createDecisions({ db, guidance: complaints ? guidance : null, today });
+  // The Complaint engine demo (engine.js): prewritten replies on a complaint. Dev and QA only.
+  const engine = createEngine({ db, config, connectors, today, applyPatch });
 
-  return { extras, decisions, meta, counts, list, get, create, patch, bulk, remove, restore, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, highComplainers, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
+  return { extras, guided, decisions, engine, meta, counts, list, get, create, patch, bulk, remove, restore, comment, forConversation, forContact, positiveList, positiveFor, positiveSet, linkNames, guidance, customerProfile, highComplainers, startLoad, maybeSync, loadStatus, loadDone, ensureSample, FIELD_KEYS };
 }

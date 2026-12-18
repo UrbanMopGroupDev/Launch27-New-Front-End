@@ -198,6 +198,8 @@ export function KustomerMigrationPanel() {
       <SavedRepliesStep ready={d.available} busy={busy} act={act} />
       <ReviewStatusStep runs={d.review_status_runs || []} enabled={d.import_enabled} ready={d.available && run?.status !== 'running' && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
 
+      <PinnedNotesStep runs={d.pinned_note_runs || []} enabled={d.import_enabled} ready={!!d.stored.conversation && !open && !d.imports.some((x) => x.status === 'running')} busy={busy} act={act} />
+
       <section className="channel-block">
         <h3>Exported data</h3>
         <p className="muted small">The copy is encrypted and visible only to the team, signed in. Delete it when the migration is finished (Kustomer itself is untouched).</p>

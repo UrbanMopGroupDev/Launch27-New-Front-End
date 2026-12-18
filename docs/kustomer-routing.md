@@ -202,6 +202,7 @@ A conversation someone started (New conversation, or Message cleaner / Update cu
 Customer card) and left empty (no message, note, call or saved draft) is not work: it isn't in the
 lists or counts, it doesn't count toward their limit, routing never hands it to anyone, and it
 gets no "Still on it?" nudge.
+lists or counts, it doesn't count toward their limit, and routing never hands it to anyone.
 Before this, each one stayed open on its starter, unseen, and took one place of their limit, so
 someone who had started a few and left them could look free (fewer than 7 in Mine) and get nothing.
 

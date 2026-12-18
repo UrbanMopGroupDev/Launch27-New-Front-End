@@ -167,7 +167,9 @@ export async function contactForIdentity(q, kind, value, { lookup = null, name =
       const theirs = await contactForL27(q, { ...lookup, identities: [{ kind, value }, ...(lookup.identities || [])] }, { actorId });
       return (await identityOwner(q, kind, value)) || theirs;
     }
-    if (!(await wasRemoved(q, existing.id, kind, value)) && (await addIdentity(q, existing.id, kind, value, null, { ifTaken: 'skip' }))) return existing;
+    // A Launch27 person writing from a new address: it joins their contact, which also takes
+    // what Launch27 has on them now (name, emails, phones).
+    if (!(await wasRemoved(q, existing.id, kind, value)) && (await addIdentity(q, existing.id, kind, value, null, { ifTaken: 'skip' }))) return refreshFromL27(q, existing, lookup, { actorId });
   }
   const removedFromThem = !!col; // reached with a lookup only when the address was taken off them
   const made = await createContact(q, { name: (removedFromThem ? null : lookup?.name) || name || null, roles: removedFromThem ? [] : lookup?.roles || [], identities: [{ kind, value }] });
@@ -208,6 +210,7 @@ export async function contactForL27(q, info, { actorId = null } = {}) {
     );
     for (const i of info.identities || []) await addIdentity(q, contact.id, i.kind, i.value, i.label, { ifTaken: 'skip' });
     await audit(q, actorId, 'contact.linked', 'contact', contact.id, { [col]: id });
+    contact = await takeL27Details(q, contact, info, actorId);
   }
   await reclaimHistory(q, contact);
   return contact;
@@ -217,6 +220,7 @@ export async function contactForL27(q, info, { actorId = null } = {}) {
  * Keep a Launch27 person's contact current with Launch27: their emails and phones are added,
  * except ones an agent took off this contact; one that is on a contact with no Launch27 link
  * brings that contact in (one contact per person); one on another Launch27 person stays there.
+ * The contact also takes Launch27's name and phone labels (takeL27Details).
  */
 export async function refreshFromL27(q, contact, info, { actorId = null } = {}) {
   let c = contact;
@@ -229,6 +233,40 @@ export async function refreshFromL27(q, contact, info, { actorId = null } = {}) 
       c = await mergeContacts(q, c.id, o.id, { actorId, reason: `same ${i.kind === 'phone' ? 'phone number' : 'email'} as in Launch27` });
     }
   }
+  return takeL27Details(q, c, info, actorId);
+}
+
+/** A label for an email or phone, as the contact page saves it. */
+const cleanLabel = (label) => String(label ?? '').trim().slice(0, 60) || null;
+
+/**
+ * Launch27 is the authority on who a customer or cleaner is: the contact linked to them takes
+ * Launch27's name (always, when Launch27 has one) and Launch27's labels for the emails and phones
+ * it has on them (Mobile, Work, …). Someone who is both goes by their cleaner name (a cleaner
+ * wins, as in matching). Address, notes and tags are not copied: the panels read them from
+ * Launch27 each time. Audited as contact.l27_synced.
+ */
+export async function takeL27Details(q, contact, info, actorId = null) {
+  let c = contact;
+  const col = info?.l27_team_id != null ? 'l27_team_id' : info?.l27_customer_id != null ? 'l27_customer_id' : null;
+  if (!c || !col || String(c[col] ?? '') !== String(info[col])) return c;
+  const changes = {};
+  const name = cleanName(info.name);
+  const namesThem = col === 'l27_team_id' || c.l27_team_id == null;
+  if (name && namesThem && name !== c.name) {
+    changes.name = { from: c.name || null, to: name };
+    c = await one(q, 'UPDATE contacts SET name = $2, updated_at = now() WHERE id = $1 RETURNING *', [c.id, name]);
+  }
+  const labels = [];
+  for (const i of info.identities || []) {
+    const label = cleanLabel(i.label);
+    const v = label && normalizeIdentity(i.kind, i.value);
+    if (!v) continue;
+    const row = await one(q, 'UPDATE contact_identities SET label = $4 WHERE contact_id = $1 AND kind = $2 AND value = $3 AND label IS DISTINCT FROM $4 RETURNING value', [c.id, i.kind, v, label]);
+    if (row) labels.push({ kind: i.kind, value: v, label });
+  }
+  if (labels.length) changes.labels = labels;
+  if (Object.keys(changes).length) await audit(q, actorId, 'contact.l27_synced', 'contact', c.id, { [col]: Number(info[col]), ...changes });
   return c;
 }
 

@@ -24,6 +24,16 @@ How the runner (`server/src/db/migrate.js`) works:
 - Railway runs migrations as a pre-deploy step; if one fails, the deploy is cancelled and
   the old release keeps running against the unchanged database.
 
+- Each file needs its own number. Applied migrations are recorded by number, so two files
+  with the same number (one added on `develop`, another on a hotfix to `main`) can't both
+  apply and stop the deploy. Before adding one, take the next number free on **both**
+  `main` and `develop`; a test fails when two share a number. If it happens anyway, keep the
+  number of the one already in production and renumber the other. A database that already applied the
+  renumbered file under its old number has its record moved on the next deploy: add it to
+  `REPLACED` in `server/src/db/migrate.js` with the old file's checksum (it moves only when the
+  checksum matches). The same goes for a file dropped because another one, with the same SQL,
+  replaced it; when both are already recorded, the old record is removed.
+
 ### Validation
 
 - CI applies every migration to an empty Postgres 16, applies them again (must be a

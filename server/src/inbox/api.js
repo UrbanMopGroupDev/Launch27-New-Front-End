@@ -181,6 +181,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   r.get('/users', wrap(async (req, res) => {
     res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at, u.active, u.brand, u.photo_at, (${svc.ASSIGNABLE_SQL}) AS assignable,
+    res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at, u.active, u.brand, (${svc.ASSIGNABLE_SQL}) AS assignable,
       (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open' AND ${HAS_CONTENT}) AS open_count,
       COALESCE((SELECT json_agg(m.queue_id) FROM queue_members m WHERE m.user_id = u.id), '[]') AS queue_ids
       FROM users u ORDER BY u.name`));
@@ -954,7 +955,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   }));
 
   // Change a contact's details. Linking it to a Launch27 customer or cleaner who already has a
-  // contact merges the two (the linked one is kept; the response says merged_into).
+  // contact merges the two (the linked one is kept; the response says merged_into). Linking also
+  // gives the contact Launch27's name, emails and phones (svc.refreshFromL27); a linked customer's
+  // or cleaner's name comes from Launch27 only, so it can't be changed here.
   r.patch('/contacts/:id', wrap(async (req, res) => {
     const b = req.body || {};
     if (b.caller_flag !== undefined && ![null, 'spam', 'wrong_number'].includes(b.caller_flag)) throw new svc.InboxError(400, 'caller_flag must be spam, wrong_number or null');
@@ -973,10 +976,27 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     if (!keys.length) throw new svc.InboxError(400, 'Nothing to change');
     if (patch.l27_customer_id != null && patch.l27_team_id != null) throw new svc.InboxError(400, 'Link a Launch27 customer or a cleaner, one at a time');
     const startId = idOf(req.params.id);
+    // What Launch27 has on the customer or cleaner being linked, read before the transaction (best
+    // effort: if Launch27 can't be reached the link is still saved, and the details come over the
+    // next time someone opens their page).
+    const linkCol = patch.l27_team_id != null ? 'l27_team_id' : patch.l27_customer_id != null ? 'l27_customer_id' : null;
+    let l27Info = null;
+    if (linkCol) {
+      const read = linkCol === 'l27_team_id' ? l27.team(req.bearer, patch.l27_team_id) : l27.customer(req.bearer, patch.l27_customer_id);
+      l27Info = await read.catch((err) => {
+        log('warn', `could not read the Launch27 ${linkCol === 'l27_team_id' ? 'cleaner' : 'customer'} being linked`, { contact_id: startId, [linkCol]: patch[linkCol], error: err.message });
+        return null;
+      });
+    }
     const out = await db.tx(async (q) => {
       let id = startId;
       const cur = await one(q, 'SELECT * FROM contacts WHERE id = $1', [id]);
       if (!cur) throw new svc.InboxError(404, 'Contact not found');
+      const stays = (col) => cur[col] != null && (patch[col] === undefined || String(patch[col]) === String(cur[col]));
+      if (patch.name !== undefined && (patch.name ?? '') !== (cur.name ?? '').trim()) {
+        if (stays('l27_team_id')) throw new svc.InboxError(400, "A cleaner's name comes from Launch27: change it on their team in Launch27.");
+        if (stays('l27_customer_id')) throw new svc.InboxError(400, "A Launch27 customer's name comes from Launch27: change it with Edit customer on their customer page.");
+      }
       let mergedInto = null;
       for (const col of ['l27_customer_id', 'l27_team_id']) {
         if (patch[col] == null || String(patch[col]) === String(cur[col] ?? '')) continue;
@@ -1002,9 +1022,10 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       }
       // A Launch27 customer or cleaner is never marked spam or wrong number.
       if ((patch.l27_customer_id != null || patch.l27_team_id != null) && patch.caller_flag === undefined) sets.push('caller_flag = NULL');
-      const row = await one(q, `UPDATE contacts SET ${[...sets, 'updated_at = now()'].join(', ')} WHERE id = $1 RETURNING *`, params);
+      let row = await one(q, `UPDATE contacts SET ${[...sets, 'updated_at = now()'].join(', ')} WHERE id = $1 RETURNING *`, params);
       if (patch.l27_customer_id != null || patch.l27_team_id != null) await svc.reclaimHistory(q, row);
       await svc.audit(q, req.user.id, 'contact.updated', 'contact', id, { ...Object.fromEntries(keys.map((k) => [k, patch[k]])), merged_from: mergedInto ? startId : undefined });
+      if (l27Info && String(row[linkCol] ?? '') === String(patch[linkCol])) row = await svc.refreshFromL27(q, row, l27Info, { actorId: req.user.id });
       return { ...row, merged_into: mergedInto };
     });
     res.json(out);

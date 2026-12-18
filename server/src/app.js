@@ -267,7 +267,7 @@ export function createApp(
     const outbox = createOutbox({ db, connectors: guarded, log: (lvl, msg, f) => log(lvl, msg, f) });
     app.locals.outbox = outbox;
     if (startOutbox) outbox.start();
-    app.use('/api', createInboxRouter({ db, sessions, cookieName: COOKIE, config, l27, connectors: guarded, sendHoldMs, log, qa, segments, schedule, reports, lateAlerts, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker: tracker || createTracker({ db, config, fetchImpl, log, complaints, reports }), adjustments: adjustments || createAdjustments({ db, config, fetchImpl, log }) }));
+    app.use('/api', createInboxRouter({ db, sessions, cookieName: COOKIE, config, l27, connectors: guarded, sendHoldMs, log, qa, segments, schedule, reports, lateAlerts, writes, commercial, placement, commercialPlan, complaints, smsProviders, kustomerMigration, kpi, tracker: tracker || createTracker({ db, config, fetchImpl, log, complaints, reports, connectors }), adjustments: adjustments || createAdjustments({ db, config, fetchImpl, log }) }));
   }
 
   // Last-resort error handler: log it (without personal data), answer generically.

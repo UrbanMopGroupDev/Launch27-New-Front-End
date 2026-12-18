@@ -28,8 +28,10 @@ export function createL27Client({ baseUrl, fetchImpl = fetch }) {
     return list;
   }
 
+  // name: the person, else the company; null when Launch27 has neither (the contact then keeps
+  // the name it has, or shows their email or number).
   const customerToContact = (c, phones = []) => ({
-    name: [c.first_name, c.last_name].filter(Boolean).join(' ') || c.company_name || c.email,
+    name: [c.first_name, c.last_name].map((s) => String(s ?? '').trim()).filter(Boolean).join(' ') || String(c.company_name ?? '').trim() || null,
     roles: ['customer'],
     l27_customer_id: c.id,
     identities: [
@@ -39,8 +41,9 @@ export function createL27Client({ baseUrl, fetchImpl = fetch }) {
     ].filter(Boolean),
   });
 
+  // name: the cleaner's first and last name, else the team's title; null when Launch27 has neither.
   const teamToContact = (t) => ({
-    name: [t.first_name, t.last_name].filter(Boolean).join(' ') || t.title,
+    name: [t.first_name, t.last_name].map((s) => String(s ?? '').trim()).filter(Boolean).join(' ') || String(t.title ?? '').trim() || null,
     roles: ['cleaner'],
     l27_team_id: t.id,
     identities: [t.email && { kind: 'email', value: t.email }, t.phone && { kind: 'phone', value: t.phone }].filter(Boolean),

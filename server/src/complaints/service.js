@@ -60,7 +60,8 @@ async function pool(items, n, fn) {
   await Promise.all(workers);
 }
 
-const suggestBrand = (name) => {
+// A Launch27 location's brand from its name, when an admin hasn't set one (brand_locations).
+export const suggestBrand = (name) => {
   const n = String(name || '').toLowerCase();
   if (/commercial|cornwall/.test(n)) return 'commercial';
   if (/ottawa|kitchener|waterloo|carpet/.test(n)) return 'residential';

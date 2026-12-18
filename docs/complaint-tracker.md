@@ -16,6 +16,17 @@ works today's complaints. Neither reads or changes the other's tables.
 > time, deliberately, after the move. Still on: the 15-minute copy of Kustomer, and cleaner,
 > customer and staff names linked to real records (the fields look the same, as dropdowns).
 
+> **Guided tracker (Dec 12, 2026, Derek's request; a change to "Kustomer first").** One status
+> instead of Done plus Status, Delete with restore (now for everyone, Dec 16), and the few fields
+> a complaint needs to be created and to be resolved. Behind its own switch, `TRACKER_GUIDED`: **on in dev and QA, off in
+> production** until Derek says, so production stays Kustomer's tracker through the move. See
+> [Guided tracker](#guided-tracker-tracker_guided) below.
+
+> **Complaint engine demo (dev and QA only).** Each open complaint shows a "Complaint engine" card:
+> the replies to choose from (Recommended, Alternative, Not recommended, Not allowed here), each
+> with its email written, and Send. Sample numbers, never in production:
+> [complaint-engine-demo.md](complaint-engine-demo.md).
+
 ## Complaint tracking (`/complaint-tracking`)
 
 | Part | Where |
@@ -136,7 +147,9 @@ complaint can't be changed or commented on until it is restored. Deleting doesn'
 and the Kustomer refresh leaves a deleted complaint deleted (it counts as edited here). Making a
 complaint from the same conversation again makes a new one. Every delete and restore is in the
 audit log. `DELETE /api/tracker/complaints/:id`, `POST /api/tracker/complaints/:id/restore`;
-the `deleted_at` / `deleted_by` columns come from migration 0071.
+the `deleted_at` / `deleted_by` columns come from migration 0071 (on the dev database they were already
+added by develop's old `0063_complaint_delete.sql`, so 0071 changed nothing there). With or without the guided
+tracker (it used to be guided only). Tests: `server/test/tracker-delete.test.js`.
 
 **From a conversation.** "Complaint" in the conversation toolbar opens the complaint already
 made for that conversation, or makes one (customer, cleaner, booking and lifetime spend filled
@@ -168,6 +181,91 @@ admins have "Sync now". Limits:
 - Photos aren't copied ("Received Photos" is Yes/No).
 
 Dev and QA have no Kustomer: they start with eight invented complaints.
+
+## Guided tracker (`TRACKER_GUIDED`)
+
+What the office asked for after using the copy: no accidental complaints left lying around, one
+clear answer to "where is this complaint?", and a complaint that says how it ended. On by default
+in dev and QA, off in production unless `TRACKER_GUIDED=1` (`config.trackerGuided`). With it off
+the tracker is exactly as described above; nothing below applies.
+
+| Part | Where |
+| --- | --- |
+| Needed fields, view groups, guided views | `server/src/tracker/fields.js` (`CREATE_FIELDS`, `RESOLVE_FIELDS`, `VIEW_GROUPS`) |
+| Status rules | `server/src/tracker/service.js` |
+| Dialogs and the New complaint form | `web/src/tracker/Guided.tsx`, `web/src/tracker/guidedView.ts` |
+| Table changes | `server/migrations/0071_complaint_records_deleted.sql` (`deleted_at`, `deleted_by`), `0064_complaint_proposed_solution.sql` (`proposed_solution_category`) |
+| Tests | `server/test/tracker-guided.test.js`, `web/src/tracker/guidedView.test.ts` |
+
+**One status.** "Mark done" is gone. **Update status** asks one question:
+
+| Answer | Status it sets |
+| --- | --- |
+| Waiting on the client | Awaiting client response |
+| Waiting on us | One of the in-progress statuses, picked from a short list in plain words (review, schedule a reclean, reclean scheduled, refund, damaged item, internal follow-up) |
+| Fully resolved | Closed, after the resolution is filled in (below) |
+
+Status is the one truth: Closed also sets the old `state` to done, and any other status on a
+complaint that was done sets it back to open, so a complaint is never "done" and "For Review" at
+once. Snooze stays. A resolved complaint shows **Resolved** and a **Reopen** button (which offers
+the two waiting answers). The API refuses `state: done` on its own. Complaints that were marked
+done before without being closed are listed under **Marked done, not closed** so someone can
+finish them.
+
+**To create: three things.** Customer (a linked contact, or the name as typed), what happened
+(Complaint Notes) and Complaint Type. Service date and title are optional; the title defaults to
+"Complaint for <customer>". From an Inbox conversation it is still one click: the complaint is
+made with what the conversation knows, and the page lists what is left under "To finish setting
+this up".
+
+**Mandatory fields carry an asterisk.** Red: needed now (the three above; what we proposed once
+the status is past For Review; everything on a closed complaint). Amber: needed before the
+complaint is resolved. The asterisk stays once the field is filled; a field needed now and still
+empty is highlighted. One line above the panels says what the two colours mean.
+
+**Proposed and final.** Proposed is what we offered the client; Final is what actually happened.
+Both are a pick from the same list (Reclean, Partial Refund, Discount on next appointment, ...)
+plus one line, so the two can be compared. Proposed Solution (the pick) is the guided tracker's
+own field; Kustomer's free-text Proposed Solution is its line, shown as "Proposed Solution
+Details". They are needed **before the status moves past For Review**: Update status asks "What
+did we propose?" and saves the answer with the status. The server refuses the status change
+without them (a bulk status change too). A reply sent from the Complaint engine demo fills both.
+
+**Re-clean needed?** Kustomer's "Reclean Scheduling Required" (Yes / Done), renamed, with a No:
+No / Yes / Done. Needed before resolving. A status of To schedule a reclean or Reclean scheduled
+sets Yes on its own (never over Done); a final resolution of Reclean needs Done.
+
+**To resolve: asked in one dialog.** What we proposed (pick and line), Re-clean needed?, Final
+Resolution Category, Final Resolution Details, Is the client fully satisfied?, Manager Impact
+Assessment (the dollars; 0 when it cost nothing), MIA Categories (only when it cost something),
+Complaint Type, Complaint Category and Tier Level. Whatever the complaint already has is filled
+in, and the final resolution starts from what was proposed; the button reads "N left to answer"
+until all are, then "Close complaint". Each panel says how many it still needs. The server
+applies the same rule, whatever the screen sends.
+
+**Getting good answers.** The text boxes say what to write (Complaint Notes: what the client says
+went wrong, where, and what they asked for; Cleaner Feedback; the two solution lines). An answer
+under 25 characters gets a nudge ("A bit short..."); nothing is refused and there is no maximum.
+A new complaint is **filled in from the visit it is about**, where the reports' visit history has
+it: the booking its conversation is linked to, else the visit on the service date given, else
+the client's latest visit in the last 30 days (a guess, and the page says so). It fills Original
+Service Date, Cleaner Name (only when one cleaner did the visit), Frequency (when it is one of
+the picklist's) and Location, never over something typed. The complaint shows what was filled
+and from which visit (`source_meta.prefilled`) until it is closed.
+
+**Delete.** (On with the switch off too, as in production; described above.) Anyone can delete a complaint, after a warning that names it ("Delete this
+complaint?" / Keep it / Delete complaint). A deleted complaint leaves every list, count, the
+customer's history, High complainers and the Inbox strip. It is kept in the database
+(`deleted_at`, `deleted_by`; nothing is purged) and listed under **Deleted (last 30 days)**,
+where the person who deleted it, a supervisor or an admin can **Restore** it for 30 days. A
+deleted complaint cannot be changed or commented on until it is restored. Both actions go in the
+audit log (`complaint.deleted`, `complaint.restored`).
+
+**Left menu.** The same saved views, grouped: In progress, Resolved, Follow-ups, Everything.
+
+**Not built yet.** Drafting Complaint Notes from the conversation or a call for the agent to
+confirm; LTV of Client from the visit history; checking the Customer card's figures (first on
+record, cleaner pattern, tone, value, how often and for how much they book) against Launch27.
 
 ## Cleaner Adjustment (pay adjustments)
 
