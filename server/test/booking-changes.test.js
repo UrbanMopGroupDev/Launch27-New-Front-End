@@ -199,3 +199,59 @@ describe('/api/bookings/:id/changes', () => {
     assert.deepEqual(outbound.slice(before), []);
   });
 });
+
+// A client tips online in Launch27: the planner's read notices it (booking_tip_changes) and the
+// booking's Changes tab lists it, with the tip before and after.
+describe('booking changes: tips changed in Launch27', () => {
+  let db;
+  let changes;
+  let writes;
+  const tip = (booking, from, to, prev, seen) => db.query('INSERT INTO booking_tip_changes (booking_id, tip_from, tip_to, visit_date, prev_read_at, seen_at) VALUES ($1,$2,$3,$4,$5,$6)', [booking, from, to, '2026-12-15', prev, seen]);
+  before(async () => {
+    db = await openDb();
+    await seed(db);
+    writes = createWriteLog({ db });
+    changes = createBookingChanges({ db, schedule: { cleaners: async () => ({ cleaners: [] }) } });
+    await db.query("INSERT INTO users (email, name) VALUES ('kim@example.com', 'Kim Example')");
+    const stamp = async (when) => db.query('UPDATE l27_writes SET at = $1 WHERE id = (SELECT max(id) FROM l27_writes)', [when]);
+    // Booking 800: the client tips $20 after the visit, then makes it $25, then takes it off.
+    await tip(800, 0, 20, '2026-12-17T13:00:00Z', '2026-12-17T14:00:00Z');
+    await tip(800, 20, 25, '2026-12-17T14:00:00Z', '2026-12-17T15:00:00Z');
+    await tip(800, 25, 0, null, '2026-12-17T18:00:00Z');
+    // Booking 801: Kim saves a $15 tip with the Tip button; the planner sees it on its next read.
+    await writes.record({ email: 'kim@example.com', source: 'app screens', method: 'PUT', path: '/v1/staff/bookings/801/tip', body: { tip: 15 }, outcome: 'done', status: 200 });
+    await stamp('2026-12-17T14:10:00Z');
+    await tip(801, 0, 15, '2026-12-17T14:00:00Z', '2026-12-17T15:00:00Z');
+    // Booking 802: a tip refused by Launch27, then the client tips $15 themselves later.
+    await writes.record({ email: 'kim@example.com', source: 'app screens', method: 'PUT', path: '/v1/staff/bookings/802/tip', body: { tip: 15 }, outcome: 'refused', status: 422, error: 'no' });
+    await stamp('2026-12-17T14:10:00Z');
+    await tip(802, 0, 15, '2026-12-17T14:00:00Z', '2026-12-17T15:00:00Z');
+  });
+  after(() => db.close());
+
+  test('a tip added, changed and removed in Launch27: old and new, newest first, who not known', async () => {
+    const { events } = await changes.list(800);
+    assert.deepEqual(events.map((e) => [e.at, e.source, e.kind, e.what, e.changes, e.who]), [
+      ['2026-12-17T18:00:00.000Z', 'launch27', 'tip', 'Tip removed', [{ field: 'Tip', from: '$25.00', to: '$0.00' }], null],
+      ['2026-12-17T15:00:00.000Z', 'launch27', 'tip', 'Tip changed', [{ field: 'Tip', from: '$20.00', to: '$25.00' }], null],
+      ['2026-12-17T14:00:00.000Z', 'launch27', 'tip', 'Tip added', [{ field: 'Tip', from: '$0.00', to: '$20.00' }], null],
+    ]);
+    const added = events.at(-1);
+    assert.equal(added.noticed, true);
+    assert.equal(added.noticed_since, '2026-12-17T13:00:00.000Z');
+    assert.equal(added.note, "Made in Launch27 (for example a client tipping online) after Dec 17, 8:00 a.m., when the platform last read it. Noticed on the platform's next read, so the time shown is when it was seen.");
+    assert.equal(events[0].noticed_since, null);
+    assert.equal(events[0].note, "Made in Launch27 (for example a client tipping online). Noticed on the platform's next read, so the time shown is when it was seen.");
+  });
+
+  test('a tip saved from the platform and seen on the next read is one line, the platform\'s', async () => {
+    const { events } = await changes.list(801);
+    assert.deepEqual(events.map((e) => [e.source, e.who, e.what, e.outcome]), [['platform', 'Kim Example', 'Tip set', 'done']]);
+    assert.equal(events[0].confirmed, 'Tip of $15.00 seen in Launch27');
+  });
+
+  test('a tip Launch27 refused from the platform does not hide the tip the client then added', async () => {
+    const { events } = await changes.list(802);
+    assert.deepEqual(events.map((e) => [e.source, e.what, e.outcome]), [['launch27', 'Tip added', null], ['platform', 'Tip set', 'refused']]);
+  });
+});

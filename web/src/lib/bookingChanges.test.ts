@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Booking, BookingComment } from '../types';
-import { changeText, filterEvents, historyEvents, launch27Events, mergeEvents, outcomeLabel, sourceLabel, whoText, withHistory, type ChangeEvent } from './bookingChanges';
+import { changeText, filterEvents, historyEvents, launch27Events, mergeEvents, outcomeLabel, sourceLabel, tipCents, whoText, withBookingTip, withHistory, type ChangeEvent } from './bookingChanges';
 
 // Made-up people throughout.
 const booking = (over: Record<string, unknown> = {}) => ({ id: 700, created_at: '2026-12-01T15:00:00Z', created_by: { id: 1, name: 'Sam Example' }, ...over }) as unknown as Booking;
@@ -142,4 +142,69 @@ describe('booking changes: a tip saved here is one line', () => {
     expect(mergeEvents([ev({ kind: 'charge', what: 'Tip set', changes: [{ field: 'Tip', to: '$15.00' }], at: '2026-12-16T17:19:00Z' })], l27)).toHaveLength(2);
     expect(mergeEvents([ev({ kind: 'charge', what: 'Tip set', outcome: 'refused', changes: [{ field: 'Tip', to: '$20.00' }], at: '2026-12-16T17:19:00Z' })], l27)).toHaveLength(2);
   });
+});
+
+// A client tips online in Launch27. The platform's read notices it (a server line: noticed);
+// Launch27's own Changes list, when it can be read, has it with who and the exact time.
+describe('booking changes: a tip changed in Launch27', () => {
+  const noticed = (over: Partial<ChangeEvent> = {}) => ev({ id: 't1', source: 'launch27', kind: 'tip', what: 'Tip added', who: null, outcome: null, at: '2026-12-17T15:00:00Z', noticed: true, noticed_since: '2026-12-17T14:00:00Z', changes: [{ field: 'Tip', from: '$0.00', to: '$20.00' }], ...over });
+  const fromL27 = (when: string, amount = '20.0') => historyEvents([{ who: { type: 'Tenant::Customer', name: 'Ada Example' }, what: { title: 'Updated Booking', details: [{ title: 'Tip', old: null, new: amount }] }, when }]);
+
+  it('noticed on the platform\'s read: listed, with the tip before and after', () => {
+    const out = mergeEvents([noticed()], []);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ what: 'Tip added', who: null, changes: [{ field: 'Tip', from: '$0.00', to: '$20.00' }] });
+    expect(whoText(out[0])).toBe('Not recorded');
+  });
+
+  it('Launch27\'s own line for the same tip replaces it: who (the client) and when', () => {
+    const out = mergeEvents([noticed()], fromL27('2026-12-17T14:37:00Z'));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ who: 'Ada Example (client)', at: '2026-12-17T14:37:00Z', what: 'Tip added' });
+  });
+
+  it('another amount, or a tip from before the read before, stays a line of its own', () => {
+    expect(mergeEvents([noticed()], fromL27('2026-12-17T14:37:00Z', '25.0'))).toHaveLength(2);
+    expect(mergeEvents([noticed()], fromL27('2026-12-17T11:00:00Z'))).toHaveLength(2);
+    // With no read before known, Launch27's line within two hours is the same tip.
+    expect(mergeEvents([noticed({ noticed_since: null })], fromL27('2026-12-17T13:30:00Z'))).toHaveLength(1);
+    expect(mergeEvents([noticed({ noticed_since: null })], fromL27('2026-12-17T12:00:00Z'))).toHaveLength(2);
+  });
+
+  it('amounts compare in cents, whatever way they are written', () => {
+    expect([tipCents('$20.00'), tipCents('20'), tipCents('$1,020.5'), tipCents('empty'), tipCents(0), tipCents('n/a')]).toEqual([2000, 2000, 102050, 0, 0, NaN]);
+  });
+});
+
+describe('booking changes: the tip on the booking is always listed', () => {
+  const tipped = (tip: number) => booking({ summary: { tip } });
+
+  it('a tip no line explains (from before the platform kept tips): listed, time and who not recorded', () => {
+    const out = withBookingTip(launch27Events(tipped(20), []), tipped(20));
+    expect(out.map((e) => e.what)).toEqual(['Tip on the booking', 'Booking created']);
+    expect(out[0]).toMatchObject({ source: 'launch27', kind: 'tip', at: '2026-12-01T15:00:00Z', time_unknown: true, who: null, changes: [{ field: 'Tip', to: '$20.00' }] });
+    expect(out[0].note).toMatch(/When it was added and by whom isn't recorded here/);
+  });
+
+  it('not added when a line already says the tip, nor when there is no tip', () => {
+    const facts = launch27Events(tipped(20), []);
+    const seen = [ev({ source: 'launch27', kind: 'tip', what: 'Tip changed', who: null, outcome: null, changes: [{ field: 'Tip', from: '$10.00', to: '$20.00' }] }), ...facts];
+    expect(withBookingTip(seen, tipped(20))).toEqual(seen);
+    const fromLaunch27 = [...fromHistory(), ...facts];
+    expect(withBookingTip(fromLaunch27, tipped(20))).toEqual(fromLaunch27);
+    expect(withBookingTip(facts, tipped(0))).toEqual(facts);
+    expect(withBookingTip(facts, booking())).toEqual(facts);
+  });
+
+  it('a tip Launch27 refused, or another amount, does not explain it', () => {
+    const facts = launch27Events(tipped(20), []);
+    const refused = [ev({ kind: 'charge', what: 'Tip set', outcome: 'refused', changes: [{ field: 'Tip', to: '$20.00' }] }), ...facts];
+    expect(withBookingTip(refused, tipped(20)).some((e) => e.what === 'Tip on the booking')).toBe(true);
+    const other = [ev({ kind: 'charge', what: 'Tip set', changes: [{ field: 'Tip', to: '$15.00' }] }), ...facts];
+    expect(withBookingTip(other, tipped(20)).some((e) => e.what === 'Tip on the booking')).toBe(true);
+  });
+
+  function fromHistory() {
+    return historyEvents([{ who: { type: 'Tenant::Customer', name: 'Ada Example' }, what: { title: 'Updated Booking', details: [{ title: 'Tip', old: null, new: '20.0' }] }, when: '2026-12-15T18:00:00Z' }]);
+  }
 });

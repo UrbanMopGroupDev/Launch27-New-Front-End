@@ -4,6 +4,9 @@
 //   2. Changes the planner noticed in Launch27 between two reads (schedule_changes: moved,
 //      cleaner changed, cancelled): what it was and what it became. Who made them is not known.
 //   3. Texts and emails sent from the platform in a conversation linked to the booking.
+//   4. Tips changed in Launch27 itself (a client tipping online, or someone in Launch27), as the
+//      planner's reads saw them (booking_tip_changes): the tip before and after. Who is not known
+//      here; Launch27's own Changes list, merged in by the page, names them when it has the tip.
 // Read only. Nothing here calls Launch27. Launch27's own Changes list
 // (GET /v1/staff/bookings/:id/history) is read by the booking page with the signed-in person's
 // own login and merged in there (docs/booking-changes.md).
@@ -112,6 +115,18 @@ const SOURCE_NAME = { 'app screens': null, 'planner assign': 'Scheduling planner
 const NOTICED = { moved: 'Date or time changed', cleaner_changed: 'Cleaner changed', cancelled: 'Booking cancelled' };
 // A change the planner notices within this long after the platform sent one is that same change.
 const SAME_CHANGE_MS = 20 * 60_000;
+// A tip is noticed on the hourly full read (past visits) or the next quick one: without the time of
+// the read before, a tip the platform saved this long before it was seen is that same tip.
+const TIP_WINDOW_MS = 2 * 60 * 60_000;
+const money = (n) => `$${Number(n).toFixed(2)}`;
+// "$15.00", "15" or "empty" (no tip) in cents; NaN for anything else.
+const cents = (v) => {
+  const t = String(v ?? '').replace(/[$,\s]/g, '');
+  if (t === '' || /^empty$/i.test(t)) return 0;
+  const n = Number(t);
+  return Number.isFinite(n) ? Math.round(n * 100) : NaN;
+};
+const TORONTO = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 export function createBookingChanges({ db, schedule = null }) {
   async function names() {
@@ -166,6 +181,38 @@ export function createBookingChanges({ db, schedule = null }) {
         continue;
       }
       events.push({ id: `s${s.id}`, at: iso(s.created_at), source: 'launch27', kind: s.kind, what: NOTICED[s.kind], detail: s.title, changes, who: null, from_screen: null, outcome: null, note: 'Made in Launch27. Seen on the planner\'s next read, so the time is when it was noticed.', link: null });
+    }
+
+    // Tips changed in Launch27 itself, seen on the planner's reads.
+    const tips = (await db.query(
+      'SELECT id, tip_from, tip_to, prev_read_at, seen_at FROM booking_tip_changes WHERE booking_id = $1 ORDER BY seen_at, id', [id])).rows;
+    for (const t of tips) {
+      const from = Number(t.tip_from);
+      const to = Number(t.tip_to);
+      const at = new Date(t.seen_at).getTime();
+      const since = t.prev_read_at ? new Date(t.prev_read_at).getTime() : at - TIP_WINDOW_MS;
+      // A tip the platform saved (the Tip button, or an edit with a tip), seen again on the next
+      // read: one line, the platform's, which knows who.
+      const mine = events.filter((e) => {
+        if (e.source !== 'platform' || e.outcome !== 'done' || !['charge', 'edit'].includes(e.kind)) return false;
+        const tip = e.changes.find((c) => /^tip$/i.test(c.field));
+        const when = new Date(e.at).getTime();
+        return tip && cents(tip.to) === Math.round(to * 100) && when >= since - 60_000 && when <= at;
+      }).at(-1);
+      if (mine) {
+        mine.confirmed = `Tip of ${money(to)} seen in Launch27`;
+        continue;
+      }
+      events.push({
+        id: `t${t.id}`, at: iso(t.seen_at), source: 'launch27', kind: 'tip',
+        what: to === 0 ? 'Tip removed' : from === 0 ? 'Tip added' : 'Tip changed',
+        changes: [{ field: 'Tip', from: money(from), to: money(to) }],
+        who: null, from_screen: null, outcome: null, link: null,
+        // Launch27's own Changes list, when the page can read it, has this tip with who and the exact time.
+        noticed: true,
+        noticed_since: t.prev_read_at ? iso(t.prev_read_at) : null,
+        note: `Made in Launch27 (for example a client tipping online)${t.prev_read_at ? ` after ${TORONTO.format(new Date(t.prev_read_at))}, when the platform last read it` : ''}. Noticed on the platform's next read, so the time shown is when it was seen.`,
+      });
     }
 
     const sent = (await db.query(
