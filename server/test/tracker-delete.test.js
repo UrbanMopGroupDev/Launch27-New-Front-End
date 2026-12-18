@@ -131,7 +131,7 @@ describe('Complaint tracking: delete and restore over the API', () => {
   test('anyone signed in can delete; the deleter or a lead restores; a deleted complaint cannot be changed', async () => {
     const db = await openDb();
     const mock = createMockLaunch27({ password: 'demo' });
-    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo', TRACKER_GUIDED: '0' });
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo', TRACKER_GUIDED: '0', COMPLAINT_CASE_V2: '0' });
     const server = createApp(config, { db, fetchImpl: mock, log: quiet }).listen(0);
     await new Promise((r) => server.once('listening', r));
     try {

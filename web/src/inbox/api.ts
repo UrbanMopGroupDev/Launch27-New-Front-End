@@ -205,6 +205,8 @@ export interface ConversationRow {
   contact_name: string | null;
   contact_roles: Role[] | null;
   has_complaint: boolean;
+  /** Complaint Case v2: this looks like a complaint with no case yet (red: past the unlogged limit). */
+  complaint_flag?: 'yellow' | 'red' | null;
   /** Open here, but snoozed in Kustomer when the team moved over. */
   kustomer_snoozed?: boolean;
   kustomer_snooze_until?: string | null;
@@ -725,6 +727,9 @@ export interface Counts {
   team?: { id: number; name: string; open: number }[];
   mine: number;
   unassigned: number;
+  /** Complaint Case v2: conversations that look like a complaint and have no case (red: overdue). */
+  possible_complaints?: number;
+  possible_complaints_red?: number;
   breached: number;
   mentions: number;
   queues: Record<string, number>;

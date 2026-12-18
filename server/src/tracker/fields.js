@@ -103,6 +103,9 @@ export const RESTORE_DAYS = 30;
 
 // Kustomer's saved searches under "Complaint Tracking", in its order, with its filters.
 // `where` is fixed SQL (no user input). `sort` is the view's own order when the user picks none.
+// Case v2: a case closed by itself (the client never replied) is counted on its own view, never
+// with the cases we resolved. close_reason is empty outside Case v2, so this changes nothing there.
+const NOT_AUTO_CLOSED = "coalesce(r.close_reason, '') NOT LIKE 'Auto-closed%'";
 export const VIEWS = [
   { slug: 'for-review', group: 'open', name: 'For Review', where: statusIs('For Review') },
   { slug: 'awaiting-client-response', group: 'open', name: 'Awaiting client response', where: statusIs('Awaiting client response') },
@@ -110,17 +113,22 @@ export const VIEWS = [
   { slug: 'to-schedule-a-reclean', group: 'open', name: 'To Schedule a Reclean', where: statusIs('To schedule a reclean') },
   { slug: 'reclean-scheduled', group: 'open', name: 'Reclean scheduled', where: statusIs('Reclean scheduled') },
   { slug: 'for-refund', group: 'open', name: 'For Refund', where: statusIs('For refund') },
-  { slug: 'monetary-impact-assessment', group: 'resolved', name: 'Monetary Impact Assessment', where: `${statusIs('Closed')} AND ${empty('manager_impact_assessment')}` },
+  { slug: 'monetary-impact-assessment', group: 'resolved', name: 'Monetary Impact Assessment', where: `${statusIs('Closed')} AND ${empty('manager_impact_assessment')} AND ${NOT_AUTO_CLOSED}` },
   // Closing now needs the cost (MIA) from whoever closes, so the managers' check moved here:
   // closed since that rule started (Nov 27, 2026) and no Manager Approval yet. A manager signs
   // off by picking themselves as Manager Approval.
   { slug: 'manager-review', group: 'resolved', extra: true, name: 'Closed - Awaiting Manager Review', where: `${statusIs('Closed')} AND r.closed_date >= DATE '${MANAGER_REVIEW_FROM}' AND ${empty('manager_approval')}`, sort: 'closed_date' },
-  { slug: 'all-closed', group: 'resolved', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')})` },
+  { slug: 'all-closed', group: 'resolved', name: 'All Closed Complaints', where: `${statusIs('Closed')} AND NOT (${empty('manager_impact_assessment')}) AND ${NOT_AUTO_CLOSED}` },
   { slug: 'overview', group: 'all', name: 'All Complaints Overview', where: 'r.original_service_date IS NOT NULL' },
   { slug: 'um-portal-required', group: 'checks', name: 'Input to UM Portal Required', where: empty('input_into_um_portal'), sort: 'rating_days_left' },
   { slug: 'no-mia-categories', group: 'checks', name: 'No MIA Categories yet', where: empty('mia_categories') },
   { slug: 'um-portal-positive', group: 'checks', name: 'Input to UM Portal - Positive Feedback', kind: 'conversations' },
   { slug: 'resolved-internal', group: 'open', name: 'Complaint Resolved | For Internal Investigation', where: statusIs('Complaint Resolved | For Internal Investigation') },
+  // Complaint Case v2 only.
+  { slug: 'resolved', group: 'resolved', v2: true, name: 'Resolved', where: statusIs('Resolved') },
+  { slug: 'escalations', group: 'checks', v2: true, name: 'Waiting for the office manager', where: `(r.escalation->'refund'->>'state' = 'pending' OR r.escalation->'damage'->>'state' = 'pending')` },
+  { slug: 'damage', group: 'checks', v2: true, name: 'Damage', where: `r.damage_flag AND NOT (${statusIs('Closed')})` },
+  { slug: 'auto-closed', group: 'resolved', v2: true, name: 'Auto-closed: no response', where: `${statusIs('Closed')} AND r.close_reason LIKE 'Auto-closed%'` },
   // Guided tracker only. Marked Done before "Update status" replaced it, and never given the
   // status Closed: each needs its real status.
   { slug: 'marked-done', group: 'open', guided: true, name: 'Marked done, not closed', where: `r.state = 'done' AND NOT (${statusIs('Closed')}) ` },
@@ -238,7 +246,13 @@ export const GUIDED_FIELDS = {
   reclean_scheduling_required: { label: 'Re-clean needed?', options: ['No', 'Yes', 'Done'] },
 };
 /** The fields of a complaint: Kustomer's as they are, or the guided tracker's. */
-export const fieldsFor = (guided) => (guided ? FIELDS.map((f) => (GUIDED_FIELDS[f.key] ? { ...f, ...GUIDED_FIELDS[f.key] } : f)) : FIELDS.filter((f) => !f.guided));
+export const fieldsFor = (guided, v2 = false) =>
+  (guided ? FIELDS.map((f) => (GUIDED_FIELDS[f.key] ? { ...f, ...GUIDED_FIELDS[f.key] } : f)) : FIELDS.filter((f) => !f.guided)).map((f) => (v2 && CASE_FIELDS[f.key] ? { ...f, ...CASE_FIELDS[f.key] } : f));
+// Complaint Case v2 (COMPLAINT_CASE_V2, docs/complaint-case.md): Resolved is its own status
+// (the solution is decided and the client knows), before Closed.
+export const CASE_FIELDS = {
+  status: { options: [...STATUSES.slice(0, -1), 'Resolved', 'Closed'] },
+};
 // Once the status moves past "For Review" we have offered the client something: say what.
 export const PROPOSE_FIELDS = ['proposed_solution_category', 'proposed_solution'];
 // Statuses that mean a re-clean is on its way.

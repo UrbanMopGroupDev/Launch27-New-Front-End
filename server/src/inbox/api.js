@@ -46,6 +46,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   // A note can carry pictures (pasted screenshots): up to 6 of 5 MB, a third more as base64.
   r.post('/conversations/:id/notes', express.json({ limit: '41mb' }));
   r.patch('/conversations/:id/notes/:noteId', express.json({ limit: '41mb' }));
+  r.post('/tracker/complaints/:id/photos', express.json({ limit: '41mb' })); // pictures dropped onto a complaint case
   r.use(express.json({ limit: '1mb' }));
 
   const roleFor = (email, isFirst) => {
@@ -272,8 +273,11 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       params.push(v);
       where.push(sql.replace('?', `$${params.length}`));
     };
-    if (status !== 'all') add('c.status = ?', status);
-    if (view === 'mine') add('c.owner_id = ?', req.user.id);
+    // "Possible complaints — unlogged" (docs/complaint-case.md): flagged conversations with no case yet, whatever their status.
+    const possible = view === 'possible-complaints';
+    if (status !== 'all' && !possible) add('c.status = ?', status);
+    if (possible) where.push('cf.conversation_id IS NOT NULL');
+    else if (view === 'mine') add('c.owner_id = ?', req.user.id);
     else if (view === 'unassigned') where.push('c.owner_id IS NULL');
     else if (view === 'breached') where.push('c.sla_breached_at IS NOT NULL');
     else if (view === 'mentions') add('EXISTS (SELECT 1 FROM notifications n WHERE n.conversation_id = c.id AND n.user_id = ? AND n.kind = \'mention\' AND n.read_at IS NULL)', req.user.id);
@@ -290,6 +294,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       const n = `$${params.length}`;
       where.push(`(co.name ILIKE ${n} OR c.their_identity ILIKE ${n} OR c.subject ILIKE ${n} OR c.last_preview ILIKE ${n})`);
     }
+    // A flagged conversation with no case after this long turns red and goes to the top of every list.
+    params.push(Math.round(tracker?.kase?.on ? (await tracker.kase.settings()).unlogged_hours : 24));
+    const redFlag = `(cf.conversation_id IS NOT NULL AND cf.flagged_at < now() - make_interval(hours => $${params.length}::int))`;
     params.push(Math.min(Number(limit) || 100, 500));
     const rows = await many(
       db,
@@ -297,6 +304,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
               c.awaiting_reply_since, c.l27_booking_id, c.their_identity, c.our_identity, c.snooze_until,
               c.queue_id, qu.name AS queue_name, c.owner_id, u.name AS owner_name, c.contact_id, co.name AS contact_name, co.roles AS contact_roles,
               c.complaint IS NOT NULL AS has_complaint,
+              CASE WHEN cf.conversation_id IS NULL THEN NULL WHEN ${redFlag} THEN 'red' ELSE 'yellow' END AS complaint_flag,
               -- Open here, snoozed in Kustomer at the move (until its snooze there has passed).
               (c.status = 'open' AND c.source_meta->'cutover'->>'snoozed' = 'true'
                 AND COALESCE((c.source_meta->'cutover'->>'snooze_until')::timestamptz, 'infinity') > now()) AS kustomer_snoozed,
@@ -305,8 +313,9 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
        LEFT JOIN contacts co ON co.id = c.contact_id
        LEFT JOIN queues qu ON qu.id = c.queue_id
        LEFT JOIN users u ON u.id = c.owner_id
+       LEFT JOIN complaint_flags cf ON cf.conversation_id = c.id AND cf.state = 'open'
        WHERE ${where.join(' AND ')}
-       ORDER BY ${Object.hasOwn(LIST_ORDER, sort) ? LIST_ORDER[sort] : LIST_ORDER.newest}
+       ORDER BY ${redFlag} DESC, ${Object.hasOwn(LIST_ORDER, sort) ? LIST_ORDER[sort] : LIST_ORDER.newest}
        LIMIT $${params.length}`,
       params,
     );
@@ -335,7 +344,12 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
        WHERE u.active GROUP BY u.id ORDER BY 2`,
       [visible, req.user.id],
     );
-    res.json({ ...row, mentions: mentions.n, queues: Object.fromEntries(byQueue.map((b) => [b.queue_id, b.n])), team });
+    // Flagged as a possible complaint, with no case yet (only while Complaint Case v2 is on).
+    const possible = tracker?.kase?.on
+      ? await one(db, `SELECT count(*)::int AS n, count(*) FILTER (WHERE cf.flagged_at < now() - make_interval(hours => $3::int))::int AS red FROM conversations c JOIN complaint_flags cf ON cf.conversation_id = c.id AND cf.state = 'open'
+           WHERE (c.queue_id = ANY($1::bigint[]) OR c.owner_id = $2 OR c.queue_id IS NULL) AND ${HAS_CONTENT}`, [visible, req.user.id, Math.round((await tracker.kase.settings()).unlogged_hours)])
+      : null;
+    res.json({ ...row, mentions: mentions.n, queues: Object.fromEntries(byQueue.map((b) => [b.queue_id, b.n])), team, ...(possible ? { possible_complaints: possible.n, possible_complaints_red: possible.red } : {}) });
   }));
 
   // ---------- one conversation ----------
@@ -1484,6 +1498,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const known = from ? await svc.contactsByIdentity(db, kind, from) : [];
     const lookup = !known.length && from ? await l27.identify(req.bearer, kind, from) : null;
     const result = await db.tx((q) => svc.ingestInbound(q, { ...m, external_id: m.external_id || undefined, meta: { simulated: true, by: req.user.email } }, { lookup }));
+    // Complaint Case v2: read it for complaint words now, not on the next timer tick.
+    if (tracker?.kase?.on) await tracker.kase.scan().catch(() => null);
     res.status(201).json(result);
   }));
 

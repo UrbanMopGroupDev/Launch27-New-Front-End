@@ -22,6 +22,11 @@ works today's complaints. Neither reads or changes the other's tables.
 > production** until Derek says, so production stays Kustomer's tracker through the move. See
 > [Guided tracker](#guided-tracker-tracker_guided) below.
 
+> **Complaint Case v2 (Dec 17, 2026, Derek's brief).** Each complaint becomes a case with its booking,
+> a coloured status bar, the margin a fix leaves, credits before refunds, notes with minimums, photos
+> from the thread, complaint flags in the Inbox and auto-close. Switch `COMPLAINT_CASE_V2`: **on in dev
+> and QA, off in production**. See [complaint-case.md](complaint-case.md).
+
 > **Complaint engine demo (dev and QA only).** Each open complaint shows a "Complaint engine" card:
 > the replies to choose from (Recommended, Alternative, Not recommended, Not allowed here), each
 > with its email written, and Send. Sample numbers, never in production:
