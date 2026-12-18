@@ -6,7 +6,7 @@ import { l27 } from '../api';
 import { fmtDateTime } from '../format';
 import { Icon } from './Icon';
 import {
-  changeText, fetchBookingChanges, filterEvents, historyEvents, HISTORY_PAGE, launch27Events, mergeEvents, outcomeLabel, sourceLabel, whoText, withHistory,
+  changeText, fetchBookingChanges, filterEvents, historyEvents, HISTORY_PAGE, launch27Events, mergeEvents, outcomeLabel, sourceLabel, whoText, withBookingTip, withHistory,
   type ChangeEvent, type ChangeFilter, type L27HistoryItem,
 } from '../lib/bookingChanges';
 
@@ -23,7 +23,11 @@ export function BookingChanges({ booking, comments }: { booking: Booking; commen
   // Launch27's own Changes list, read with the signed-in person's login, 50 at a time.
   const history = useInfiniteQuery({
     queryKey: ['booking', String(booking.id), 'l27-history'],
-    queryFn: ({ pageParam }) => l27<L27HistoryItem[]>(`/v1/staff/bookings/${booking.id}/history`, { offset: pageParam, limit: HISTORY_PAGE }).then((items) => ({ offset: pageParam, items: Array.isArray(items) ? items : [] })),
+    // Anything but a list is said, not shown as "no changes".
+    queryFn: ({ pageParam }) => l27<L27HistoryItem[]>(`/v1/staff/bookings/${booking.id}/history`, { offset: pageParam, limit: HISTORY_PAGE }).then((items) => {
+      if (!Array.isArray(items)) throw new Error('Launch27 sent something other than a list of changes');
+      return { offset: pageParam, items };
+    }),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.items.length < HISTORY_PAGE ? undefined : last.offset + HISTORY_PAGE),
     retry: false,
@@ -31,7 +35,9 @@ export function BookingChanges({ booking, comments }: { booking: Booking; commen
   });
   const fromHistory = (history.data?.pages || []).flatMap((p) => historyEvents(p.items, p.offset));
   const bookingFacts = launch27Events(booking, comments);
-  const all = mergeEvents(platform.data?.events || [], history.data ? withHistory(bookingFacts, fromHistory) : bookingFacts);
+  const merged = mergeEvents(platform.data?.events || [], history.data ? withHistory(bookingFacts, fromHistory) : bookingFacts);
+  // The tip on the booking, when no line explains it (only once everything has loaded).
+  const all = platform.isLoading || history.isLoading ? merged : withBookingTip(merged, booking);
   const events = filterEvents(all, filter);
   return (
     <section className="card story bk-changes">
@@ -56,7 +62,7 @@ export function BookingChanges({ booking, comments }: { booking: Booking; commen
       {history.error && (
         <p className="bk-changes-note small">
           <Icon name="alert" /> <span><b>Launch27's own Changes list couldn't be read</b> ({(history.error as Error).message}). Listed: everything done from this platform, who created and cancelled the booking,
-          its comments, and date, time or cleaner changes made in Launch27. Other edits made directly in Launch27 (such as a tip a client added) are in Launch27's Changes tab.</span>
+          its comments, and date, time, cleaner and tip changes made in Launch27 (seen on the platform's reads, so who made them isn't known). Other edits made directly in Launch27 are in Launch27's Changes tab.</span>
         </p>
       )}
     </section>
@@ -85,7 +91,7 @@ function ChangeRow({ e }: { e: ChangeEvent }) {
         ))}
         {e.note && <div className={bad ? 'small warn' : 'small muted'}>{e.note}</div>}
         <div className="muted small">
-          {fmtDateTime(e.at)} · {e.source === 'launch27' && !e.who ? 'who: not recorded' : `by ${whoText(e)}`}
+          {e.time_unknown ? 'When: not recorded' : fmtDateTime(e.at)} · {e.source === 'launch27' && !e.who ? 'who: not recorded' : `by ${whoText(e)}`}
           {e.from_screen ? ` · ${e.from_screen}` : ''}
           {e.link && <> · <Link to={e.link}>Open conversation</Link></>}
         </div>

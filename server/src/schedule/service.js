@@ -131,7 +131,35 @@ export function slimVisit(b) {
     note_tags: noteHints(b.staff_notes),
     // The booking form's "Any Pets?" answer ("Yes - Dog"), for cleaners who can't work around pets.
     pets: petsAnswer(b.custom_fields),
+    // The tip on the booking (Launch27's summary.tip, dollars), so a tip added in Launch27 (a
+    // client tipping online) is noticed and listed on the booking's Changes tab (tipChanges).
+    tip: tipOf(b),
   };
+}
+
+/** A booking's tip in dollars as Launch27 shows it (summary.tip); null when the row doesn't say. */
+export function tipOf(b) {
+  const t = b?.summary?.tip;
+  if (t === null || t === undefined || t === '' || !Number.isFinite(Number(t))) return null;
+  return Math.round(Number(t) * 100) / 100;
+}
+
+/**
+ * Tips that changed between two reads of Launch27, on every booking both reads have: past visits
+ * too, since a client usually tips after the visit. A read that did not carry the tip (a snapshot
+ * from before tips were kept) is no comparison, so nothing is reported for it. Who changed it
+ * is not known; the booking's Changes tab says so.
+ */
+export function tipChanges(prev, next) {
+  const before = new Map((prev?.visits || []).filter((v) => v.id && v.tip != null).map((v) => [v.key, v]));
+  const out = [];
+  for (const a of next?.visits || []) {
+    if (!a.id || a.tip == null) continue;
+    const b = before.get(a.key);
+    if (!b || Math.round(b.tip * 100) === Math.round(a.tip * 100)) continue;
+    out.push({ booking_id: Number(a.id), from: b.tip, to: a.tip, visit_date: a.date || null, prev_read_at: prev.taken_at || null });
+  }
+  return out;
 }
 // What a client's home is known to have: pets from their next visit's "Any Pets?" answer (else
 // their latest past one) and their tags; smoking from their tags only (Launch27 has no question).
@@ -629,17 +657,22 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       await loadUnavailable();
       const next = index(data);
       const found = [...(prev ? diff(prev, next) : []), ...problems(next)];
+      const tips = prev ? tipChanges(prev, data) : [];
       let added = 0;
       await db.tx(async (q) => {
         if (restart) await q.query("UPDATE schedule_changes SET resolved_at = now(), resolution = 'gone' WHERE resolved_at IS NULL");
         await q.query('INSERT INTO schedule_snapshots (data) VALUES ($1::jsonb)', [JSON.stringify(data)]);
         await q.query('DELETE FROM schedule_snapshots WHERE id NOT IN (SELECT id FROM schedule_snapshots ORDER BY id DESC LIMIT 2)');
         added = await recordChanges(q, found);
+        // A tip changed in Launch27 (e.g. a client tipping online): kept for the booking's Changes tab.
+        for (const c of tips) {
+          await q.query('INSERT INTO booking_tip_changes (booking_id, tip_from, tip_to, visit_date, prev_read_at, seen_at) VALUES ($1,$2,$3,$4,$5,$6)', [c.booking_id, c.from, c.to, c.visit_date, c.prev_read_at, data.taken_at]);
+        }
       });
       snap = next;
       await recordDays(next);
       lastRun = (await db.query("UPDATE schedule_runs SET status = 'done', finished_at = now(), visits = $2, cleaners = $3, changes = $4 WHERE id = $1 RETURNING *", [run.id, data.visits.length, data.cleaners.length, added])).rows[0];
-      log.info('schedule updated', { trigger, kind: doNear ? 'near' : 'full', visits: data.visits.length, cleaners: data.cleaners.length, changes: added });
+      log.info('schedule updated', { trigger, kind: doNear ? 'near' : 'full', visits: data.visits.length, cleaners: data.cleaners.length, changes: added, tips: tips.length });
       return lastRun;
     } catch (err) {
       if (/returned 401/.test(err.message)) cachedBearer = null;

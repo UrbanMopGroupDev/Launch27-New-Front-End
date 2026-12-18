@@ -3,6 +3,8 @@
 // are added here from the booking the page already has, and Launch27's own Changes list
 // (GET /v1/staff/bookings/:id/history, read with the signed-in person's own login) is merged
 // in: every change Launch27 recorded, e.g. a tip a client added online (docs/booking-changes.md).
+// A tip changed in Launch27 is also noticed by the platform's own reads (the server's tip lines),
+// and a tip on the booking that nothing else explains is still listed (withBookingTip).
 
 import type { Booking, BookingComment } from '../types';
 
@@ -24,6 +26,11 @@ export interface ChangeEvent {
   link?: string | null;
   /** The planner later saw this same change in Launch27. */
   confirmed?: string;
+  /** Seen on the platform's read of Launch27 (a tip): made after noticed_since, by someone not known. */
+  noticed?: boolean;
+  noticed_since?: string | null;
+  /** Launch27 doesn't say when (a tip already on the booking): `at` only places the line. */
+  time_unknown?: boolean;
 }
 export interface PlatformChanges { events: ChangeEvent[]; launch27_history: { available: boolean; why?: string; read_by?: 'browser' } }
 
@@ -63,6 +70,16 @@ export function launch27Events(b: Booking, comments: BookingComment[] | null | u
 
 const SAME_CHANGE_MS = 20 * 60_000;
 const near = (a: string, b: string) => Math.abs(new Date(a).getTime() - new Date(b).getTime()) <= SAME_CHANGE_MS;
+// A tip noticed on the platform's read with no read before it known: Launch27's line this long before is the same tip.
+const NOTICED_WINDOW_MS = 2 * 60 * 60_000;
+const SLACK_MS = 5 * 60_000;
+/** "$15.00", "15" or "empty" (no tip) in cents; NaN for anything else. */
+export function tipCents(v: string | number | null | undefined): number {
+  const t = String(v ?? '').replace(/[$,\s]/g, '');
+  if (t === '' || /^empty$/i.test(t)) return 0;
+  const n = Number(t);
+  return Number.isFinite(n) ? Math.round(n * 100) : NaN;
+}
 
 /**
  * One list, newest first. The same thing is never listed twice: a cancellation the platform sent
@@ -81,8 +98,17 @@ export function mergeEvents(platform: ChangeEvent[], launch27: ChangeEvent[]): C
   // and whether Launch27 took it), with Launch27's amount before.
   const tipOf = (e: ChangeEvent) => e.changes.find((c) => /^tip$/i.test(c.field));
   const sentTips = all.filter((e) => e.source === 'platform' && e.outcome === 'done' && /^Tip (set|removed)$/.test(e.what));
-  const twin = (p: ChangeEvent) => all.find((h) => h.source === 'launch27' && h.kind === 'tip' && near(h.at, p.at) && tipOf(h)?.to === tipOf(p)?.to);
+  const fromHistory = (h: ChangeEvent) => h.source === 'launch27' && h.kind === 'tip' && !h.noticed;
+  const twin = (p: ChangeEvent) => all.find((h) => fromHistory(h) && near(h.at, p.at) && tipOf(h)?.to === tipOf(p)?.to);
   const twins = new Set(sentTips.map(twin).filter(Boolean));
+  // A tip the platform noticed on its read of Launch27 that Launch27's own Changes list also has
+  // (made after the read before, to the same amount): Launch27's line, which says who and when.
+  const noticedTwin = (n: ChangeEvent) => {
+    const at = new Date(n.at).getTime();
+    const since = n.noticed_since ? new Date(n.noticed_since).getTime() : at - NOTICED_WINDOW_MS;
+    return all.some((h) => fromHistory(h) && tipCents(tipOf(h)?.to) === tipCents(tipOf(n)?.to) && new Date(h.at).getTime() >= since - SLACK_MS && new Date(h.at).getTime() <= at + SLACK_MS);
+  };
+  for (const n of all) if (n.noticed && n.kind === 'tip' && noticedTwin(n)) twins.add(n);
   // Kept on the platform's line: Launch27's reason and fee for a cancellation it sent.
   const out = all
     .filter((e) => !twins.has(e))
@@ -93,6 +119,35 @@ export function mergeEvents(platform: ChangeEvent[], launch27: ChangeEvent[]): C
       return e.kind === 'cancel' && e.outcome === 'done' && cancelled && near(e.at, cancelled.at) ? { ...e, changes: [...e.changes, ...cancelled.changes.filter((c) => !e.changes.some((x) => x.field === c.field))] } : e;
     });
   return out.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+}
+
+/**
+ * The tip Launch27 shows on the booking now, when no line in the list explains it (a tip from
+ * before the platform kept tips, or one made with the booking): still listed, saying that when
+ * and by whom isn't known. Placed at the booking's creation; the row shows no time.
+ */
+export function withBookingTip(events: ChangeEvent[], b: Booking): ChangeEvent[] {
+  const tip = tipCents(b.summary?.tip ?? 0);
+  if (!(tip > 0)) return events;
+  const explained = events.some((e) => (e.outcome === null || e.outcome === 'done') && e.changes.some((c) => /^tip$/i.test(c.field) && tipCents(c.to) === tip));
+  if (explained) return events;
+  const at = b.created_at || b.service_date;
+  if (!at) return events;
+  const line: ChangeEvent = {
+    id: 'l27-tip-now',
+    at,
+    source: 'launch27',
+    kind: 'tip',
+    what: 'Tip on the booking',
+    changes: [{ field: 'Tip', to: `$${(tip / 100).toFixed(2)}` }],
+    who: null,
+    outcome: null,
+    link: null,
+    time_unknown: true,
+    note: "Launch27 shows this tip on the booking. When it was added and by whom isn't recorded here (it was added with the booking, or before the platform kept tips); Launch27's own Changes tab may say.",
+  };
+  // Newest first; at the same time as the creation, the tip goes above it (it came with or after it).
+  return [...events, line].sort((x, y) => new Date(y.at).getTime() - new Date(x.at).getTime() || Number(!!y.time_unknown) - Number(!!x.time_unknown));
 }
 
 export const changeText = (c: FieldChange) => (c.from !== undefined ? `${c.field}: ${c.from} → ${c.to ?? ''}` : `${c.field}: ${c.to ?? ''}`);
