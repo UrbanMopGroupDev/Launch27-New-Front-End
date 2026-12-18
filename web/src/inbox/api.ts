@@ -84,6 +84,8 @@ export interface WorkspaceSettings {
   stall_alert_count: number;
   held_alert_minutes: number;
   team_signature: string;
+  scorecard_shared: boolean;
+  scorecard_ranking: boolean;
   held_escalate_minutes: number;
   stall_alert_minutes: number;
   stall_alert_every_minutes: number;
@@ -185,6 +187,33 @@ export interface Complaint {
   outcome?: 'return clean' | 'credit' | 'refund' | 'none' | 'pending';
   monetary_impact?: number | null;
   status?: 'open' | 'resolved';
+}
+
+/** One person's week on the team scorecard (server/src/inbox/scorecard.js). */
+export interface WeekNumbers {
+  done: number;
+  replies: number;
+  reply_minutes: number | null;
+  done_hours: number | null;
+  nudges: number;
+}
+export interface ScorecardPerson extends WeekNumbers {
+  id: number;
+  name: string;
+  photo_at: string | null;
+  rank: number | null;
+  before: WeekNumbers;
+  open_now: number | null;
+  oldest_open_at: string | null;
+}
+export interface Scorecard {
+  week: { start: string; end: string };
+  before: { start: string; end: string };
+  shared: boolean;
+  ranking: boolean;
+  timezone: string;
+  people: ScorecardPerson[];
+  me: number;
 }
 
 export interface SignatureDetails {
@@ -906,6 +935,7 @@ export const inbox = {
   readNotifications: () => call<void>('POST', '/notifications/read'),
   /** Why each waiting conversation isn't assigned, and who works which queue (supervisors and admins). */
   routingCheck: () => call<RoutingCheck>('GET', '/supervisor/routing'),
+  scorecard: (weeksAgo = 0) => call<Scorecard>('GET', `/scorecard?weeks_ago=${weeksAgo}`),
   supervisor: () => call<{ queues: { id: number; name: string; slug: string; open: number; unassigned: number; breached: number; oldest_waiting: string | null; done_today: number }[]; agents: { id: number; name: string | null; email: string; presence: Presence; role: string; open: number; breached: number; done_today: number; status_id: number | null; status: string | null; status_kind: StatusKind | null; status_color: string | null; status_max: number | null; status_since: string | null; away_minutes_today: number }[]; first_response: { median_minutes: number | null; n: number } }>('GET', '/supervisor'),
   rules: () => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('GET', '/admin/rules'),
   saveRules: (rules: Rule[]) => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('PUT', '/admin/rules', { rules }),

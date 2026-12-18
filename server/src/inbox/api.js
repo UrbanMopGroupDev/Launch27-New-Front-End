@@ -23,6 +23,7 @@ import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
 import { CHANNELS, HAS_CONTENT, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
 import { cleanPhone } from './email/signature.js';
 import { lastTouch } from './held.js';
+import { scorecard } from './scorecard.js';
 import { routingHealth } from './routing-health.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
 
@@ -1141,6 +1142,13 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const frt = await one(db, `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_response_at - created_at)/60) AS median_minutes, count(*)::int AS n
       FROM conversations WHERE first_response_at IS NOT NULL AND created_at >= now() - interval '7 days'`);
     res.json({ queues, agents, first_response: frt });
+  }));
+
+  // Team scorecard: everyone's week (docs/scorecard.md). Shared with the whole team unless an admin
+  // turned that off; then agents see only their own row.
+  r.get('/scorecard', wrap(async (req, res) => {
+    const weeksAgo = Math.min(Math.max(Number(req.query.weeks_ago) || 0, 0), 12);
+    res.json(await scorecard(db, req.user, { weeksAgo }));
   }));
 
   // Routing check: why each waiting conversation isn't assigned, and who works which queue.

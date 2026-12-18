@@ -336,6 +336,8 @@ const SETTING_LABEL: Record<string, string> = {
   held_alert_minutes: '"Still on it?" after (minutes)',
   held_escalate_minutes: 'Tell supervisors after (minutes)',
   team_signature: 'Team email signature',
+  scorecard_shared: 'Everyone sees the scorecard',
+  scorecard_ranking: 'Rank the team on the scorecard',
   stall_alert_minutes: 'Unassigned alert: waiting over',
   stall_alert_every_minutes: 'Unassigned alert: repeat every',
 };

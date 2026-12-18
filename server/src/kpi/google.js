@@ -75,7 +75,7 @@ const emailOf = (idToken) => {
 /** A Google API error, put plainly. Quota 0 means the client's project is not the approved one. */
 function explain(status, data) {
   const msg = data?.error?.message || data?.error_description || data?.error || `HTTP ${status}`;
-  if (status === 429 || /quota/i.test(msg)) return `Google refused (${msg}). The OAuth client must be in the Google Cloud project approved for the Business Profile API`;
+  if (status === 429 || /quota/i.test(msg)) return `Waiting on Google: the Google Cloud project behind this sign-in isn't approved for the Business Profile API yet, so Google allows it no requests (${msg}). Apply for access for that project, or use the OAuth client of the approved one. Tried again once a day until then`;
   if (status === 403 && /has not been used|is disabled|SERVICE_DISABLED/i.test(msg)) return `A Business Profile API is not turned on in the Google Cloud project: ${msg}`;
   if (status === 403) return `Google refused (${msg}). The connected Google account must be an owner or manager of the listing`;
   if (data?.error === 'invalid_grant') return 'The Google sign-in has expired or was revoked: connect Google again';
@@ -208,10 +208,12 @@ export function createGoogleBusinessKpi({ db, gbp, secret, brand, fallback = nul
     } catch (err) {
       lastError = err.message;
       await logRun(err.status === 409 && /not connected/.test(err.message) ? 'missing' : 'failed', 0, String(err.message).slice(0, 300));
-      log.error('kpi google refresh failed', { error: err.message });
+      // Waiting on Google's approval is known and retried daily: a warning, not an error.
+      (/Waiting on Google/.test(err.message) ? log.warn : log.error)('kpi google refresh failed', { error: err.message });
       throw err;
     }
   }
+  const retryAfter = () => (lastError && /Waiting on Google/.test(lastError) ? 24 * 60 * 60_000 : 30 * 60_000);
   const start = () => {
     if (!running) running = sync().catch(() => null).finally(() => (running = null));
     return running;
@@ -243,10 +245,11 @@ export function createGoogleBusinessKpi({ db, gbp, secret, brand, fallback = nul
         return start();
       },
       running: () => !!running || !!fallback?.job?.running(),
-      // Once a day, at boot if never run, at most every 30 minutes after a failure; never before it is connected.
+      // Once a day, at boot if never run, at most every 30 minutes after a failure (once a day while Google
+      // refuses for quota: that only changes when Google approves the project); never before it is connected.
       async maybeRun() {
         if (fallback?.job && !(memo || (await stored()))) await fallback.job.maybeRun();
-        if (running || now() - lastAttempt < 30 * 60_000) return;
+        if (running || now() - lastAttempt < retryAfter()) return;
         if (!(await auth().catch(() => null))) return;
         const s = memo || (await stored());
         if (!s || localDate(Date.parse(s.taken_at)) < localDate(now())) start();

@@ -51,6 +51,14 @@ export async function checkHeld(q, { now = new Date(), settings = {}, supervisor
     const held = (now - new Date(r.touched)) / 60_000;
     if (alert > 0 && held >= alert && (!r.held_nudged_at || now - new Date(r.held_nudged_at) >= alert * 60_000)) {
       await q.query('UPDATE conversations SET held_nudged_at = $2 WHERE id = $1', [r.id, now]);
+      // A line in the conversation, which the team scorecard counts (scorecard.js). It is no one's
+      // action, so it doesn't count as touching the conversation.
+      await q.query("INSERT INTO messages (conversation_id, kind, body, meta, created_at) VALUES ($1, 'event', $2, $3::jsonb, $4)", [
+        r.id,
+        `Asked ${r.owner_name || r.owner_email} if they're still on it`,
+        JSON.stringify({ type: 'held_nudge', owner: Number(r.owner_id) }),
+        now,
+      ]);
       nudges.set(Number(r.owner_id), [...(nudges.get(Number(r.owner_id)) || []), Number(r.id)]);
       out.nudged.push(Number(r.id));
     }

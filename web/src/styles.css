@@ -2968,3 +2968,11 @@ body.ws-resizing iframe { pointer-events: none; }
 /* My email signature: the two details each person adds to the team signature. */
 .sig-fields { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
 .sig-fields label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 220px; }
+
+/* Team scorecard */
+.sc-h { font-size: 15px; margin: 14px 0 8px; }
+.sc-change { font-size: 11px; margin-left: 4px; }
+.sc-change.better { color: var(--ok); }
+.sc-change.worse { color: var(--danger); }
+.sc-table tr.sc-me td { background: var(--accent-soft, #eef6f5); }
+.sc-note { margin-top: 10px; }
