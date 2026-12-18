@@ -790,7 +790,9 @@ export async function signatureFor(q, user) {
   const template = String(settings.team_signature || '').trim();
   if (template && me.brand !== 'commercial') {
     const body = fillTeamSignature(template, { name: me.name, email: me.email, ...details });
-    return { body, team: true, custom: false, fallback, details };
+    // Which of the person's own details the team signature uses: only those are asked for.
+    const uses = { title: /\{\{\s*title\s*\}\}/.test(template), direct_phone: /\{\{\s*direct_phone\s*\}\}/.test(template) };
+    return { body, team: true, custom: false, fallback, details, uses };
   }
   return { body: own?.body ?? fallback, team: false, custom: !!own, fallback, details };
 }

@@ -198,6 +198,8 @@ export interface MySignatureInfo {
   custom: boolean;
   fallback: string;
   details: SignatureDetails;
+  /** With the team signature: which of the person's own details it uses (only those are asked for). */
+  uses?: { title: boolean; direct_phone: boolean };
 }
 
 export interface ConversationRow {

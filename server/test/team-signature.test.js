@@ -9,28 +9,24 @@ import { cleanPhone, fillTeamSignature } from '../src/inbox/email/signature.js';
 import { TEAM_SIGNATURE } from '../src/inbox/workforce.js';
 
 describe('team signature: filling it in', () => {
-  test('every detail given: all lines, the main line and the offer', () => {
-    const out = fillTeamSignature(TEAM_SIGNATURE, { name: 'Ada Example', title: 'Customer Care', email: 'ada@urbanmop.ca', direct_phone: '613-555-0142' });
+  test('the default: name, Customer Service Rep, the main line, info@ and the offer', () => {
+    const out = fillTeamSignature(TEAM_SIGNATURE, { name: 'Ada Example', title: 'Ignored', email: 'ada@urbanmop.ca', direct_phone: '613-555-0142' });
     assert.equal(
       out,
       [
         '**Ada Example**',
-        'Customer Care',
-        'UrbanMop Residential',
-        'Main: [(613) 691-9880](tel:+16136919880)',
-        'Direct: 613-555-0142',
-        '[ada@urbanmop.ca](mailto:ada@urbanmop.ca)',
+        'Customer Service Rep',
+        'Phone: [613-691-9880](tel:+16136919880)',
+        '[info@urbanmop.ca](mailto:info@urbanmop.ca)',
         '',
         'Refer a friend and you both receive a $25 Amazon Gift card. [Get It Now](https://share.urbanmop.ca/email-signature)',
       ].join('\n'),
     );
   });
   test('a detail not given leaves its line out, never an empty "Direct:"', () => {
-    const out = fillTeamSignature(TEAM_SIGNATURE, { name: 'Ada Example', email: 'ada@urbanmop.ca' });
-    assert.ok(!out.includes('Direct'));
-    assert.ok(!out.includes('{{'));
-    assert.ok(out.startsWith('**Ada Example**\nUrbanMop Residential\n'));
-    assert.ok(out.endsWith('[Get It Now](https://share.urbanmop.ca/email-signature)'));
+    const template = '**{{name}}**\n{{title}}\nDirect: {{direct_phone}}\n{{email}}';
+    assert.equal(fillTeamSignature(template, { name: 'Ada Example', email: 'ada@urbanmop.ca' }), '**Ada Example**\nada@urbanmop.ca');
+    assert.equal(fillTeamSignature(template, { name: 'Ada Example', title: 'Lead', email: 'ada@urbanmop.ca', direct_phone: '613-555-0142' }), '**Ada Example**\nLead\nDirect: 613-555-0142\nada@urbanmop.ca');
   });
   test('direct phones as people type them; anything else refused', () => {
     assert.equal(cleanPhone(' (613) 555-0142 '), '(613) 555-0142');
@@ -66,15 +62,20 @@ describe('team signature over /api', () => {
     await db.close();
   });
 
-  test('on by default; each person adds their title and direct phone', async () => {
+  test('on by default; each person adds their title and direct phone where the team signature uses them', async () => {
     const sig = (await api('/api/me/signature')).body;
     assert.equal(sig.team, true);
+    assert.match(sig.body, /^\*\*Boss\*\*\nCustomer Service Rep\nPhone: /);
     assert.ok(sig.body.includes('Refer a friend'));
+    assert.deepEqual(sig.uses, { title: false, direct_phone: false }); // nothing for the person to add
+    await api('/api/admin/settings', { team_signature: '**{{name}}**\n{{title}}\nDirect: {{direct_phone}}' }, 'PUT');
+    assert.deepEqual((await api('/api/me/signature')).body.uses, { title: true, direct_phone: true });
     assert.equal((await api('/api/me/signature-details', { title: 'Office lead', direct_phone: 'not a phone' }, 'PUT')).status, 400);
     const saved = (await api('/api/me/signature-details', { title: 'Office lead', direct_phone: '613-555-0142' }, 'PUT')).body;
     assert.deepEqual(saved.details, { title: 'Office lead', direct_phone: '613-555-0142' });
     assert.match(saved.body, /^\*\*Boss\*\*\nOffice lead\n/);
-    assert.match(saved.body, /\nDirect: 613-555-0142\n/);
+    assert.match(saved.body, /\nDirect: 613-555-0142$/);
+    await api('/api/admin/settings', { team_signature: null }, 'PUT'); // back to the default
   });
 
   test('a personal signature is kept but not used while the team one is on', async () => {

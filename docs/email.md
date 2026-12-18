@@ -170,12 +170,13 @@ Agents can only pick "from" addresses that are in `GMAIL_MAILBOXES`.
 
 Every email from the Residential inbox ends with one team signature (Support settings → My email
 signature; `team_signature` in the workspace settings, `server/src/inbox/email/signature.js`
-`fillTeamSignature`). The default has the person's name, job title, "UrbanMop Residential", the
-main line (613) 691-9880, their direct phone, their email and the refer-a-friend offer
-("Refer a friend and you both receive a $25 Amazon Gift card. Get It Now", linking to
-share.urbanmop.ca/email-signature).
+`fillTeamSignature`). The default (since migration 0074, which cleared the earlier saved one so
+everyone got it) is the person's name, "Customer Service Rep", "Phone: 613-691-9880",
+info@urbanmop.ca and the refer-a-friend offer ("Refer a friend and you both receive a $25 Amazon
+Gift card. Get It Now", linking to share.urbanmop.ca/email-signature).
 
-- Each person adds their **job title** and, if they have one, a **direct phone**
+- If the team signature uses `{{title}}` or `{{direct_phone}}`, each person adds their **job title** and
+  **direct phone** (the default uses neither, so nobody is asked)
   (`PUT /api/me/signature-details`; `users.job_title`, `users.direct_phone`, migration 0073).
   Name and email come from their login. A line whose detail is empty is left out.
 - Whoever can change Support settings edits the team signature (`{{name}}`, `{{title}}`,

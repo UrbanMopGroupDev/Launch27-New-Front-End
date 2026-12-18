@@ -283,14 +283,14 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     assert.equal(out.via, 'send'); // no files: the ordinary send
     assert.match(out.raw, /^To: jane@example\.com$/m);
     assert.match(out.raw, /^In-Reply-To: <cust-1@example\.com>$/m);
-    // Formatted: plain text and HTML, both ending with the team signature (the person's name and email,
-    // the main line, the refer-a-friend offer; no title or direct phone given, so those lines are left out).
+    // Formatted: plain text and HTML, both ending with the team signature (the person's name, Customer
+    // Service Rep, the main line, info@, the refer-a-friend offer).
     assert.match(out.raw, /^Content-Type: multipart\/alternative; boundary="alt-/m);
     assert.equal(
       partOf(out.raw, 'text/plain').replace(/\r\n/g, '\n'),
-      'Thursday 9am works. See you then!\n\nBoss\nUrbanMop Residential\nMain: (613) 691-9880 (tel:+16136919880)\nboss@urbanmop.ca\n\nRefer a friend and you both receive a $25 Amazon Gift card. Get It Now (https://share.urbanmop.ca/email-signature)',
+      'Thursday 9am works. See you then!\n\nBoss\nCustomer Service Rep\nPhone: 613-691-9880 (tel:+16136919880)\ninfo@urbanmop.ca\n\nRefer a friend and you both receive a $25 Amazon Gift card. Get It Now (https://share.urbanmop.ca/email-signature)',
     );
-    assert.match(partOf(out.raw, 'text/html'), /<strong>Boss<\/strong><br>UrbanMop Residential<br>Main: <a href="tel:\+16136919880" target="_blank">\(613\) 691-9880<\/a>/);
+    assert.match(partOf(out.raw, 'text/html'), /<strong>Boss<\/strong><br>Customer Service Rep<br>Phone: <a href="tel:\+16136919880" target="_blank">613-691-9880<\/a><br><a href="mailto:info@urbanmop\.ca" target="_blank">info@urbanmop\.ca<\/a>/);
     assert.match(partOf(out.raw, 'text/html'), /<a href="https:\/\/share\.urbanmop\.ca\/email-signature" target="_blank">Get It Now<\/a>/);
     assert.match(partOf(out.raw, 'text/html'), /^<div style="font-family: Arial[^"]*">Thursday 9am works\. See you then!<br><br>/);
     assert.ok(sent.body.body.startsWith('Thursday 9am works. See you then!\n\n'));

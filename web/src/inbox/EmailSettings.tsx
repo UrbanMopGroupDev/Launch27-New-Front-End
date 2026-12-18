@@ -30,25 +30,38 @@ function MyDetails({ info }: { info: MySignatureInfo }) {
     onSuccess: (r) => qc.setQueryData(['inbox', 'signature'], r),
   });
   const dirty = title !== info.details.title || phone !== info.details.direct_phone;
+  const asks = info.uses ?? { title: true, direct_phone: true };
+  const asksAny = asks.title || asks.direct_phone;
   return (
     <section className="card">
       <h3>My email signature</h3>
-      <p className="muted small">Everyone's emails end with the team signature. Add your job title and, if you have one, your direct phone; your name and email come from your login. A line you leave empty is left out.</p>
-      <div className="sig-fields">
-        <label>
-          <span className="small strong">Job title</span>
-          <input value={title} maxLength={80} placeholder="e.g. Customer Care" onChange={(e) => setTitle(e.target.value)} />
-        </label>
-        <label>
-          <span className="small strong">Direct phone</span>
-          <input value={phone} maxLength={30} placeholder="Optional" onChange={(e) => setPhone(e.target.value)} />
-        </label>
-      </div>
+      <p className="muted small">
+        Everyone's emails end with the team signature.{' '}
+        {asksAny ? 'Add the details below; your name comes from your login. A line you leave empty is left out.' : 'Your name comes from your login; there is nothing else to add.'}
+      </p>
+      {asksAny && (
+        <div className="sig-fields">
+          {asks.title && (
+            <label>
+              <span className="small strong">Job title</span>
+              <input value={title} maxLength={80} placeholder="e.g. Customer Care" onChange={(e) => setTitle(e.target.value)} />
+            </label>
+          )}
+          {asks.direct_phone && (
+            <label>
+              <span className="small strong">Direct phone</span>
+              <input value={phone} maxLength={30} placeholder="Optional" onChange={(e) => setPhone(e.target.value)} />
+            </label>
+          )}
+        </div>
+      )}
       <div className="muted small" style={{ margin: '8px 0 4px' }}>How it looks{dirty ? ' (after you save)' : ''}</div>
       <SignaturePreview text={info.body} />
-      <div className="backfill-actions">
-        <button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</button>
-      </div>
+      {asksAny && (
+        <div className="backfill-actions">
+          <button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</button>
+        </div>
+      )}
       {save.isError && <div className="error small">{(save.error as Error).message}</div>}
     </section>
   );

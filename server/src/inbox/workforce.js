@@ -10,14 +10,13 @@ const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
 export const CHANNELS = ['email', 'sms', 'chat', 'voice'];
 
-// The team signature everyone starts with: the main line and the refer-a-friend offer.
+// The team signature everyone starts with: the person's name, the team's title, the main line and
+// the shared inbox, then the refer-a-friend offer.
 export const TEAM_SIGNATURE = [
   '**{{name}}**',
-  '{{title}}',
-  'UrbanMop Residential',
-  'Main: [(613) 691-9880](tel:+16136919880)',
-  'Direct: {{direct_phone}}',
-  '[{{email}}](mailto:{{email}})',
+  'Customer Service Rep',
+  'Phone: [613-691-9880](tel:+16136919880)',
+  '[info@urbanmop.ca](mailto:info@urbanmop.ca)',
   '',
   'Refer a friend and you both receive a $25 Amazon Gift card. [Get It Now](https://share.urbanmop.ca/email-signature)',
 ].join('\n');
