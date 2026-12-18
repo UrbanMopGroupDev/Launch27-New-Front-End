@@ -17,6 +17,8 @@ import { isFirstText, textOpener } from './opener';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 import { HeldMessage } from './HeldMessage';
 import { UNSENT_EVENT, isHeld, noteServerTime } from './heldSend';
+import { SchedulePicker } from './SchedulePicker';
+import { fmtScheduled, waitingOnPickedTime } from './scheduleSend';
 
 export interface ComposerHandle {
   insert: (text: string) => void;
@@ -349,8 +351,10 @@ function renderMessage(m: Message, showSubject = true) {
         // Undo send (docs/inbox-undo-send.md): waiting its 60 s (countdown and Unsend), or unsent in that time.
         const held = m.direction === 'out' && isHeld(m.delivery_state);
         const unsent = m.direction === 'out' && m.delivery_state === 'cancelled';
+        // Schedule send (docs/inbox-scheduled-send.md): written earlier, sent at the time someone picked.
+        const wasScheduled = m.direction === 'out' && !!m.meta?.scheduled_for && !held && !unsent;
         return (
-          <div key={m.id} className={`tl-msg ${m.direction}${isEmail ? ' email' : ''}${held ? ' held' : ''}${unsent ? ' unsent' : ''}`}>
+          <div key={m.id} className={`tl-msg ${m.direction}${isEmail ? ' email' : ''}${held ? ' held' : ''}${held && waitingOnPickedTime(m) ? ' scheduled' : ''}${unsent ? ' unsent' : ''}`}>
             {isEmail && (
               <div className="tl-from">
                 <Icon name="email" size={13} />
@@ -368,8 +372,14 @@ function renderMessage(m: Message, showSubject = true) {
             <div className="tl-meta">
               {!isEmail && <>{m.channel && <Icon name={m.channel} size={12} />} {m.channel ? CHANNEL_LABEL[m.channel] : ''} · {m.direction === 'out' ? m.author_name || 'Agent' : displayIdentity(m.from_addr)} · {fmtTime(m.created_at)}</>}
               {m.direction === 'out' && !!m.meta?.via && <span className="muted">{isEmail ? '' : ' · '}sent from {String(m.meta.via)}</span>}
-              {m.direction === 'out' && !held && <span className={notSent ? 'delivery bad' : 'delivery'}>{isEmail && !m.meta?.via ? '' : ' · '}{unsent && m.meta?.unsent_by ? `unsent by ${String(m.meta.unsent_by)}: never delivered` : deliveryLabel(m.delivery_state)}</span>}
+              {m.direction === 'out' && !held && <span className={notSent ? 'delivery bad' : 'delivery'}>{isEmail && !m.meta?.via ? '' : ' · '}{unsent && m.meta?.unsent_by ? (m.meta?.scheduled_for && !m.meta?.send_now ? `scheduled for ${fmtScheduled(String(m.meta.scheduled_for))}, cancelled by ${String(m.meta.unsent_by)}: never sent` : `unsent by ${String(m.meta.unsent_by)}: never delivered`) : deliveryLabel(m.delivery_state)}</span>}
+              {wasScheduled && <span className="muted"> · scheduled{m.meta?.scheduled_by ? ` by ${String(m.meta.scheduled_by)}` : ''}{m.meta?.send_now ? ', sent early' : ''}{m.meta?.sent_at ? `: ${notSent ? 'tried' : 'went'} ${fmtScheduled(String(m.meta.sent_at))}` : ''}</span>}
               {m.direction === 'out' && m.delivery_state === 'failed' && m.channel === 'sms' && m.meta?.note && <div className="error small">{String(m.meta.note)}</div>}
+              {wasScheduled && notSent && typeof m.meta?.typed === 'string' && (
+                <div className="small">
+                  <button type="button" className="link small" onClick={() => window.dispatchEvent(new CustomEvent(UNSENT_EVENT, { detail: { conversationId: m.conversation_id, typed: String(m.meta?.typed) } }))} title="Puts this message back in the reply box, to send or schedule again">Try again</button>
+                </div>
+              )}
             </div>
             {held && <HeldMessage m={m} />}
           </div>
@@ -1138,6 +1148,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   // sent as, and any the portal can't fill, which the server refuses to send.
   // Saved replies picker (the button in the reply box): search by name, folder or text.
   const [showReplies, setShowReplies] = useState(false);
+  const [showSchedule, setShowSchedule] = useState(false);
   const [replyQ, setReplyQ] = useState('');
   const cursorAt = useRef<{ start: number; end: number } | null>(null);
   // {{booking_date}}, {{booking_time}}, {{booking}}: the conversation's booking, else the
@@ -1192,7 +1203,8 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   };
   const replyList = showReplies && meta.data ? searchReplies(meta.data.canned, channel, replyQ) : [];
 
-  const send = async () => {
+  // sendAt: a time picked with Schedule send (docs/inbox-scheduled-send.md). Without it, the usual send.
+  const send = async (sendAt?: string) => {
     setBusy(true);
     setError(null);
     try {
@@ -1208,8 +1220,9 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
         sendKey.current ||= crypto.randomUUID();
         const attachments = channel === 'email' && files.length ? await Promise.all(files.map(toAttachment)) : undefined;
         const copies = channel === 'email' ? cc.split(/[\s,;]+/).map((a) => a.trim()).filter(Boolean) : [];
-        await inbox.reply(c.id, { body: fillTemplate(text, vars), channel, to: target, from: sender, subject: channel === 'email' && subject ? subject : undefined, cc: copies.length ? copies : undefined, idempotency_key: sendKey.current, attachments });
+        await inbox.reply(c.id, { body: fillTemplate(text, vars), channel, to: target, from: sender, subject: channel === 'email' && subject ? subject : undefined, cc: copies.length ? copies : undefined, idempotency_key: sendKey.current, attachments, send_at: sendAt });
         sendKey.current = null;
+        setShowSchedule(false);
       }
       setText('');
       setTyped(true);
@@ -1226,6 +1239,9 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
       setBusy(false);
     }
   };
+
+  const cantSend = busy || (!text.trim() && !(mode === 'note' && noteImages.length)) || (mode === 'reply' && onlyOpener) || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim());
+  const cantSendWhy = emailLocked ? 'Email is read-only' : mode === 'reply' && onlyOpener ? 'Write your message after the opener' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined;
 
   // eslint-disable-next-line no-control-regex -- detecting non-GSM (non-ASCII) characters
   const segments = channel === 'sms' ? Math.max(1, Math.ceil(text.length / (/[^\x00-\x7F]/.test(text) ? 67 : 153))) : 0;
@@ -1408,6 +1424,9 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           </div>
         </div>
       )}
+      {mode === 'reply' && showSchedule && !cantSend && (
+        <SchedulePicker what={channel === 'sms' ? 'text' : 'email'} busy={busy} onCancel={() => setShowSchedule(false)} onPick={(iso) => { void send(iso); }} />
+      )}
       <div className="composer-foot">
         {mode === 'reply' && !attachLocked && (
           <button type="button" className="composer-attach" onClick={() => picker.current?.click()} title="Attach files (or drop them here, or paste a screenshot)" aria-label="Attach files">
@@ -1439,10 +1458,17 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           {mode === 'reply' && <span className="composer-hold" title="Every email and text waits 60 seconds before it goes. Unsend it in the conversation until then.">Waits 60 s before sending: you can unsend it.</span>}
           {!text && <span className="composer-keys"> Type <span className="kbd">/</span> for saved replies · <span className="kbd">Ctrl</span>+<span className="kbd">Enter</span> to send</span>}
         </span>
-        <button disabled={busy || (!text.trim() && !(mode === 'note' && noteImages.length)) || (mode === 'reply' && onlyOpener) || !!optedOut || emailLocked || cantFill.length > 0 || (mode === 'reply' && channel === 'email' && tooBig) || (mode === 'reply' && needsSubject && !subject.trim())} title={emailLocked ? 'Email is read-only' : mode === 'reply' && onlyOpener ? 'Write your message after the opener' : mode === 'reply' && needsSubject && !subject.trim() ? 'Add a subject first' : undefined} className={mode === 'note' ? 'note-btn' : ''} onClick={send}>
+        <span className="composer-send-group">
+        {mode === 'reply' && (
+          <button type="button" className={showSchedule ? 'secondary composer-schedule active' : 'secondary composer-schedule'} disabled={cantSend} aria-expanded={showSchedule} aria-haspopup="dialog" onClick={() => setShowSchedule((x) => !x)} title={cantSendWhy || `Pick a date and time for this ${channel === 'sms' ? 'text' : 'email'} to go (Toronto time)`}>
+            <Icon name="clock" /> Schedule send
+          </button>
+        )}
+        <button disabled={cantSend} title={cantSendWhy} className={mode === 'note' ? 'note-btn' : ''} onClick={() => send()}>
           {mode !== 'note' && <Icon name="send" />}
           {busy ? (mode === 'reply' && channel === 'email' && files.length ? `Sending ${files.length} file${files.length === 1 ? '' : 's'}…` : 'Saving…') : mode === 'note' ? 'Add note' : 'Send'}
         </button>
+        </span>
       </div>
     </div>
   );

@@ -11,7 +11,7 @@
 // States: scheduled (waiting) -> sending -> sent | queued | failed | sandbox | not_connected; scheduled -> cancelled (unsent).
 import { json } from '../db/index.js';
 import { sendOutbound } from './channels.js';
-import { afterReplySent, audit, InboxError, notify, resultMeta } from './service.js';
+import { afterReplySent, audit, InboxError, notify, resultMeta, scheduledTime } from './service.js';
 
 /** How long every message waits before it goes. Always on; there is no setting. */
 export const SEND_HOLD_MS = 60_000;
@@ -53,9 +53,73 @@ export async function unsend(q, user, convId, messageId, { now = new Date() } = 
     throw new InboxError(409, 'Too late to unsend: this message has already gone.');
   }
   await q.query('DELETE FROM outbound_holds WHERE message_id = $1', [messageId]);
-  await audit(q, user.id, 'message.unsent', 'conversation', convId, { message_id: msg.id, channel: msg.channel, to: msg.to_addr });
+  await audit(q, user.id, 'message.unsent', 'conversation', convId, { message_id: msg.id, channel: msg.channel, to: msg.to_addr, ...(parse(msg.meta).scheduled_for ? { was_scheduled_for: parse(msg.meta).scheduled_for } : {}) });
   const meta = parse(msg.meta);
   return { message: msg, typed: typeof meta.typed === 'string' ? meta.typed : null };
+}
+
+/** A message waiting for a time someone picked (Schedule send), not the 60 seconds every message waits. */
+const WAITING_ON_PICKED_TIME = "m.delivery_state = 'scheduled' AND m.meta ? 'scheduled_for' AND NOT m.meta ? 'send_now'";
+
+const goneOrNot = async (q, convId, messageId) => {
+  const was = await one(q, 'SELECT delivery_state, meta FROM messages WHERE id = $1 AND conversation_id = $2', [messageId, convId]);
+  if (!was) return new InboxError(404, 'Message not found');
+  if (was.delivery_state === 'cancelled') return new InboxError(409, 'This message was cancelled.');
+  if (was.delivery_state === 'scheduled') return new InboxError(409, 'This message is already on its way: unsend it instead.');
+  return new InboxError(409, 'Too late: this message has already gone.');
+};
+
+/**
+ * Move a scheduled message to another time (docs/inbox-scheduled-send.md). Only while it is still waiting for the time
+ * someone picked. The message row is changed first, in one UPDATE, so sending and rescheduling can't both win.
+ */
+export async function reschedule(q, user, convId, messageId, sendAt, { now = new Date() } = {}) {
+  const at = scheduledTime(sendAt, now);
+  const by = user.name || user.email || 'someone';
+  const before = await one(q, "SELECT meta->>'send_at' AS send_at FROM messages WHERE id = $1 AND conversation_id = $2", [messageId, convId]);
+  const msg = await one(
+    q,
+    `UPDATE messages m SET meta = m.meta || $3::jsonb WHERE m.id = $1 AND m.conversation_id = $2 AND ${WAITING_ON_PICKED_TIME} RETURNING *`,
+    [messageId, convId, json({ send_at: at.toISOString(), scheduled_for: at.toISOString(), rescheduled_by: by, rescheduled_at: now.toISOString() })],
+  );
+  if (!msg) throw await goneOrNot(q, convId, messageId);
+  await q.query('UPDATE outbound_holds SET send_at = $2 WHERE message_id = $1', [messageId, at.toISOString()]);
+  await audit(q, user.id, 'message.rescheduled', 'conversation', convId, { message_id: msg.id, channel: msg.channel, to: msg.to_addr, from_time: before?.send_at || null, send_at: at.toISOString() });
+  return msg;
+}
+
+/**
+ * Send a scheduled message now: it joins the usual 60-second wait (holdMs), so it shows the countdown and Unsend like
+ * any message just sent.
+ */
+export async function sendNow(q, user, convId, messageId, { holdMs = SEND_HOLD_MS, now = new Date() } = {}) {
+  const at = new Date(now.getTime() + holdMs);
+  const by = user.name || user.email || 'someone';
+  const msg = await one(
+    q,
+    `UPDATE messages m SET meta = m.meta || $3::jsonb WHERE m.id = $1 AND m.conversation_id = $2 AND ${WAITING_ON_PICKED_TIME} RETURNING *`,
+    [messageId, convId, json({ send_at: at.toISOString(), send_now: true, send_now_by: by, send_now_at: now.toISOString() })],
+  );
+  if (!msg) throw await goneOrNot(q, convId, messageId);
+  await q.query('UPDATE outbound_holds SET send_at = $2 WHERE message_id = $1', [messageId, at.toISOString()]);
+  await audit(q, user.id, 'message.send_now', 'conversation', convId, { message_id: msg.id, channel: msg.channel, to: msg.to_addr, was_scheduled_for: parse(msg.meta).scheduled_for || null });
+  return msg;
+}
+
+/**
+ * Every message waiting for its picked time, soonest first, with who it goes to. where / params: the caller's rule
+ * for which conversations this person may see (params start at $1).
+ */
+export async function listScheduled(q, { where = 'TRUE', params = [] } = {}) {
+  return many(
+    q,
+    `SELECT m.id, m.conversation_id, m.channel, m.to_addr, m.subject, left(m.body, 200) AS preview, m.meta->>'send_at' AS send_at,
+            m.meta->>'scheduled_by' AS scheduled_by, m.meta->>'scheduled_at' AS scheduled_at, m.author_id, ct.name AS contact_name
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id LEFT JOIN contacts ct ON ct.id = c.contact_id
+      WHERE ${WAITING_ON_PICKED_TIME} AND ${where}
+      ORDER BY (m.meta->>'send_at')::timestamptz, m.id LIMIT 300`,
+    params,
+  );
 }
 
 /**
@@ -67,10 +131,12 @@ export function createOutbox({ db, connectors = {}, log = () => {}, every = RELE
 
   // Claim it: from here nobody can unsend it, and nobody else sends it.
   const claim = (id, now) => db.tx(async (q) => {
-    const m = await one(q, "UPDATE messages SET delivery_state = 'sending' WHERE id = $1 AND delivery_state = 'scheduled' RETURNING *", [id]);
+    // The time is checked again here, on the message itself: one moved to a later time a moment ago (Reschedule) waits.
+    const m = await one(q, `UPDATE messages SET delivery_state = 'sending' WHERE id = $1 AND delivery_state = 'scheduled'
+      AND COALESCE((meta->>'send_at')::timestamptz, '-infinity'::timestamptz) <= $2 RETURNING *`, [id, now.toISOString()]);
     if (!m) {
-      // Unsent in the meantime (or already done): nothing to send.
-      await q.query("DELETE FROM outbound_holds WHERE message_id = $1 AND NOT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND delivery_state = 'sending')", [id]);
+      // Unsent in the meantime (or already done): nothing to send. One still waiting (rescheduled) keeps what it will send.
+      await q.query("DELETE FROM outbound_holds WHERE message_id = $1 AND NOT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND delivery_state IN ('scheduled', 'sending'))", [id]);
       return null;
     }
     const hold = await one(q, 'UPDATE outbound_holds SET claimed_at = $2 WHERE message_id = $1 RETURNING *', [id, now.toISOString()]);
@@ -93,7 +159,7 @@ export function createOutbox({ db, connectors = {}, log = () => {}, every = RELE
       await q.query('DELETE FROM outbound_holds WHERE message_id = $1', [msg.id]);
       await afterReplySent(q, done, result, { clearDraft: false });
       if (!['sent', 'sandbox', 'queued', 'delivered'].includes(result.state) && done.author_id) {
-        await notify(q, done.author_id, 'send_failed', done.conversation_id, `Your ${done.channel === 'sms' ? 'text' : 'email'} to ${done.to_addr} was not sent${result.note ? `: ${String(result.note).slice(0, 200)}` : ''}`);
+        await notify(q, done.author_id, 'send_failed', done.conversation_id, `Your ${parse(done.meta).scheduled_for ? 'scheduled ' : ''}${done.channel === 'sms' ? 'text' : 'email'} to ${done.to_addr} was not sent${result.note ? `: ${String(result.note).slice(0, 200)}` : ''}`);
       }
     });
     return result.state;

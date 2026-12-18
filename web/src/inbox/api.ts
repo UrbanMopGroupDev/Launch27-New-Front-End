@@ -275,6 +275,21 @@ export interface Conversation extends Omit<ConversationRow, 'queue_name' | 'owne
   sla_policy_id: number | null;
 }
 
+/** A message waiting for the time someone picked (Schedule send). */
+export interface ScheduledMessage {
+  id: number;
+  conversation_id: number;
+  channel: Channel;
+  to_addr: string | null;
+  subject: string | null;
+  preview: string;
+  send_at: string;
+  scheduled_by: string | null;
+  scheduled_at: string | null;
+  contact_name: string | null;
+  mine: boolean;
+}
+
 export interface Message {
   id: number;
   conversation_id: number;
@@ -892,7 +907,14 @@ export const inbox = {
   get: (id: number) => call<ConversationDetail>('GET', `/conversations/${id}`),
   // Undo send (docs/inbox-undo-send.md): cancel a message in its 60 s; answers with what was typed.
   unsend: (id: number, messageId: number) => call<{ message: Message; typed: string | null }>('POST', `/conversations/${id}/messages/${messageId}/unsend`),
-  reply: (id: number, body: { body: string; channel?: Channel; to?: string; subject?: string; from?: string; cc?: string[]; idempotency_key?: string; attachments?: { filename: string; type: string; data: string }[] }) => call<Message>('POST', `/conversations/${id}/messages`, body),
+  /** send_at: a time picked with Schedule send (docs/inbox-scheduled-send.md); without it the message goes after the usual 60 seconds. */
+  reply: (id: number, body: { body: string; channel?: Channel; to?: string; subject?: string; from?: string; cc?: string[]; idempotency_key?: string; send_at?: string; attachments?: { filename: string; type: string; data: string }[] }) => call<Message>('POST', `/conversations/${id}/messages`, body),
+  /** Move a scheduled message to another time. */
+  reschedule: (id: number, messageId: number, sendAt: string) => call<{ message: Message }>('POST', `/conversations/${id}/messages/${messageId}/reschedule`, { send_at: sendAt }),
+  /** Send a scheduled message now: it then waits the usual 60 seconds, with Unsend. */
+  sendNow: (id: number, messageId: number) => call<{ message: Message }>('POST', `/conversations/${id}/messages/${messageId}/send-now`, {}),
+  /** Every message waiting for the time someone picked, soonest first. */
+  scheduled: () => call<{ server_time: string; messages: ScheduledMessage[] }>('GET', '/scheduled-messages'),
   note: (id: number, body: string, images?: { filename: string; type: string; data: string }[]) => call<Message>('POST', `/conversations/${id}/notes`, { body, images }),
   editNote: (id: number, noteId: number, body: string, pictures?: { add?: { filename: string; type: string; data: string }[]; remove?: number[] }) => call<Message>('PATCH', `/conversations/${id}/notes/${noteId}`, { body, add_images: pictures?.add, remove_images: pictures?.remove }),
   /** Delete an internal note added by mistake (its author, a supervisor or an admin). */

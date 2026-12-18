@@ -6,6 +6,8 @@ never reaches Gmail or Twilio. After 60 seconds it has gone and can't be recalle
 
 It is there for the message sent by mistake: Ctrl+Enter pressed too early, the wrong conversation, a typo.
 
+A message can also be held until a time someone picks: see [Schedule send](inbox-scheduled-send.md).
+
 ## What the team sees
 
 - Under **Send**: "Waits 60 s before sending: you can unsend it."

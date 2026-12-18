@@ -797,12 +797,30 @@ export async function signatureFor(q, user) {
   return { body: own?.body ?? fallback, team: false, custom: !!own, fallback, details };
 }
 
+/** The furthest ahead a message can be scheduled. */
+export const SCHEDULE_MAX_DAYS = 90;
+
+/**
+ * A picked send time, checked: a real time, at least a minute from now (never the past), at most 90 days ahead.
+ * Whole minutes. Throws what the person should read.
+ */
+export function scheduledTime(value, now = new Date()) {
+  const at = new Date(typeof value === 'string' || value instanceof Date ? value : NaN);
+  if (Number.isNaN(at.getTime())) throw new InboxError(400, 'Pick a date and time to send it');
+  at.setUTCSeconds(0, 0);
+  if (at.getTime() < now.getTime() + 60_000) throw new InboxError(400, 'That time has passed. Pick a time at least a minute from now.');
+  if (at.getTime() > now.getTime() + SCHEDULE_MAX_DAYS * 86_400_000) throw new InboxError(400, `Pick a time within the next ${SCHEDULE_MAX_DAYS} days`);
+  return at;
+}
+
 // cc (email): more addresses to copy, each checked.
 // holdMs: wait this long before it goes (docs/inbox-undo-send.md). The staff routes always pass the 60 s hold: the
 // message is saved as "scheduled" and the outbox sends it when the time is up, unless someone unsends it first.
 // 0 sends at once (this function's own tests).
-export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [] }, { connectors = {}, holdMs = 0, now = new Date() } = {}) {
+export async function reply(q, user, convId, { body, channel, to, subject, from, idempotency_key, attachments, cc = [], send_at }, { connectors = {}, holdMs = 0, now = new Date() } = {}) {
   const typedText = body;
+  // Schedule send (docs/inbox-scheduled-send.md): a time the person picked. Held like any message, until then.
+  const pickedAt = send_at == null || send_at === '' ? null : scheduledTime(send_at, now);
   const conv = await one(q, 'SELECT * FROM conversations WHERE id = $1', [convId]);
   if (!conv) throw new InboxError(404, 'Conversation not found');
   // The composer sends one key per message: a repeated request returns the first one, unsent again.
@@ -864,22 +882,23 @@ export async function reply(q, user, convId, { body, channel, to, subject, from,
   }
   const outgoing = { channel: ch, from: fromId, to: target, cc: copies, subject: emailSubject, body, html, fromName, thread, attachments: files };
   const keep = { attachments: files.length ? files.map((f) => ({ filename: f.filename, type: f.type, size: f.data.length })) : undefined, cc: copies.length ? copies : undefined };
-  if (holdMs > 0) {
+  if (holdMs > 0 || pickedAt) {
     // Held: saved now (the key's unique index stops a second copy), sent by the outbox when the time is up. The reply
     // box is cleared (the text left it); everything that counts it as a reply (SLA, last message, the thread's
-    // subject) happens when it actually goes.
-    const sendAt = new Date(now.getTime() + holdMs);
+    // subject) happens when it actually goes. With a picked time it waits until then instead of 60 seconds.
+    const sendAt = pickedAt || new Date(now.getTime() + holdMs);
+    const picked = pickedAt ? { scheduled_for: sendAt.toISOString(), scheduled_by: user.name || user.email || 'someone', scheduled_by_id: user.id ?? null, scheduled_at: now.toISOString() } : {};
     const held = await one(
       q,
       `INSERT INTO messages (conversation_id, kind, direction, channel, from_addr, to_addr, subject, body, author_id, delivery_state, meta)
        VALUES ($1,'message','out',$2,$3,$4,$5,$6,$7,'scheduled',$8::jsonb)
        ON CONFLICT (conversation_id, (meta->>'idempotency_key')) WHERE meta ? 'idempotency_key' DO NOTHING RETURNING *`,
-      [convId, ch, fromId, target, emailSubject, body, user.id, json({ ...keep, ...(key ? { idempotency_key: key } : {}), send_at: sendAt.toISOString(), typed: String(typedText).slice(0, 20_000) })],
+      [convId, ch, fromId, target, emailSubject, body, user.id, json({ ...keep, ...(key ? { idempotency_key: key } : {}), ...picked, send_at: sendAt.toISOString(), typed: String(typedText).slice(0, 20_000) })],
     );
     if (!held) return one(q, "SELECT * FROM messages WHERE conversation_id = $1 AND meta->>'idempotency_key' = $2", [convId, key]);
     await holdOutbound(q, { messageId: held.id, sendAt, kind: 'reply', payload: outgoing });
     await q.query('UPDATE conversations SET draft = NULL, draft_at = NULL, updated_at = now() WHERE id = $1', [convId]);
-    await audit(q, user.id, 'message.scheduled', 'conversation', convId, { message_id: held.id, channel: ch, to: target, send_at: sendAt.toISOString() });
+    await audit(q, user.id, 'message.scheduled', 'conversation', convId, { message_id: held.id, channel: ch, to: target, send_at: sendAt.toISOString(), ...(pickedAt ? { picked: true } : {}) });
     return held;
   }
   // Saved first as "sending" (the key's unique index stops a second copy), then handed to the

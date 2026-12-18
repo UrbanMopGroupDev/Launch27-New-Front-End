@@ -2944,6 +2944,33 @@ body.ws-resizing iframe { pointer-events: none; }
 .held-unsend:hover:not(:disabled) { background: #b45309; color: #fff; }
 .composer-hold { display: block; color: #6b5a33; }
 
+/* Schedule send (docs/inbox-scheduled-send.md): the picker, a message waiting for its picked time, the Inbox list. */
+.composer-send-group { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.composer-schedule { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.composer-schedule.active { border-color: var(--accent, #0f766e); }
+.schedule-pop { margin: 8px 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); box-shadow: 0 6px 18px rgba(0,0,0,.08); text-align: left; }
+.schedule-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.schedule-head b { display: inline-flex; align-items: center; gap: 6px; }
+.schedule-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.schedule-quick button { padding: 5px 10px; font-size: 13px; }
+.schedule-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.schedule-custom label { display: flex; flex-direction: column; gap: 2px; }
+.schedule-custom input { padding: 5px 8px; }
+.tl-msg.out.held.scheduled { background: #eef6ff; border-color: #93c5fd; }
+.tl-msg.out.held.scheduled .tl-meta, .tl-msg.out.held.scheduled .delivery, .tl-msg.out.held.scheduled .tl-from, .tl-msg.out.held.scheduled .tl-to, .tl-msg.out.held.scheduled .tl-time { color: #35506e; }
+.held-bar.scheduled { border-top-color: #93c5fd; color: #1e3a5f; }
+.held-by { color: #35506e; }
+.held-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.held-act { padding: 3px 10px; font-size: 13px; font-weight: 600; background: #fff; color: #1d4ed8; border: 1px solid #93c5fd; border-radius: 6px; cursor: pointer; }
+.held-act:hover:not(:disabled) { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.held-act.stop { color: #b91c1c; border-color: #fca5a5; }
+.held-act.stop:hover:not(:disabled) { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+.tl-msg .schedule-pop { margin: 8px 0 0; color: var(--text); }
+.sched-list { flex: 1; min-height: 0; overflow-y: auto; }
+.sched-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.sched-list-head b { display: inline-flex; align-items: center; gap: 6px; }
+.sched-when { color: #1d4ed8; font-weight: 600; white-space: nowrap; }
+
 /* The reply box, collapsed to a one-line bar (the box stays mounted, hidden, so nothing typed is lost). */
 .composer.collapsed > :not(.composer-bar) { display: none; }
 .composer-bar { display: flex; align-items: center; gap: 12px; padding: 6px 12px 6px 6px; }

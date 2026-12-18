@@ -38,6 +38,7 @@ real messages; only production touches the real Launch27.
 | [docs/booking-changes.md](docs/booking-changes.md) | Booking page › Changes: who did what to a booking, with Launch27's own Changes list; Tip: add, change or remove a tip in Launch27 (your own login), checked after saving |
 | [docs/security.md](docs/security.md) | Secrets, sessions, least privilege, log redaction |
 | [docs/email.md](docs/email.md) | Email channel: Gmail setup, threading, sandbox in dev/QA, troubleshooting |
+| [docs/inbox-scheduled-send.md](docs/inbox-scheduled-send.md) | Schedule send: write an email or text now, pick when it goes (Toronto time); reschedule, send now, edit, cancel; the Inbox's Scheduled list |
 | [docs/time-off.md](docs/time-off.md) | Cleaner report › Reliability: time off in days and notice in days, what counts and where it comes from |
 | [docs/sms.md](docs/sms.md) | SMS through Twilio: setup, matching, webhook and recovery, troubleshooting |
 | [docs/kustomer-migration.md](docs/kustomer-migration.md) | Kustomer history: encrypted export, dry-run matching report, the import (every conversation onto someone's Story), later syncs, and the cutover that makes the inbox's open list match Kustomer's |

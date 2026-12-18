@@ -19,7 +19,7 @@ import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, send
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
 import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
-import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
+import { SEND_HOLD_MS, listScheduled, reschedule as rescheduleHeld, sendNow as sendHeldNow, unsend as unsendHeld } from './outbox.js';
 import { CHANNELS, HAS_CONTENT, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
 import { cleanPhone } from './email/signature.js';
 import { lastTouch } from './held.js';
@@ -556,6 +556,25 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     await loadConversation(req, req.params.id);
     const out = await db.tx((q) => unsendHeld(q, req.user, req.params.id, req.params.mid));
     res.json({ message: out.message, typed: out.typed });
+  }));
+
+  // Schedule send (docs/inbox-scheduled-send.md). A message waiting for the time someone picked can be moved to another
+  // time, or sent now (it then waits the usual 60 seconds, with Unsend). Anyone who can open the conversation can, as
+  // with Unsend; each is in the audit log. Cancel is Unsend, above.
+  r.post('/conversations/:id/messages/:mid(\\d+)/reschedule', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    res.json({ message: await db.tx((q) => rescheduleHeld(q, req.user, req.params.id, req.params.mid, req.body?.send_at)) });
+  }));
+  r.post('/conversations/:id/messages/:mid(\\d+)/send-now', wrap(async (req, res) => {
+    await loadConversation(req, req.params.id);
+    res.json({ message: await db.tx((q) => sendHeldNow(q, req.user, req.params.id, req.params.mid, { holdMs: sendHoldMs })) });
+  }));
+
+  // Every message waiting for its picked time, soonest first: only in conversations this person may see.
+  r.get('/scheduled-messages', wrap(async (req, res) => {
+    const visible = await visibleQueueIds(req.user);
+    const rows = await listScheduled(db, { where: '(c.queue_id IS NULL OR c.queue_id = ANY($1::bigint[]) OR c.owner_id = $2)', params: [visible, req.user.id] });
+    res.json({ server_time: new Date().toISOString(), messages: rows.map((r) => ({ ...r, id: Number(r.id), conversation_id: Number(r.conversation_id), mine: r.author_id != null && Number(r.author_id) === Number(req.user.id) })) });
   }));
 
   // My email signature (Support settings -> My email signature): **bold** and [link](address).

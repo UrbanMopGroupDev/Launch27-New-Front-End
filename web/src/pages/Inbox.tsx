@@ -7,6 +7,7 @@ import { AssigneePicker, ConversationView, DonePanel, type ComposerHandle } from
 import { Avatar, Customer360, photoUrl } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
+import { ScheduledMessages, useScheduled } from '../inbox/ScheduledMessages';
 import { searchGroups, searchName } from '../inbox/searches';
 import { PANES, fitPane, type PaneSide, type PaneWidths } from '../inbox/panes';
 import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowLines, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
@@ -242,6 +243,10 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
   }, [searchesOpen]);
   // "New conversation": find or add the person, then text or email them.
   const [composing, setComposing] = useState(false);
+  // Schedule send (docs/inbox-scheduled-send.md): the messages waiting for the time someone picked.
+  const scheduled = useScheduled();
+  const scheduledCount = scheduled.data?.messages.length || 0;
+  const [showScheduled, setShowScheduled] = useState(false);
   // Select: tick several conversations and mark them done or reassign them together.
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
@@ -352,6 +357,11 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
             <Icon name={VIEW_ICON[v.key] || 'inbox'} size={13} /> {v.label} {!!v.n && <span className="count">{v.n}</span>}
           </button>
         ))}
+        {(scheduledCount > 0 || showScheduled) && (
+          <button type="button" title="Emails and texts waiting for the time someone picked" aria-pressed={showScheduled} className={`ws-pill ${showScheduled ? 'active' : ''}`} onClick={() => setShowScheduled((x) => !x)}>
+            <Icon name="clock" size={13} /> Scheduled {scheduledCount > 0 && <span className="count">{scheduledCount}</span>}
+          </button>
+        )}
         {searchesOpen && (
           <nav className="ws-search-list" aria-label="Searches">
             {groups.map((g) => (
@@ -446,7 +456,8 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
         </div>
       )}
       {bulkMsg && <div className="notice small ws-bulk-msg" role="status">{bulkMsg}</div>}
-      <div className="ws-list">
+      {showScheduled && <ScheduledMessages activeId={activeId} onClose={() => setShowScheduled(false)} />}
+      <div className="ws-list" hidden={showScheduled}>
         {list.isLoading && <div className="muted small pad">Loading…</div>}
         {list.data?.length === 0 && (
           <div className="muted small pad">
