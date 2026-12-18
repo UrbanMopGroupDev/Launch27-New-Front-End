@@ -59,6 +59,10 @@ export const DEFAULT_SETTINGS = {
   // {{email}} and {{direct_phone}} are each person's own; a line whose detail is empty is left out.
   // Empty: everyone uses their own signature as before.
   team_signature: TEAM_SIGNATURE,
+  // Team scorecard (/scorecard): everyone sees the whole team (off: agents see only their own
+  // numbers), and the team is ranked by conversations done (off: no ranks).
+  scorecard_shared: true,
+  scorecard_ranking: true,
   // How the first text we send in a conversation starts: filled into the reply box for the
   // agent to carry on from (they can change or delete it). {{first_name}} is the person's
   // first name, {{my_first_name}} the agent's. Empty: no opener.
