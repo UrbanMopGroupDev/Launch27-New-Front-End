@@ -4,7 +4,7 @@ import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-ro
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type ConversationDetail } from '../inbox/api';
 import { AssigneePicker, ConversationView, DonePanel, type ComposerHandle } from '../inbox/ConversationView';
-import { Avatar, Customer360 } from '../inbox/Customer360';
+import { Avatar, Customer360, photoUrl } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
 import { searchGroups, searchName } from '../inbox/searches';
@@ -488,7 +488,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                     {listStatus === 'all' && c.status !== 'open' && <span className="chip">{c.status === 'done' ? 'Done' : 'Snoozed'}</span>}
                     {c.has_complaint && <span className="chip neg">Complaint</span>}
                     {c.l27_booking_id && <span className="chip">#{c.l27_booking_id}</span>}
-                    {view !== 'mine' && <span className="muted small ws-owner">{c.owner_name || 'Unassigned'}</span>}
+                    {view !== 'mine' && (c.owner_name ? <span className="muted small ws-owner" title={`Assigned to ${c.owner_name}`}><Avatar name={c.owner_name} size={18} photo={photoUrl(c.owner_id, c.owner_photo_at)} />{c.owner_name}</span> : <span className="muted small ws-owner">Unassigned</span>)}
                   </div>
                 </div>
               </NavLink>

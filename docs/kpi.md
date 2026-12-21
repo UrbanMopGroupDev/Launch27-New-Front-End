@@ -239,7 +239,9 @@ Production:
     Business Information API and Google My Business API; create an OAuth client (Web application)
     with the redirect URI `https://<production host>/api/kpi/google/callback`; set
     `GBP_CLIENT_ID` and `GBP_CLIENT_SECRET` in Railway (production) and deploy. A client from any
-    other project gets a quota of 0, and the page says so.
+    other project gets a quota of 0, and the page says so ("Waiting on Google: ..."). While Google
+    refuses for quota the refresh is tried once a day (not every 30 minutes) and logged as a warning:
+    it only changes when Google approves the project.
   - **Connect.** An admin who can see the scorecard opens Sources and data freshness › Google
     reviews › **Connect Google** and signs in with the account that manages the listing
     (info@urbanmop.ca). The refresh token is kept sealed in `kpi_google_auth` (migration 0045, key
