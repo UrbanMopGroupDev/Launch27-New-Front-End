@@ -33,10 +33,9 @@ the last closed month).
 
 1. Cards in order: Operational Cost Ratio, **Total churn**, **Service churn**, Prepaid churn,
    Pay-as-you-go churn, **First-visit drop-off**, then the rest.
-2. Total churn: subtitle "All recurring clients lost (headline)"; target reads "N.N% or lower";
-   "How the target is set" reads "Last 12 months to Nov 2026 (X%) less 1 pp", and the target is X
-   less 1; "Moved to LuxoClean (not churn)" is 2.
-3. Service churn: target and "How the target is set" as on Total churn; "Total churn events: N =
+2. Total churn: subtitle "All recurring clients lost (headline)"; target reads "7.5% or lower" with
+   "Fixed target for 2027" and "North star: 5–6%" under it; "Moved to LuxoClean (not churn)" is 2.
+3. Service churn: target "7.2% or lower", "Fixed target for 2027"; "Total churn events: N =
    service + excluded" adds up to
    Total churn's events; "Excluded" lists never served, signup mismatch, moved and non-payment;
    both base lines are shown; the by-plan table and the Reasons bars are there.

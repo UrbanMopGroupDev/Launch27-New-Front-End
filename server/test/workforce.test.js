@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db/index.js';
 import { seed, UM } from '../src/inbox/seed.js';
 import * as svc from '../src/inbox/service.js';
+import { routingHealth } from '../src/inbox/routing-health.js';
 import { limitFor, normalizeCapacity, validateSettings, DEFAULT_SETTINGS } from '../src/inbox/workforce.js';
 
 describe('workforce: statuses, teams, capacity, routing modes', () => {
@@ -203,5 +204,42 @@ describe('workforce: statuses, teams, capacity, routing modes', () => {
     assert.equal(Number(await owner(r2)), Number(other.id));
     await setStatus(ben, 'offline');
     await setStatus(ana, 'offline');
+  });
+
+  test('an empty conversation someone started takes no place in their limit and is never handed out', async () => {
+    await resetWork();
+    await setStatus(ben, 'offline');
+    await db.query(`UPDATE users SET capacity = '{"total": 2}' WHERE id = $1`, [ana.id]);
+    await setStatus(ana, 'available');
+    // Ana opens New conversation (or Message cleaner) twice and leaves both without writing,
+    // as POST /api/conversations creates them: open, hers, in Operations.
+    const start = async () => (await db.query("INSERT INTO conversations (channel, our_identity, their_identity, queue_id, owner_id, routed_by) VALUES ('sms', $1, $2, $3, $4, 'Started by agent') RETURNING id", [UM.smsOttawa, `+1613555${String(phone++).padStart(4, '0')}`, await opsId(), ana.id])).rows[0].id;
+    const e1 = await start();
+    const e2 = await start();
+    const health = () => routingHealth(db);
+    const anaLoad = async () => (await health()).agents.find((a) => a.id === Number(ana.id)).load;
+    assert.equal(await anaLoad(), 0, 'the Routing check counts them as the Inbox does: not work');
+    const a = await text();
+    const b = await text();
+    assert.equal(Number(await owner(a)), Number(ana.id), "two empty starts don't fill her limit of 2");
+    assert.equal(Number(await owner(b)), Number(ana.id));
+    // Something written in one (a saved draft) makes it work: it takes a place.
+    await db.query('UPDATE conversations SET draft = $2 WHERE id = $1', [e1, 'Hi, about Thursday']);
+    assert.equal(await anaLoad(), 3);
+    const c = await text();
+    assert.equal(await owner(c), null, 'full: two texts and the started conversation with a draft');
+
+    // Going Offline hands her work back. Ben gets the real work, never the empty start.
+    await setStatus(ben, 'available');
+    assert.equal(Number(await owner(c)), Number(ben.id));
+    await setStatus(ana, 'offline');
+    await db.tx((q) => svc.tick(q, new Date()));
+    assert.equal(Number(await owner({ conversationId: e1 })), Number(ben.id), 'the one with a draft is work');
+    assert.equal(await owner({ conversationId: e2 }), null, 'nobody is handed an empty start');
+    const told = (await db.query("SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND conversation_id = $2 AND kind = 'assigned'", [ben.id, e2])).rows[0].n;
+    assert.equal(told, 0);
+    assert.ok(!(await health()).conversations.some((x) => x.id === Number(e2)), 'not listed as waiting in the Routing check');
+    await setStatus(ben, 'offline');
+    await db.query(`UPDATE users SET capacity = '{}' WHERE id = $1`, [ana.id]);
   });
 });
