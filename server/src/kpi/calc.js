@@ -3,8 +3,8 @@
 // formula and exclusion rule on the scorecard lives in this file and is tested in
 // server/test/kpi.test.js. The UI only renders what these functions return.
 import { reviewRows, starCounts } from './review-details.js';
-import { KPI_RULES, KPI_LABELS, KPI_SUBTITLES, KPI_SUBTITLES_V2, KPI_SOURCES } from './config.js';
-import { churnMonthV2, atRiskClients, bridgeCheck, V2_REASONS, LOSS_KINDS } from './churn-v2.js';
+import { KPI_RULES, KPI_BRANDS, KPI_LABELS, KPI_SUBTITLES, KPI_SUBTITLES_V2, KPI_SOURCES } from './config.js';
+import { churnMonthV2, atRiskClients, bridgeCheck, bridgeRows, bridgeEnd, BRIDGE_STEPS, V2_REASONS, LOSS_KINDS, MOVE_KINDS } from './churn-v2.js';
 import { classifyChurn, isSignupMismatch, matchReason, REASON_LABELS, EXCLUSION_CODES, SERVICE_CODES, ALL_RULES, DROPOFF_REASONS, PAYMENT_FAILED } from './churn-reason-rules.js';
 
 // ---------- dates (local calendar strings: 'YYYY-MM-DD', 'YYYY-MM', 'YYYY-MM-DDTHH:MM') ----------
@@ -90,9 +90,17 @@ export const FULFILMENT_GROUPS = { done: 'Fulfilled', company: 'Ours (controllab
 // ---------- index ----------
 const push = (map, key, v) => (map.get(key) || map.set(key, []).get(key)).push(v);
 
-export function indexDataset(ds) {
-  const ix = { ds, byCustomer: new Map(), byMonth: new Map(), cancelsByMonth: new Map(), complaintsByMonth: new Map(), complaintsByCustomer: new Map(), badRatingsByMonth: new Map(), reviewsByMonth: new Map(), qbo: new Map(), syft: new Map() };
-  const bookings = [...(ds.bookings || [])].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
+export function indexDataset(source) {
+  // Bookings in the brand's transfer location (the commercial team) are set apart: they show that
+  // a client moved (churn-v2.js) and are never one of the brand's own visits, so nothing else
+  // here (fulfilment, complaints, reviews per visit, first-visit drop-off) can count them.
+  const moved = (KPI_BRANDS.find((x) => x.key === source.brand) || KPI_BRANDS[0]).transferLocations;
+  const isTransfer = (b) => !!(moved && b.location && moved.test(b.location));
+  const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id);
+  const bookings = (source.bookings || []).filter((b) => !isTransfer(b)).sort(byDate);
+  const ds = { ...source, bookings };
+  const ix = { ds, transfers: new Map(), byCustomer: new Map(), byMonth: new Map(), cancelsByMonth: new Map(), complaintsByMonth: new Map(), complaintsByCustomer: new Map(), badRatingsByMonth: new Map(), reviewsByMonth: new Map(), qbo: new Map(), syft: new Map() };
+  for (const b of (source.bookings || []).filter(isTransfer).sort(byDate)) if (b.customer_id != null) push(ix.transfers, b.customer_id, b);
   for (const b of bookings) {
     push(ix.byCustomer, b.customer_id, b);
     push(ix.byMonth, monthOf(b.date), b);
@@ -252,8 +260,12 @@ function churnV2For(kpi, r) {
   if (!(kpi in CHURN_SEGMENT)) return r;
   const k = CHURN_SEGMENT[kpi];
   const s = r.segments[k];
-  return { ...r, state: s.den ? 'ok' : 'no_data', num: s.num, den: s.den, value: s.value, lost: r.lost.filter((l) => l.segment === k), base: r.base.filter((b) => b.segment === k) };
+  const mine = (list) => (list || []).filter((x) => x.segment === k);
+  return { ...r, state: s.den ? 'ok' : 'no_data', num: s.num, den: s.den, value: s.value, lost: mine(r.lost), base: mine(r.base), reversed_rows: mine(r.reversed_rows), reversed: mine(r.reversed_rows).length, moved: mine(r.moved) };
 }
+// A link from a number on a tile to its rows: the drill's tab, narrowed to the rows where each
+// field has the given value. The count on the tile is the number of rows it opens.
+const link = (kpi, tab = null, where = null) => ({ kpi, ...(tab ? { tab } : {}), ...(where ? { where } : {}) });
 /** Reactivations: lost clients (new rules) back on a completed clean after the 90-day window. A count. */
 const reactivationsFor = (r) => ({ ...r, state: r.den || r.bridge.start ? 'ok' : 'no_data', num: r.bridge.reactivated, den: null, value: r.bridge.reactivated });
 const COUNT_KPIS = new Set(['reviews', 'reactivations']);
@@ -450,9 +462,12 @@ export function firstVisitMonth(ix, month, today, rules = KPI_RULES, win = null)
   const num = rows.filter((r) => r.counted).length;
   const den = matured.length;
   const reasons = Object.fromEntries(Object.keys(DROPOFF_REASONS).map((k) => [k, rows.filter((r) => r.dropoff === k).length]));
-  // Booked as recurring by mistake: churn events whose reason says so, whether or not they had a visit.
-  const mistakes = churnMonth(ix, month, today, rules, win).service.mistakes;
-  return { month, state: den ? 'ok' : 'no_data', value: den ? (num / den) * 100 : null, num, den, rows, reasons, mistakes, pending: rows.length - den, signups: rows.length, new_n: rows.filter((r) => r.kind === 'New').length, returning_n: rows.filter((r) => r.kind === 'Returning').length };
+  // Booked as recurring by mistake: clients lost in the period whose reason says so, whether or not
+  // they had a visit. Under the new churn rules these are the same losses the Service churn card
+  // shows: "Sign-up mismatch" (after a clean) plus "Never served: sign-up mismatch".
+  const v2 = isV2(rules) ? churnMonthV2(ix, month, today, rules, win) : null;
+  const mistakes = v2 ? v2.signup_mismatch : churnMonth(ix, month, today, rules, win).service.mistakes;
+  return { month, state: den ? 'ok' : 'no_data', value: den ? (num / den) * 100 : null, num, den, rows, reasons, mistakes, mistakes_served: v2 ? v2.reasons.signup_mismatch : null, pending: rows.length - den, signups: rows.length, new_n: rows.filter((r) => r.kind === 'New').length, returning_n: rows.filter((r) => r.kind === 'Returning').length };
 }
 
 // ---------- 3. Service fulfilment ----------
@@ -626,7 +641,7 @@ export function churnStatus(pct, target, rules = KPI_RULES) {
 export function churnTarget(ix, kpi, today, rules = KPI_RULES) {
   const cfg = rules.churnTargets?.[kpi];
   if (!cfg) return null;
-  if (cfg.max != null) return { value: cfg.max, text: `${cfg.max}% or lower`, basis: null };
+  if (cfg.max != null) return { value: cfg.max, text: `${cfg.max}% or lower`, basis: cfg.note || null, north_star: cfg.northStar || null };
   // Churn does not wait for the books to close: the latest full month is last month.
   const lastFull = addMonths(monthOf(today), -1);
   const end = cfg.baselineMonth && cfg.baselineMonth < lastFull ? cfg.baselineMonth : lastFull;
@@ -649,13 +664,13 @@ const FORMULAS = (rules) => ({
   complaints: `Complaints ÷ completed visits × 100.\nA complaint is a Kustomer complaint object or a Launch27 bottom ("bad") rating. The same visit, or the same client within ${rules.dedupeDays} days, counts once.\nSaved: the client still has a booking ${rules.savedDays}+ days after the complaint; shown once ${rules.savedDays} days have passed.`,
   reviews: 'New Google reviews in the month, with the average rating for the month and all time, and reviews per 100 completed visits (Launch27).',
   billing: 'Not built yet.',
-  reactivations: `Clients we had lost (new churn rules) who came back: their first completed recurring clean after the ${rules.inactiveDays}-day window, in the period.\nBack inside the window is not a reactivation: the loss is reversed and was never counted.\nA count, not a rate. Higher is better. Not part of any churn number.\nProvisional for ${rules.inactiveDays} days after the month ends.`,
+  reactivations: `Clients we had lost (new churn rules) who came back: their first completed recurring clean after the ${rules.inactiveDays}-day window, in the period.\nBack inside the window is not a reactivation: the loss is reversed and was never counted.\nA count, not a rate. Higher is better. Not part of any churn number.\nA client back from the commercial team is not a reactivation: "Back from Commercial" on the Total churn bridge.\nPreliminary for ${rules.inactiveDays} days after the month ends, then locked.`,
 });
 // The churn tiles under the new definitions (churn-v2.js, docs/churn-v2.md).
-const V2_COMMON = (rules) => `Each client is followed through time, so a client is lost at most once until they come back.\nLost (dated): cancelled this and all future recurring visits; or no completed clean for ${rules.inactiveDays} days (lost on day ${rules.inactiveDays}); or a prepaid plan ended with nothing else booked in the ${rules.inactiveDays} days after.\nBack within ${rules.inactiveDays} days of a cancellation or plan end: the loss is reversed and not counted. Back later, on a completed clean: a reactivation (its own card).\nBase: every recurring client who was a client at some point in the month: clients on the 1st, plus new and returning clients that month. Every client lost in the month is in it, booking that month or not. Clients already lost are not in it.\nNot churn: moves to LuxoClean and cancellations entered by mistake. Residential only: test, institutional and homemaking clients are left out.\nProvisional for ${rules.inactiveDays} days after the month ends: a loss can still be reversed.\n${TARGET_NOTE}`;
+const V2_COMMON = (rules) => `Each client is followed through time, so a client is lost at most once until they come back.\nLost (dated): cancelled this and all future recurring visits; or no completed clean for ${rules.inactiveDays} days (lost on day ${rules.inactiveDays}); or a prepaid plan ended with nothing else booked in the ${rules.inactiveDays} days after; or switched to one-time cleans (lost on the first one-time clean after the recurring visits stopped, with no recurring visit booked in the ${rules.inactiveDays} days after).\nBack within ${rules.inactiveDays} days on a completed recurring clean: the loss is reversed and not counted ("Came back within ${rules.inactiveDays} days"). Back later, on a completed clean: a reactivation (its own card).\nBase: every recurring client who was a client at some point in the month: clients on the 1st, plus new and returning clients that month. Every client lost in the month is in it, booking that month or not. Clients already lost are not in it.\nNot churn: moves to LuxoClean, moves to the commercial team, and cancellations entered by mistake.\nMoved to Commercial: the client's residential visits stopped and, within ${rules.inactiveDays} days of the last residential clean (or the plan end, or the cancellation), they have a visit that was not cancelled under the Commercial Ottawa location, with no residential visit in those days. Dated the first such commercial visit. Commercial visits are never counted as residential visits. A completed recurring residential clean later is "Back from Commercial": not new, not a reactivation.\nResidential only: test, institutional and homemaking clients are left out.\nPreliminary for ${rules.inactiveDays} days after the month ends (a loss can still be reversed), then locked.\n${TARGET_NOTE}`;
 const FORMULAS_V2 = (rules) => ({
-  churn: `Headline: every recurring client we lost, whatever the reason.\nLost clients in the month ÷ clients during the month.\nThe bridge: clients at the start + new + reactivated − lost − moved to LuxoClean = clients at the end, and the end must equal the next month's start.\n${V2_COMMON(rules)}`,
-  churn_service: `Clients we lost after at least one completed clean ÷ clients during the month (the same base as Total churn).\nTotal churn = Service churn + never served (lost before any completed clean), always.\nReasons, for the breakdown only (every reason counts in the rate): the reason picked from the list (portal Cancel or Needs a reason) when there is one, else keyword rules on the Launch27 cancellation reason. A prepaid plan that ended is "Plan not renewed".\nLow confidence: over ${rules.serviceUnknownWarnPct}% of losses have no clear reason ("unknown"). Fix them on Needs a reason.\n${V2_COMMON(rules)}`,
+  churn: `Headline: every recurring client we lost, whatever the reason.\nLost clients in the month ÷ clients during the month.\nThe bridge: clients at the start + new + back + back from Commercial − lost − moved to LuxoClean − moved to Commercial = clients at the end, and the end must equal the next month's start.\nEvery number on the card opens the list of clients it counts.\nAt risk today: still a client, and no completed clean in ${rules.atRiskDays} days or the last visit was cancelled. Today's call list, whatever month is selected; never part of the rate.\n${V2_COMMON(rules)}`,
+  churn_service: `Clients we lost after at least one completed clean ÷ clients during the month (the same base as Total churn).\nTotal churn = Service churn + never served (lost before any completed clean), always.\nReasons, for the breakdown only (every reason counts in the rate): the reason picked from the list (portal Cancel or Needs a reason) when there is one, else keyword rules on the Launch27 cancellation reason. A prepaid plan that ended is "Plan not renewed".\nSwitched to one-time: the client stopped the plan but still books one-time cleans. Also used when a client cancelled all future visits with no clear reason (or a pause) and has a one-time visit booked within ${rules.inactiveDays} days. A typed or picked reason that says something else wins.\nReason families: ${rules.reasonFamilies.filter((f) => f.key !== 'unknown').map((f) => `${f.label} = ${f.reasons.map((k) => V2_REASONS[k].replace(/ \(.*$/, '')).join(', ')}`).join('. ')}. Unknown is on its own line.\nSign-up mismatch here is clients lost in the period after a clean. First-visit drop-off's "Booked as recurring by mistake" adds the ones never served, and says so.\nLow confidence: over ${rules.serviceUnknownWarnPct}% of losses have no clear reason ("unknown"). Fix them on Needs a reason.\n${V2_COMMON(rules)}`,
   churn_prepaid: `Prepaid only: prepaid clients lost ÷ prepaid clients during the month. A client is counted under the plan they were on at month end, or the plan they left.\n${V2_COMMON(rules)}`,
   churn_payg: `Pay-as-you-go only: pay-as-you-go clients lost ÷ pay-as-you-go clients during the month. A client is counted under the plan they were on at month end, or the plan they left.\n${V2_COMMON(rules)}`,
 });
@@ -759,58 +774,85 @@ function serviceTile(tile, cur, { rules }) {
   tile.table = { caption: `By plan type · ${tile.period}`, columns: ['Plan', 'Start', 'Service', 'Excluded', 'Service churn'], rows: [seg('prepaid', 'Prepaid'), seg('payg', 'Pay-as-you-go'), seg(null, 'All recurring')], total_row: true, note: `Start = clients at the start of the period${rules.serviceChurnAdjustBase ? ', less those never served' : ''}. Service = service churn events; Excluded = never served, signup mismatch, moved or non-payment.` };
   tile.reasons = { title: 'Reasons', items: Object.keys({ ...SERVICE_CODES, ...EXCLUSION_CODES }).map((k) => ({ key: k, label: REASON_LABELS[k], n: sum((s) => s.codes[k]), group: k in EXCLUSION_CODES ? 'excluded' : 'service' })).filter((r) => r.n > 0) };
 }
-/** The First-visit drop-off tile's details. */
+/** The First-visit drop-off tile's details. Every number opens the sign-ups (or losses) behind it. */
 function firstVisitTile(tile, cur, rules) {
   const sum = (pick) => cur.parts.reduce((t, p) => t + (pick(p) || 0), 0);
+  const to = (where) => link('first_visit', 'signups', where);
   tile.badges.push({ tone: 'neutral', text: 'Sales measure: not part of any churn number' });
-  tile.details.push({ label: 'Sign-ups in the period', value: `${sum((p) => p.signups)} (${sum((p) => p.new_n)} new · ${sum((p) => p.returning_n)} returning)` });
+  tile.details[0].items = [{ n: cur.num, label: 'drop-offs', link: to({ counted: 'true' }) }, { n: cur.den, label: `sign-ups ${rules.firstVisitDays} days on`, link: to({ matured: 'true' }) }];
+  tile.details.push({ label: 'Sign-ups in the period', value: `${sum((p) => p.signups)} (${sum((p) => p.new_n)} new · ${sum((p) => p.returning_n)} returning)`, items: [{ n: sum((p) => p.signups), label: 'sign-ups', link: to(null) }, { n: sum((p) => p.new_n), label: 'new', link: to({ kind: 'New' }) }, { n: sum((p) => p.returning_n), label: 'returning', link: to({ kind: 'Returning' }) }] });
   const pending = sum((p) => p.pending);
-  if (pending) tile.details.push({ label: `Inside the ${rules.firstVisitDays}-day window`, value: `${pending} (not counted yet)` });
-  tile.details.push({ label: 'Booked as recurring by mistake', value: `${sum((p) => p.mistakes)} (churn events whose reason says so; counted once, in churn)` });
-  tile.reasons = { title: 'Drop-offs by reason', items: Object.keys(DROPOFF_REASONS).map((k) => ({ key: k, label: DROPOFF_REASONS[k], n: sum((p) => p.reasons[k]), group: 'dropoff' })).filter((r) => r.n > 0) };
+  if (pending) tile.details.push({ label: `Inside the ${rules.firstVisitDays}-day window`, value: `${pending} (not counted yet)`, items: [{ n: pending, label: 'not counted yet', link: to({ matured: 'false' }) }] });
+  const mistakes = sum((p) => p.mistakes);
+  if (isV2(rules)) {
+    // The same losses as the Service churn card, so the two cards agree: after a clean + never served.
+    const served = sum((p) => p.mistakes_served);
+    const lost = (where) => link('churn', 'lost', { reason_group: 'signup_mismatch', ...where });
+    tile.details.push({ label: 'Booked as recurring by mistake', value: `${mistakes} = ${served} lost after a clean + ${mistakes - served} never served`, items: [{ n: mistakes, label: 'lost this period, reason says so', link: lost({}) }, { n: served, label: 'after a clean (Service churn: Sign-up mismatch)', link: lost({ class: 'service' }) }, { n: mistakes - served, label: 'never served', link: lost({ class: 'non_delivery' }) }] });
+  } else tile.details.push({ label: 'Booked as recurring by mistake', value: `${mistakes} (churn events whose reason says so; counted once, in churn)` });
+  tile.reasons = { title: 'Drop-offs by reason', items: Object.keys(DROPOFF_REASONS).map((k) => ({ key: k, label: DROPOFF_REASONS[k], n: sum((p) => p.reasons[k]), group: 'dropoff', link: to({ dropoff: k }) })).filter((r) => r.n > 0), note: isV2(rules) ? 'These are sign-ups from this period that never got a first clean. Service churn counts clients lost in this period, so its "Sign-up mismatch" is a different set of clients: the line above ties the two cards together.' : undefined };
 }
 
-/** The new-rules churn tiles' details: the client bridge (with its check), how clients were lost, plans and reasons. */
+// Bridge steps with a fuller list of their own (the same clients as the bridge's rows for the step).
+const BRIDGE_LIST = { lost: 'lost', transferred: 'to_luxoclean', to_commercial: 'to_commercial' };
+/** The new-rules churn tiles' details: the client bridge (with its check), how clients were lost, plans and reasons. Every number carries the link to its rows. */
 function churnTileV2(tile, cur, kpi, { ix, today, rules, isRange, span, months }) {
   const sum = (pick) => cur.parts.reduce((t, p) => t + (pick(p) || 0), 0);
-  const total = sum((p) => p.lost.length);
-  tile.details[0] = { label: kpi === 'churn_service' ? 'Lost after a clean ÷ clients during the month' : 'Lost ÷ clients during the month', value: `${cur.num.toLocaleString('en-CA')} ÷ ${cur.den.toLocaleString('en-CA')}` };
+  // The losses this card counts: Service churn is the clients lost after a clean; a plan card's
+  // parts already hold only that plan.
+  const cls = kpi === 'churn_service' ? { class: 'service' } : {};
+  const mine = (l) => kpi !== 'churn_service' || l.class === 'service';
+  const n = (f = () => true) => sum((p) => (p.lost || []).filter((l) => mine(l) && f(l)).length);
+  const lostLink = (where = {}) => link(kpi, 'lost', { ...cls, ...where });
+  const all = sum((p) => (p.lost || []).length);
+  const total = n();
+  tile.details[0] = { label: kpi === 'churn_service' ? 'Lost after a clean ÷ clients during the month' : 'Lost ÷ clients during the month', value: `${cur.num.toLocaleString('en-CA')} ÷ ${cur.den.toLocaleString('en-CA')}`, items: [{ n: cur.num, label: kpi === 'churn_service' ? 'lost after a clean' : 'lost', link: lostLink() }, { n: cur.den, label: 'clients during the month', link: link(kpi, 'base') }] };
   if (span > 1) tile.details[0].label += ' (summed by month)';
   if (kpi in CHURN_SEGMENT && cur.den < 100) tile.badges.push({ tone: 'neutral', text: `Small base: one client is ${(100 / cur.den).toFixed(1)} pp` });
-  const prov = sum((p) => p.lost.filter((l) => l.provisional).length);
-  tile.details.push({ label: `Provisional (inside the ${rules.inactiveDays}-day window)`, value: `${prov} of ${total}` });
-  tile.details.push({ label: `Came back within ${rules.inactiveDays} days (not counted)`, value: String(sum((p) => p.reversed)) });
+  const prov = n((l) => l.provisional);
+  tile.details.push({ label: `Preliminary (inside the ${rules.inactiveDays}-day window)`, value: `${prov} of ${total}`, items: [{ n: prov, label: `of ${total} can still come back`, link: lostLink({ prelim: 'yes' }) }] });
+  const back = sum((p) => (p.reversed_rows || []).filter(mine).length);
+  tile.details.push({ label: `Came back within ${rules.inactiveDays} days (not counted)`, value: String(back), items: [{ n: back, label: '', link: link(kpi, 'reversed', Object.keys(cls).length ? cls : null) }] });
   if (kpi === 'churn') {
     const first = cur.parts[0].bridge;
     const last = cur.parts[cur.parts.length - 1].bridge;
-    const b = { start: first.start, new: sum((p) => p.bridge.new), reactivated: sum((p) => p.bridge.reactivated), lost: sum((p) => p.bridge.lost), transferred: sum((p) => p.bridge.transferred), end: last.end };
+    const b = { start: first.start, new: sum((p) => p.bridge.new), reactivated: sum((p) => p.bridge.reactivated), back_commercial: sum((p) => p.bridge.back_commercial), lost: sum((p) => p.bridge.lost), transferred: sum((p) => p.bridge.transferred), to_commercial: sum((p) => p.bridge.to_commercial), end: last.end };
     // Each month's end must be the next month's start: inside the period, and into the month after it.
     const breaks = [];
     for (let i = 0; i + 1 < cur.parts.length; i++) if (cur.parts[i].bridge.end !== cur.parts[i + 1].bridge.start) breaks.push({ month: months[i], next: months[i + 1], end: cur.parts[i].bridge.end, next_start: cur.parts[i + 1].bridge.start });
     const after = isRange ? null : bridgeCheck(ix, months[months.length - 1], today, rules);
     if (after && !after.ok) breaks.push(after);
-    tile.bridge = { ...b, next_start: after ? after.next_start : null, next_month: after ? after.next : null, ok: !breaks.length };
+    // The steps themselves must add up as well.
+    const adds = bridgeEnd(b) === b.end;
+    tile.bridge = { ...b, next_start: after ? after.next_start : null, next_month: after ? after.next : null, ok: !breaks.length && adds, links: Object.fromEntries(['start', 'new', 'reactivated', 'back_commercial', 'lost', 'transferred', 'to_commercial', 'end'].map((k) => [k, BRIDGE_LIST[k] ? link('churn', BRIDGE_LIST[k]) : link('churn', 'bridge', { step: k })])) };
     for (const x of breaks) tile.badges.push({ tone: 'critical', text: `The client bridge does not balance: ${monthLabel(x.month)} ends with ${x.end.toLocaleString('en-CA')} clients but ${monthLabel(x.next)} starts with ${x.next_start.toLocaleString('en-CA')}` });
     const svc = sum((p) => p.service.num);
-    tile.details.push({ label: 'Service · never served', value: `${svc} after a clean · ${total - svc} never served (see Service churn)` });
-    tile.details.push({ label: 'How they were lost', value: Object.entries(LOSS_KINDS).map(([k, label]) => `${label.toLowerCase()} ${sum((p) => p.by_kind[k])}`).join(' · ') });
-    tile.details.push({ label: 'Moved to LuxoClean (not churn)', value: String(sum((p) => p.transfers)) });
+    tile.details.push({ label: 'Service · never served', value: `${svc} after a clean · ${total - svc} never served (see Service churn)`, items: [{ n: svc, label: 'after a clean', link: lostLink({ class: 'service' }) }, { n: total - svc, label: 'never served (see Service churn)', link: lostLink({ class: 'non_delivery' }) }] });
+    tile.details.push({ label: 'How they were lost', value: Object.entries(LOSS_KINDS).map(([k, label]) => `${label.toLowerCase()} ${sum((p) => p.by_kind[k])}`).join(' · '), items: Object.entries(LOSS_KINDS).map(([k, label]) => ({ n: sum((p) => p.by_kind[k]), label: label.toLowerCase(), link: lostLink({ kind: k }) })) });
+    const luxo = sum((p) => p.transfers);
+    const comm = sum((p) => p.to_commercial);
+    tile.details.push({ label: 'Moved to LuxoClean (not churn)', value: String(luxo), items: [{ n: luxo, label: '', link: link('churn', 'to_luxoclean') }] });
+    tile.details.push({ label: 'Moved to Commercial (not churn)', value: String(comm), items: [{ n: comm, label: '', link: link('churn', 'to_commercial') }] });
+    tile.details.push({ label: 'Back from Commercial', value: String(b.back_commercial), items: [{ n: b.back_commercial, label: '', link: link('churn', 'bridge', { step: 'back_commercial' }) }] });
     const seg = (k, label) => {
       const den = sum((p) => p.segments[k].den);
-      const n = sum((p) => p.segments[k].num);
-      return [label, den.toLocaleString('en-CA'), String(n), String(sum((p) => p.lost.filter((l) => l.segment === k && l.provisional).length)), pctOf(n, den)];
+      const lostN = sum((p) => p.segments[k].num);
+      const prelim = sum((p) => p.lost.filter((l) => l.segment === k && l.provisional).length);
+      return [label, { text: den.toLocaleString('en-CA'), link: link('churn', 'base', { segment: k }) }, { text: String(lostN), link: link('churn', 'lost', { segment: k }) }, { text: String(prelim), link: link('churn', 'lost', { segment: k, prelim: 'yes' }) }, pctOf(lostN, den)];
     };
-    tile.table = { caption: `By plan type · ${tile.period}`, columns: ['Plan', 'Clients', 'Lost', 'Provisional', 'Churn'], rows: [seg('prepaid', 'Prepaid'), seg('payg', 'Pay-as-you-go'), ['All recurring', cur.den.toLocaleString('en-CA'), String(total), String(prov), pctOf(total, cur.den)]], total_row: true, note: 'Clients = clients during the month, under the plan they were on at month end (a lost client under the plan they left).' };
+    tile.table = { caption: `By plan type · ${tile.period}`, columns: ['Plan', 'Clients', 'Lost', 'Preliminary', 'Churn'], rows: [seg('prepaid', 'Prepaid'), seg('payg', 'Pay-as-you-go'), ['All recurring', { text: cur.den.toLocaleString('en-CA'), link: link('churn', 'base') }, { text: String(total), link: link('churn', 'lost') }, { text: String(prov), link: link('churn', 'lost', { prelim: 'yes' }) }, pctOf(total, cur.den)]], total_row: true, note: 'Clients = clients during the month, under the plan they were on at month end (a lost client under the plan they left).' };
   }
   if (kpi === 'churn_service') {
     const svc = cur.num;
-    tile.details.push({ label: 'Total churn = service + never served', value: `${total} = ${svc} + ${total - svc}` });
-    const reasons = Object.keys(V2_REASONS).map((k) => ({ key: k, label: V2_REASONS[k], n: sum((p) => p.reasons[k]), group: 'service' }));
-    const nd = Object.keys(V2_REASONS).map((k) => ({ key: `nd_${k}`, label: `Never served: ${V2_REASONS[k].toLowerCase()}`, n: sum((p) => p.reasons_non_delivery[k]), group: 'excluded' }));
-    tile.reasons = { title: 'Reasons', items: [...reasons, ...nd].filter((r) => r.n > 0) };
+    tile.details.push({ label: 'Total churn = service + never served', value: `${all} = ${svc} + ${all - svc}`, items: [{ n: all, label: 'lost =', link: link(kpi, 'lost') }, { n: svc, label: 'after a clean +', link: lostLink() }, { n: all - svc, label: 'never served', link: link(kpi, 'lost', { class: 'non_delivery' }) }] });
+    const reasons = Object.keys(V2_REASONS).map((k) => ({ key: k, label: V2_REASONS[k], n: sum((p) => p.reasons[k]), group: 'service', link: lostLink({ reason_group: k }) }));
+    const nd = Object.keys(V2_REASONS).map((k) => ({ key: `nd_${k}`, label: `Never served: ${V2_REASONS[k].toLowerCase()}`, n: sum((p) => p.reasons_non_delivery[k]), group: 'excluded', link: link(kpi, 'lost', { class: 'non_delivery', reason_group: k }) }));
+    // What kind of loss it was: three subtotals, with Unknown on its own line. They add up to Service churn.
+    const families = rules.reasonFamilies.map((f) => ({ key: f.key, label: f.label, n: sum((p) => p.families?.[f.key]), includes: f.reasons.map((k) => V2_REASONS[k].replace(/ \(.*$/, '')).join(', '), link: lostLink({ family: f.key }) }));
+    tile.reasons = { title: 'Reasons', families, items: [...reasons, ...nd].filter((r) => r.n > 0) };
     const unknown = sum((p) => p.reasons.unknown);
     const pct = svc ? (unknown / svc) * 100 : 0;
-    tile.details.push({ label: 'No clear reason ("unknown")', value: `${unknown} of ${svc} (${pct.toFixed(0)}%)` });
+    tile.details.push({ label: 'No clear reason ("unknown")', value: `${unknown} of ${svc} (${pct.toFixed(0)}%)`, items: [{ n: unknown, label: `of ${svc} (${pct.toFixed(0)}%)`, link: lostLink({ reason_group: 'unknown' }) }] });
     if (pct > rules.serviceUnknownWarnPct) tile.badges.push({ tone: 'warning', text: `Low confidence: review reasons (${pct.toFixed(0)}% of losses have no clear reason)` });
   }
 }
@@ -870,18 +912,31 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       const st = churnStatus(judged, t?.value, rules);
       if (st) tile.status = { label: `${st.label} (last 12 months)`, tone: st.tone };
       if (t?.basis) tile.details.push({ label: 'How the target is set', value: t.basis });
+      // Under the target line on the card: "Fixed target for 2027", and where Total churn is headed.
+      tile.target_note = t?.basis || null;
+      tile.north_star = t?.north_star || null;
     }
     if (isChurn(kpi) || kpi === 'reactivations') {
       // A churn month can still move for 90 days after it ends (a loss reversed, a return counted).
-      const open = isRange ? (provisionalUntil(monthOf(range.to), rules) > today ? [monthOf(range.to)] : []) : months.filter((m) => provisionalUntil(m, rules) > today);
-      if (open.length === 1 && span === 1) tile.badges.push({ tone: 'neutral', text: `Provisional until ${dayLabel(provisionalUntil(open[0], rules))}: it can still change` });
-      else if (open.length) tile.badges.push({ tone: 'neutral', text: `Provisional: ${open.map(monthLabel).join(', ')} can still change (${rules.inactiveDays} days after each month ends)` });
+      // Preliminary until then; after that the month is locked.
+      const mine = isRange ? [monthOf(range.to)] : months;
+      const open = mine.filter((m) => provisionalUntil(m, rules) > today);
+      const locks = dayLabel(provisionalUntil(mine[mine.length - 1], rules));
+      if (open.length === 1 && span === 1) tile.badges.push({ tone: 'neutral', text: `Preliminary: locks ${locks}` });
+      else if (open.length) tile.badges.push({ tone: 'neutral', text: `Preliminary: ${open.map(monthLabel).join(', ')} can still change (each locks ${rules.inactiveDays} days after its month ends)` });
+      else tile.badges.push({ tone: 'neutral', text: `Locked ${locks}` });
+      tile.lock = { preliminary: open.length > 0, date: provisionalUntil(mine[mine.length - 1], rules) };
     }
     if (isChurn(kpi) && isV2(rules)) churnTileV2(tile, cur, kpi, { ix, today, rules, isRange, span, months: isRange ? [monthOf(range.to)] : months });
-    if (kpi === 'churn') tile.details.push({ label: 'At risk now (call list, not in the rate)', value: `${atRisk.length} client${atRisk.length === 1 ? '' : 's'}`, drill: 'at_risk' });
+    // At risk is today's call list, whatever period is selected: said so on the card, with its rule.
+    if (kpi === 'churn') {
+      tile.at_risk = { n: atRisk.length, label: 'At risk today', rule: `Still a client, and no completed clean in ${rules.atRiskDays} days or the last visit was cancelled. As of ${dayLabel(today)}, whatever month is selected. A call list, never part of the churn rate.`, link: link('at_risk') };
+      if (isV2(rules)) tile.cohorts = true;
+    }
     if (kpi === 'reactivations') {
       const days = cur.parts.flatMap((p) => p.reactivated || []).map((r) => r.days_away).filter((d) => d != null).sort((a, b) => a - b);
-      if (days.length) tile.details.push({ label: 'Time away (median)', value: `${days[Math.floor(days.length / 2)]} days` });
+      tile.details[0].items = [{ n: cur.num, label: `client${cur.num === 1 ? '' : 's'} came back`, link: link('reactivations') }];
+      if (days.length) tile.details.push({ label: 'Time away (median)', value: `${days[Math.floor(days.length / 2)]} days`, link: link('reactivations') });
       tile.details.push({ label: 'Who came back', value: `${cur.num} client${cur.num === 1 ? '' : 's'}`, drill: 'reactivations' });
       if (!isV2(rules)) tile.badges.push({ tone: 'neutral', text: 'Counted with the new churn rules' });
     }
@@ -1009,7 +1064,7 @@ export function scorecard(ix, { brand, month, mode = 'month', range = null, now,
       out[tile.kpi] = list.map((m) => {
         const r = monthly(ix, tile.kpi, m, today, rules);
         const open = (isChurn(tile.kpi) || tile.kpi === 'reactivations') && provisionalUntil(m, rules) > today;
-        return { month: m, value: r.state === 'ok' ? round(r.value, tile.kpi === 'complaints' ? 2 : 1) : null, num: r.num, den: r.den ?? null, tone: isChurn(tile.kpi) && r.state === 'ok' ? churnStatus(round(r.value, 1), targets[tile.kpi]?.value, rules)?.tone || null : null, flag: tile.kpi === 'ocr' ? (r.flagged ? 'QBO and Syft differ' : r.status === 'Provisional' ? 'Provisional' : null) : open ? 'Provisional' : null };
+        return { month: m, value: r.state === 'ok' ? round(r.value, tile.kpi === 'complaints' ? 2 : 1) : null, num: r.num, den: r.den ?? null, tone: isChurn(tile.kpi) && r.state === 'ok' ? churnStatus(round(r.value, 1), targets[tile.kpi]?.value, rules)?.tone || null : null, flag: tile.kpi === 'ocr' ? (r.flagged ? 'QBO and Syft differ' : r.status === 'Provisional' ? 'Provisional' : null) : open ? 'Preliminary' : null };
       });
     }
     return out;
@@ -1070,13 +1125,40 @@ export function drill(ix, { kpi, month, mode = 'month', range = null, today, rul
     return { title: `${KPI_LABELS.reactivations} · ${period}`, tabs: [{ key: 'reactivations', label: 'Came back', columns: [col('day', 'Back on (first clean)'), { key: 'customer', label: 'Client', link: 'customer_href' }, col('lost_on', 'Lost on'), col('lost_label', 'How they were lost'), col('days_away', 'Days away', 'num'), col('plan', 'Plan now')], rows }] };
   }
   if (isChurn(kpi) && isV2(rules)) {
-    const lost = all((p) => p.lost.map((l) => ({ ...l, month: p.month }))).map((l) => ({ ...l, customer_href: customerHref(l), kind_label: LOSS_KINDS[l.kind], class_label: l.class === 'service' ? 'Service' : 'Never served', reason_label: V2_REASONS[l.reason_group] || '', plan: l.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', status: l.provisional ? 'Provisional' : 'Final', counted: kpi !== 'churn_service' || l.class === 'service', outcome: l.provisional ? 'Provisional' : 'Lost' }));
-    const chips = [{ key: 'all', label: 'All' }, ...Object.entries(LOSS_KINDS).filter(([k]) => lost.some((l) => l.kind === k)).map(([k, label]) => ({ key: `kind:${k}`, label, field: 'kind', value: k })), { key: 'class:service', label: 'After a clean', field: 'class', value: 'service' }, { key: 'class:non_delivery', label: 'Never served', field: 'class', value: 'non_delivery' }];
-    const base = all((p) => p.base.map((b) => ({ ...b, month: p.month, plan: b.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go', customer_href: customerHref(b), counted: true, outcome: p.lost.some((l) => l.customer_id === b.customer_id) ? 'Lost this month' : 'Client' })));
-    return { title: `${KPI_LABELS[kpi]} · ${period} · new rules`, tabs: [
-      { key: 'lost', label: 'Lost clients', chips, columns: [col('day', 'Lost on'), { key: 'customer', label: 'Client', link: 'customer_href' }, col('kind_label', 'How'), col('class_label', 'Class'), col('reason_label', 'Reason group'), { key: 'reason', label: 'Cancellation reason', kind: 'text' }, col('completed_before', 'Completed cleans before', 'num'), col('plan', 'Plan'), col('frequency', 'Frequency'), col('cancelled_by', 'Cancelled by'), col('status', 'Status')], rows: lost },
-      { key: 'base', label: 'Clients during the month', columns: [col('month', 'Month'), { key: 'customer', label: 'Client', link: 'customer_href' }, col('plan', 'Plan'), col('outcome', 'Result')], rows: base },
-    ] };
+    // Every number on the four churn cards opens one of these tabs, narrowed to its rows (`where`
+    // on the card's link): the count on the card is the number of rows shown.
+    const planOf = (seg) => (seg === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go');
+    const client = { key: 'customer', label: 'Client', link: 'customer_href' };
+    const famLabel = Object.fromEntries(rules.reasonFamilies.map((f) => [f.key, f.label]));
+    const from = isRange ? range.from : monthStart(months[0]);
+    const to = isRange ? range.to : monthEnd(months[months.length - 1]);
+    const lost = all((p) => p.lost.map((l) => ({ ...l, month: p.month }))).map((l) => ({ ...l, customer_href: customerHref(l), kind_label: LOSS_KINDS[l.kind], class_label: l.class === 'service' ? 'After a clean' : 'Never served', reason_label: V2_REASONS[l.reason_group] || '', family_label: l.class === 'service' ? famLabel[l.family] || '' : '', plan: planOf(l.segment), prelim: l.provisional ? 'yes' : 'no', status: l.provisional ? `Preliminary: can come back until ${dayLabel(addDays(l.day, rules.inactiveDays))}` : 'Final', counted: kpi !== 'churn_service' || l.class === 'service', outcome: l.provisional ? 'Preliminary' : 'Lost' }));
+    const chips = [{ key: 'all', label: 'All' }, ...Object.entries(LOSS_KINDS).filter(([k]) => lost.some((l) => l.kind === k)).map(([k, label]) => ({ key: `kind:${k}`, label, field: 'kind', value: k })), { key: 'class:service', label: 'After a clean', field: 'class', value: 'service' }, { key: 'class:non_delivery', label: 'Never served', field: 'class', value: 'non_delivery' }, { key: 'prelim:yes', label: 'Preliminary', field: 'prelim', value: 'yes' }];
+    const base = all((p) => p.base.map((b) => ({ ...b, month: p.month, plan: planOf(b.segment), customer_href: customerHref(b), counted: true, outcome: p.lost.some((l) => l.customer_id === b.customer_id) ? 'Lost this month' : 'Client' })));
+    const BACK = { recurring: 'A recurring clean', one_time: 'A one-time clean' };
+    const reversed = all((p) => p.reversed_rows || []).map((r) => ({ ...r, customer_href: customerHref(r), kind_label: LOSS_KINDS[r.kind] || MOVE_KINDS[r.kind] || '', class_label: r.class === 'service' ? 'After a clean' : 'Never served', plan: planOf(r.segment), back_label: BACK[r.back_with] || '', counted: true, outcome: 'Came back: not counted' }));
+    const tabs = [
+      { key: 'lost', label: 'Lost clients', chips, columns: [col('day', 'Lost on'), client, col('kind_label', 'How'), col('class_label', 'Class'), col('reason_label', 'Reason group'), col('family_label', 'Reason family'), { key: 'reason', label: 'Cancellation reason', kind: 'text' }, col('completed_before', 'Completed cleans before', 'num'), col('last_clean', 'Last clean'), col('plan', 'Plan'), col('frequency', 'Frequency'), col('cancelled_by', 'Cancelled by'), col('status', 'Status')], rows: lost },
+      { key: 'base', label: 'Clients during the month', columns: [col('month', 'Month'), client, col('plan', 'Plan'), col('outcome', 'Result')], rows: base },
+      { key: 'reversed', label: `Came back within ${rules.inactiveDays} days`, columns: [col('day', 'Would have been lost on'), client, col('kind_label', 'How'), col('back_on', 'Back on'), col('back_label', 'Back with'), col('days_away', 'Days away', 'num'), col('class_label', 'Class'), col('plan', 'Plan'), { key: 'reason', label: 'Cancellation reason', kind: 'text' }], rows: reversed },
+    ];
+    if (kpi === 'churn') {
+      // The bridge, client by client: each step's rows are the clients its number counts.
+      const steps = bridgeRows(ix, from, to, today, rules).map((r) => ({ ...r, customer_href: customerHref(r), counted: true, outcome: r.step_label }));
+      const stepChips = [{ key: 'all', label: 'All' }, ...Object.entries(BRIDGE_STEPS).map(([k, label]) => ({ key: `step:${k}`, label, field: 'step', value: k }))];
+      tabs.push({ key: 'bridge', label: 'Client bridge', chips: stepChips, columns: [col('step_label', 'Step'), client, col('day', 'Date'), col('plan', 'Plan'), col('detail', 'Detail')], rows: steps });
+      // Left the base without being lost. Next booking: their next live visit with either team.
+      const nextBooking = (id) => {
+        const live = [...(ix.byCustomer.get(id) || []), ...(ix.transfers.get(id) || [])].filter((b) => b.date >= today && !b.cancellation).sort((x, y) => (x.date < y.date ? -1 : 1))[0];
+        return live ? `${live.date}${live.location && !(ix.byCustomer.get(id) || []).includes(live) ? ` · ${live.location}` : ''}` : '';
+      };
+      const INSTEAD = { cancelled_all: 'Cancelled all future visits here, then booked with Commercial', prepaid_ended: 'Prepaid plan ended, then booked with Commercial', switched_one_time: 'One-time cleans here, then booked with Commercial', no_clean_90: 'Visits carried on with Commercial' };
+      const movedRows = (kind) => all((p) => (p.moved || []).filter((m) => m.kind === kind)).map((m) => ({ ...m, customer_href: customerHref(m), plan: planOf(m.segment), next_booking: nextBooking(m.customer_id), how: INSTEAD[m.instead_of] || (kind === 'commercial_transfer' ? INSTEAD.no_clean_90 : ''), counted: true, outcome: MOVE_KINDS[kind] }));
+      const moveCols = [client, col('day', 'Date moved'), col('plan', 'Plan'), col('cleaner', 'Cleaner'), col('last_clean', 'Last residential clean'), col('next_booking', 'Next booking')];
+      tabs.push({ key: 'to_commercial', label: 'Moved to Commercial', columns: [...moveCols, col('how', 'How we know')], rows: movedRows('commercial_transfer') });
+      tabs.push({ key: 'to_luxoclean', label: 'Moved to LuxoClean', columns: moveCols, rows: movedRows('transfer') });
+    }
+    return { title: `${KPI_LABELS[kpi]} · ${period} · new rules`, tabs };
   }
   if (kpi === 'churn_service') {
     const rows = all((p) => p.events.filter((e) => e.counted));

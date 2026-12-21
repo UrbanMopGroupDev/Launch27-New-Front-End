@@ -38,8 +38,8 @@ source was last updated. A month with no data is a gap in the trend, never a zer
 | KPI | Formula | Sources |
 | --- | --- | --- |
 | Operational Cost Ratio | Operational delivery cost ÷ revenue. Included: cleaner wages (contractor + employee), payroll taxes / EI / CPP / workers' comp on cleaners, supplies, field vehicle costs, ops/office staff, ops software, recruitment ads. Excluded: office rent, general business insurance. Syft's figure is shown beside it, flagged when they differ by more than 1.0 percentage point. Provisional until the 10th of the following month. Status against the 63–68% target: On track at or under 68%, Warning within 5% above, Off track beyond | QuickBooks Online (source of truth), Syft report |
-| Total churn (headline) | Permanent churn events in the calendar month ÷ active recurring clients at the start of the month. Target: the last 12 months to Nov 2026 less 1 percentage point (see Churn targets below) | Launch27 |
-| Service churn | The same events less four exclusions (never served, signup mismatch, moved away, non-payment) ÷ starting clients less those never served. Total = service + excluded, always. Target: the last 12 months to Nov 2026 less 1 percentage point. See [CHURN_DEFINITIONS.md](CHURN_DEFINITIONS.md) | Launch27 |
+| Total churn (headline) | Permanent churn events in the calendar month ÷ active recurring clients at the start of the month. Target: 7.5% or lower, fixed for 2027; north star 5–6% (see Churn targets below) | Launch27 |
+| Service churn | The same events less four exclusions (never served, signup mismatch, moved away, non-payment) ÷ starting clients less those never served. Total = service + excluded, always. Target: 7.2% or lower, fixed for 2027. See [CHURN_DEFINITIONS.md](CHURN_DEFINITIONS.md) | Launch27 |
 | Prepaid churn | Total churn for prepaid plans only. Target 4.5% or lower | Launch27 |
 | Pay-as-you-go churn | Total churn for every other recurring plan. Target 10% or lower | Launch27 |
 | First-visit drop-off (Sales) | Recurring sign-ups with no first clean, judged 30 days after sign-up ÷ sign-ups whose 30 days have passed. Not part of any churn number | Launch27 |
@@ -115,16 +115,51 @@ cancellation date, and the last cleaner is the one on the client's last complete
   denominator changed. The rows say which churn rules made them (`current` or `new`). Derived from the
   read-only sources; nothing is written back.
 - **How it moved**: in Month view, a tile's "How it moved" lists that month's dated copies, newest first,
-  with the change between them, and for churn and reactivations "Provisional until <month end + 90 days>"
-  or "Final since". (`GET /api/kpi/drill?kpi=history:<kpi>&month=YYYY-MM`.)
+  with the change between them, and for churn and reactivations "Preliminary: locks <month end + 90 days>"
+  or "Locked <date>". (`GET /api/kpi/drill?kpi=history:<kpi>&month=YYYY-MM`.)
 - **Trends**: 12 months, or "Since Jan 2024" (every month from the first, `trend=all`).
+
+## As reported (Dec 2026)
+
+A month's figure keeps moving after it is first reported (a loss reversed, a late cancellation, a rule
+change). The dated copies in `kpi_month_figures` are what was on the page on each day.
+
+- **As reported on** (the date in the page header, `as_of=YYYY-MM-DD`): in Month view each card shows
+  the selected month's figure **as stored on or before that date** (Toronto day), beside today's, with
+  a banner saying so. Lists and trends stay today's. No copy that early: the card says so. A 12-month
+  or custom period has no single stored figure, so the banner asks for a single month.
+- **Rule versions** (`kpi_month_figures.rules_version`, migration 0076): each copy carries the churn
+  rule set it was worked out under (`rules.churnRulesVersion`: 2 since the second Dec 2026 release;
+  empty on copies made before the column existed, and on the rollback model). A churn copy made under
+  an earlier rule set reads **old rules** in "How it moved" and on the as-reported line.
+- **Baseline before a rule change** (`saveFigures`): the first time the server runs under a new rule
+  set (and only where copies already exist), it first makes sure every churn month has a copy of its
+  figure under the rules before (worked out with `KPI_RULES_V1` on the data as it stands, version 1;
+  only written where it differs from the copy already stored), then writes the new rules' figure for
+  every churn month, changed or not. So each month's history shows old beside new from that day.
+- **Old rules vs new rules, by month**: a tab in a churn card's "How it moved": for every month, the
+  last copy under the old rules beside the latest under the new ones (lost, clients, rate, change),
+  with Export CSV. This is the before-and-after report for a rule change.
+- **Marked as reported** (`kpi_reported_marks`, migration 0076): with an "As reported on" date picked,
+  an admin names those figures ("November month-end report"). A mark is a label on a month and a date,
+  nothing more: the figures are never changed. Marks are listed under the header (click one to see
+  that report again) and in "How it moved", on the copy that stood that day and on its own tab. Admins
+  remove a mark with ✕. `GET/POST /api/kpi/reported-marks`, `DELETE /api/kpi/reported-marks/:id`
+  (admins; in the audit log as `kpi.mark_reported` / `kpi.unmark_reported`).
 
 ## Churn rules (Phase 7, Dec 2026)
 
 The churn tiles use the new definitions (`docs/churn-v2.md`) everywhere; the tile "i" text describes
-them. Targets re-baseline by themselves: Total and Service are the last 12 months to Nov 2026 under the
-new rules, less 1 pp; Prepaid 4.5% and Pay-as-you-go 10% are fixed. What changed and why the history
-moved: `docs/churn-release-notes.md`. Rollback: `KPI_CHURN_MODEL=current`.
+them. Since the second Dec 2026 release: moves to the commercial team are not churn, switching to
+one-time cleans is its own loss, reasons roll up into families, every number opens its list, and
+Cohorts has its own page (all in `docs/churn-v2.md`). Targets are fixed for 2027 (below). What changed
+and why the history moved: `docs/churn-release-notes.md`. Rollback: `KPI_CHURN_MODEL=current`.
+
+**Launch27 copy.** The sync keeps the brand's own location, plus the transfer location's bookings
+("Commercial Ottawa") for clients who also have a booking in the brand's own location; those only show
+that a client moved and are never counted as residential visits. The stored copy has a format number;
+after a release that changes what is kept, the next run does one full pull by itself and the page says
+"Waiting for one full Launch27 refresh" until it has.
 
 ## Cancellation reasons (Phase 6, Dec 2026)
 
@@ -152,15 +187,15 @@ month's dot is coloured the same way.
 
 | Card | Target | How it is set |
 | --- | --- | --- |
-| Total churn | last 12 months to Nov 2026, less 1 pp | Worked out from the data; the card's details show the baseline |
-| Service churn | last 12 months to Nov 2026, less 1 pp | Same |
-| Prepaid churn | 4.5% or lower | Fixed |
-| Pay-as-you-go churn | 10% or lower | Fixed (stretch 8.5%) |
+| Total churn | 7.5% or lower | Fixed target for 2027. North star: 5–6% |
+| Service churn | 7.2% or lower | Fixed target for 2027 |
+| Prepaid churn | 4.5% or lower | Fixed target for 2027 |
+| Pay-as-you-go churn | 10% or lower | Fixed target for 2027 |
 
-The targets are in `server/src/kpi/config.js` (`churnTargets`). The baseline includes November's
-churn, which can still change for 90 days while provisional events resolve, so the Total and Service
-targets can move by a tenth or two until early March 2027. After that they are fixed. To reset
-them, move `baselineMonth`.
+Owner's decision, Dec 21, 2026. The targets are in `server/src/kpi/config.js` (`churnTargets`: `max`,
+`note`, `northStar`); each card shows "Fixed target for 2027" under the target, and Total churn adds
+"North star: 5–6%". (A target worked out from the data still works in config: `below` +
+`baselineMonth` = the last 12 months to that month, less that many points.)
 
 ## Refresh schedule
 

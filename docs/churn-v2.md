@@ -27,6 +27,7 @@ Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
 | Cancelled all future visits | The client cancelled this and all future recurring bookings (Launch27's cancel type "all") | The day it was cancelled |
 | No completed clean for 90 days | 90 days pass with no completed clean | The 90th day |
 | Prepaid plan ended | A prepaid visit with nothing else on in the 90 days after it | The last prepaid visit |
+| Switched to one-time cleans | A completed one-time clean with no recurring visit still on from that day to 90 days after it | The first such one-time clean |
 
 **Not lost:**
 
@@ -34,6 +35,9 @@ Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
 - A prepaid plan that ended while another booking, prepaid or not, is on.
 - A client back within 90 days of a "cancelled all" or "prepaid ended" loss: the loss is reversed.
 - Transfers to LuxoClean: the client leaves the base and is counted apart (owner's decision, Dec 2026).
+- **Moved to Commercial**: the client's cleaner is on the commercial team, so their visits are now under
+  Launch27's "Commercial Ottawa" location. Not churn; see below.
+- A one-time extra on top of a plan that carries on.
 - A cancellation coded as an admin error (entered by mistake).
 
 **Counting:**
@@ -47,7 +51,48 @@ Nothing is written anywhere: it reads the same Launch27 copy as the scorecard.
   and cancelling it would count them lost twice (Phase 3 found 16 such clients). The reactivation is
   dated that clean.
 - No exemption for pauses. (A recorded return date will create a follow-up reminder only: Phase 6.)
-- A loss is **provisional** until 90 days after it (the client can still come back and reverse it).
+- A loss is **preliminary** until 90 days after it (the client can still come back and reverse it).
+  A "switched to one-time" loss is reversed by a completed recurring clean within 90 days.
+
+### Moved to Commercial (not churn)
+
+Owner's decision, Dec 21, 2026. Since August 2026 some residential clients are cleaned by a cleaner on
+the commercial team, and Launch27 holds their visits under the location "Commercial Ottawa". The
+scorecard only read the "Ottawa" location, so those clients vanished and were counted lost.
+
+- `KPI_BRANDS[urbanmop].transferLocations` names the location (`/^commercial ottawa$/i`).
+- The Launch27 sync keeps bookings in that location **only for clients who also have a booking in the
+  brand's own location** (`keepForBrand` in `live.js`), stored with their own `location`.
+- Those bookings only show that a client moved. `indexDataset` sets them apart (`ix.transfers`), so
+  they are never a residential visit: not in fulfilment, complaint rate, reviews per visit or
+  first-visit drop-off, and never a "clean" for the 90-day rule.
+- The test (`followClient`): before a "no clean for 90 days", "prepaid plan ended", "cancelled all" or
+  "switched to one-time" loss is recorded, if the client has a visit that is still on (completed, or
+  not cancelled) in the transfer location within 90 days after the reference day (the last residential
+  clean, the plan's end, or the cancellation day) and no residential visit still on in that window,
+  it is a **move** (`commercial_transfer`), dated the first such commercial visit, not a loss.
+- The move is recognised as soon as that test can be seen (the commercial visit exists and no
+  residential visit is on in the window), not only once the 90 days are up; the result is the same,
+  it just shows on the "Moved to Commercial" list sooner and keeps the client off At risk.
+- A completed recurring residential clean after a move is **Back from Commercial**: not new, not a
+  reactivation.
+- Bridge: start + new + back + back from Commercial − lost − to LuxoClean − to Commercial = end.
+- After the release, production needs **one full Launch27 pull** so the stored copy holds those
+  visits. It happens by itself: the stored copy carries a format number (`SNAPSHOT_FORMAT`), and an
+  older one is replaced by a full pull at the next run. Until then the page says it is waiting.
+- `rules.commercialTransfers: false` (the `KPI_RULES_V1` rule set) turns the test off: that is how the
+  figures "under the old rules" are reproduced for the baseline copies (`docs/kpi.md`, As reported).
+
+### Switched to one-time (churn, with its own reason)
+
+- A recurring client who stops the plan and carries on with one-time cleans is **lost on the first
+  one-time clean** after the recurring visits stopped, not 90 days later. Kind `switched_one_time`.
+- Reason group **Switched to one-time** (`switched_one_time`), in the Value family.
+- A client who "cancelled all future visits" and has a one-time visit still on within 90 days is also
+  given that reason, when their own reason maps to Unknown or Pause. A typed or picked reason that maps
+  to any other group wins.
+- "Switched to one-time" is on the cancellation reason pick-list (`docs/cancellation-reasons.md`).
+- `rules.switchedOneTime: false` turns it off (`KPI_RULES_V1`).
 
 **Base** for a month: every residential recurring client who was a client at some point in the month:
 a client on the 1st (not lost or transferred before it), plus new and reactivated clients that month.
@@ -70,24 +115,42 @@ Launch27 syncs; older rows without it are kept unless the client is institutiona
 - Total = Service + Non-delivery, always.
 - **Prepaid** and **Pay-as-you-go**: the same rules, split by the plan the client left.
 - **Reasons** under Service churn, as counts: Quality or cleaner, Price or budget, Pause or no longer
-  needed, Sign-up mismatch, Moved, Non-payment, Unknown; plus three kept apart (owner's decision, Dec
-  2026): Scheduling or availability, Policy, Prepaid plan ended. Sign-up mismatch counts as
-  churn and stays tagged.
-- **Bridge**: clients at the start + new + reactivated − lost − transferred = clients at the end; the
-  end is the next month's start.
+  needed, Sign-up mismatch, Moved, Non-payment, Switched to one-time, Unknown; plus three kept apart
+  (owner's decision, Dec 2026): Scheduling or availability, Policy, Prepaid plan ended. Sign-up
+  mismatch counts as churn and stays tagged.
+- **Reason families** (three subtotals above the reasons, `rules.reasonFamilies`): **Service** =
+  Quality or cleaner, Scheduling or availability, Policy, Switched to another provider. **Value** =
+  Price or budget, Pause or no longer needed, Sign-up mismatch, Switched to one-time, Plan not
+  renewed. **Outside our control** = Moved, Non-payment. **Unknown** on its own line.
+- **Bridge**: clients at the start + new + back + back from Commercial − lost − to LuxoClean − to
+  Commercial = clients at the end; the end is the next month's start.
+- **Targets** (fixed for 2027, `rules.churnTargets`): Total 7.5%, Service 7.2%, Prepaid 4.5%,
+  Pay-as-you-go 10%. The card says "Fixed target for 2027"; Total churn adds "North star: 5–6%".
+  Status is still judged on the last 12 months.
 
 ## On the scorecard (Phase 5)
 
-- **Client bridge** on Total churn (new rules): start + new + back − lost − to LuxoClean = end, then the
-  next month's start beside it with ✓. If any month in the period does not end where the next one starts,
+- **Client bridge** on Total churn (new rules): start + new + back + back from Commercial − lost − to
+  LuxoClean − to Commercial = end, then the next month's start beside it with ✓. If any month in the period does not end where the next one starts,
   the tile shows a red badge naming the months.
 - **Reactivations**: its own card, below the main ones. Lost clients whose first completed recurring clean
   after the window falls in the period (`reactivated` in `churnMonthV2`). Shown under every model.
-- **At risk** (`atRiskClients`): a call list, never in a rate. Recurring clients still on the books today
-  (not lost) with no completed clean in 45 days (from the later of their last clean and the day they
-  started or came back; `atRiskDays`), or whose last visit was cancelled. Total churn › Details › At risk.
-- **Provisional**: a churn or reactivations month can still move for 90 days after it ends (a loss reversed,
-  a return counted). Tiles say "Provisional until <date>"; trend dots for those months are hollow.
+- **At risk today** (`atRiskClients`): a call list, never in a rate. Recurring clients still on the books
+  today (not lost, not moved) with no completed clean in 45 days (from the later of their last clean and
+  the day they started or came back; `atRiskDays`), or whose last visit was cancelled. On the Total churn
+  card, with the rule written out; it is today's list whatever month is selected.
+- **Preliminary / Locked**: a churn or reactivations month can still move for 90 days after it ends (a
+  loss reversed, a return counted). Tiles say "Preliminary: locks <date>", then "Locked <date>"; trend
+  dots are hollow while a month is preliminary.
+- **Every number opens its list.** On the four churn cards, Reactivations and First-visit drop-off each
+  figure is a link (`link(kpi, tab, where)` in `calc.js`) to the drill's tab, narrowed to the rows where
+  each field has the given value. The count on the card is the number of rows; `kpi-release.test.js`
+  checks every link in a month, a 12-month period and a custom range. Tabs: Lost clients, Clients during
+  the month, Came back within 90 days, Client bridge (one row per client per step), Moved to Commercial
+  and Moved to LuxoClean (client, date moved, plan, cleaner, last residential clean, next booking).
+- **Sign-up mismatch on two cards.** Service churn's "Sign-up mismatch" is clients lost in the period
+  after a clean. First-visit drop-off's "Booked as recurring by mistake" is the same losses plus the
+  ones never served, and the card shows the sum ("4 = 3 lost after a clean + 1 never served").
 - A custom date range works the same way over its own days (`churnMonthV2(..., win)`).
 
 ## Cancellation reasons (Phase 6)
@@ -111,3 +174,23 @@ The comparison reports:
 
 - cancellation days with no Launch27 cancel type (a "cancelled all" can't be told from one visit);
 - bookings without a client id (left out).
+
+## Cohorts
+
+KPI scorecard › Total churn › **Cohorts** (`/reports/kpi/cohorts`, `server/src/kpi/cohorts.js`). How long
+new recurring clients stay, on the same client timeline as the churn cards.
+
+- **Who:** clients whose first activation is "new" on or after `rules.cohortFrom` (Feb 1, 2024).
+- **Followed until** their first loss (a later return does not bring them back into the cohort). A
+  client who moved to LuxoClean or to Commercial stops being followed on the day they moved.
+- **By number of cleans** (N = 0, 1, 2 … 24; cleans completed from the day they started): reached N,
+  left after exactly N (N = 0 is "before the first clean"), share leaving at that step (left ÷ reached),
+  and share still a client: each step's share staying, multiplied, so a client who has not had that many
+  cleans yet (or moved) is not counted as lost. A line chart shows "still a client" by cleans.
+- **By start month:** one row per start month; columns 1, 3, 6, 12 and 24 months
+  (`rules.cohortMonths`): of the clients followed to that point, the share still a client. Empty where
+  the start month's last day is not yet that many months back. "All start months" adds up the months
+  old enough for the column.
+- **Splits:** plan at start (prepaid / pay-as-you-go) and start year.
+- **Every cell opens its clients** (`cohortList`): the list is made with the same test as the count.
+- The page's headline figures are the ones to check against a manual run.

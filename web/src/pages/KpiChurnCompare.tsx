@@ -26,14 +26,14 @@ const MEASURES: { key: string; label: string; old: (r: ChurnCompareRow) => strin
 ];
 
 function tableCsv(d: ChurnCompare) {
-  const head = ['Month', ...MEASURES.flatMap((m) => [`${m.label} old %`, `${m.label} old lost`, `${m.label} old base`, `${m.label} new %`, `${m.label} new lost`, `${m.label} new base`]), 'New: provisional', 'New: reversed', 'New: LuxoClean transfers', 'New: in base with no booking'];
+  const head = ['Month', ...MEASURES.flatMap((m) => [`${m.label} old %`, `${m.label} old lost`, `${m.label} old base`, `${m.label} new %`, `${m.label} new lost`, `${m.label} new base`]), 'New: preliminary', 'New: reversed', 'New: moved to LuxoClean', 'New: moved to Commercial', 'New: in base with no booking'];
   const side = (x: ChurnCompareRow['old'], k: string): unknown[] => {
     const v = x as unknown as Record<string, number | null>;
     const lost = k === 'total' ? v.lost : v[`${k}_lost`];
     const base = k === 'prepaid' || k === 'payg' ? v[`${k}_base`] : k === 'service' && v.service_base != null ? v.service_base : v.base;
     return [v[k], lost, base];
   };
-  return [head, ...d.rows.map((r) => [r.month, ...MEASURES.flatMap((m) => [...side(r.old, m.key), ...side(r.new, m.key)]), r.new.provisional, r.new.reversed, r.new.transfers, r.new.no_booking_in_month])];
+  return [head, ...d.rows.map((r) => [r.month, ...MEASURES.flatMap((m) => [...side(r.old, m.key), ...side(r.new, m.key)]), r.new.provisional, r.new.reversed, r.new.transfers, r.new.to_commercial ?? 0, r.new.no_booking_in_month])];
 }
 
 export function KpiChurnComparePage() {
@@ -94,15 +94,15 @@ export function KpiChurnComparePage() {
             <div className="table-wrap sc-drill-table">
               <table>
                 <thead>
-                  <tr><th rowSpan={2}>Month</th>{MEASURES.map((m) => <th key={m.key} colSpan={2}>{m.label}</th>)}<th colSpan={3}>New rules</th></tr>
-                  <tr>{MEASURES.map((m) => [<th key={`${m.key}o`}>Old</th>, <th key={`${m.key}n`}>New</th>])}<th>Provisional</th><th>Reversed</th><th>Transfers</th></tr>
+                  <tr><th rowSpan={2}>Month</th>{MEASURES.map((m) => <th key={m.key} colSpan={2}>{m.label}</th>)}<th colSpan={4}>New rules</th></tr>
+                  <tr>{MEASURES.map((m) => [<th key={`${m.key}o`}>Old</th>, <th key={`${m.key}n`}>New</th>])}<th>Preliminary</th><th>Reversed</th><th title="Moved to LuxoClean: not churn">To LuxoClean</th><th title="Moved to the commercial team: not churn">To Commercial</th></tr>
                 </thead>
                 <tbody>
                   {rows.map((r) => (
                     <tr key={r.month} className={r.month === picked ? 'selected' : ''}>
                       <td><button className="link" onClick={() => setMonth(r.month)}>{longMonth(r.month)}</button></td>
                       {MEASURES.map((m) => [<td key={`${m.key}o`} className="muted">{m.old(r)}</td>, <td key={`${m.key}n`}>{m.new(r)}</td>])}
-                      <td>{r.new.provisional}</td><td>{r.new.reversed}</td><td>{r.new.transfers}</td>
+                      <td>{r.new.provisional}</td><td>{r.new.reversed}</td><td>{r.new.transfers}</td><td>{r.new.to_commercial ?? 0}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -133,7 +133,7 @@ function LostClients({ d, list }: { d: ChurnCompare; list: ChurnCompare['clients
             <tr key={c.customer_id}>
               <td>{c.customer}</td>
               <td>{c.old.map((x) => longMonth(x.month)).join(', ') || '–'}</td>
-              <td>{c.new.map((x) => `${longMonth(x.month)} (${(d.kinds[x.kind] || x.kind).toLowerCase()}${x.provisional ? ', provisional' : ''})`).join(', ') || '–'}</td>
+              <td>{c.new.map((x) => `${longMonth(x.month)} (${(d.kinds[x.kind] || x.kind).toLowerCase()}${x.provisional ? ', preliminary' : ''})`).join(', ') || '–'}</td>
             </tr>
           ))}
         </tbody>
@@ -150,7 +150,7 @@ function MonthDetail({ d }: { d: ChurnCompare }) {
     <section className="card">
       <h2>{longMonth(x.month)}</h2>
       <p className="small">
-        <b>Bridge (new rules):</b> {b.start} at the start + {b.new} new + {b.reactivated} reactivated − {b.lost} lost − {b.transferred} transferred = {b.end} at the end.
+        <b>Bridge (new rules):</b> {b.start} at the start + {b.new} new + {b.reactivated} back + {b.back_commercial ?? 0} back from Commercial − {b.lost} lost − {b.transferred} to LuxoClean − {b.to_commercial ?? 0} to Commercial = {b.end} at the end.
         {' '}Base {x.den} ({x.no_booking_in_month} with no booking this month, not lost yet). Reversed (back within 90 days): {x.reversed}.
       </p>
       {x.bridge_check && (x.bridge_check.ok
@@ -164,7 +164,7 @@ function MonthDetail({ d }: { d: ChurnCompare }) {
           <div className="table-wrap sc-drill-table">
             <table>
               <thead><tr><th>Client</th><th>Lost on</th><th>How</th><th>Type</th><th>Plan</th><th>Reason</th></tr></thead>
-              <tbody>{x.lost.map((l) => <tr key={l.customer_id}><td>{l.customer}</td><td>{l.day}</td><td>{d.kinds[l.kind] || l.kind}{l.provisional ? ' (provisional)' : ''}</td><td>{l.class === 'service' ? 'Service' : 'Non-delivery'}</td><td>{l.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go'}</td><td>{d.reasons[l.reason_group] || l.reason_group}{l.reason ? `: ${l.reason}` : ''}</td></tr>)}</tbody>
+              <tbody>{x.lost.map((l) => <tr key={l.customer_id}><td>{l.customer}</td><td>{l.day}</td><td>{d.kinds[l.kind] || l.kind}{l.provisional ? ' (preliminary)' : ''}</td><td>{l.class === 'service' ? 'Service' : 'Non-delivery'}</td><td>{l.segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go'}</td><td>{d.reasons[l.reason_group] || l.reason_group}{l.reason ? `: ${l.reason}` : ''}</td></tr>)}</tbody>
             </table>
           </div>
         </div>
