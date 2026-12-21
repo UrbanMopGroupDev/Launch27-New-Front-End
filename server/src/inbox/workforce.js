@@ -10,10 +10,25 @@ const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
 export const CHANNELS = ['email', 'sms', 'chat', 'voice'];
 
+// The team signature everyone starts with: the person's name, the team's title, the main line and
+// the shared inbox, then the refer-a-friend offer.
+export const TEAM_SIGNATURE = [
+  '**{{name}}**',
+  'Customer Service Rep',
+  'Phone: [613-691-9880](tel:+16136919880)',
+  '[info@urbanmop.ca](mailto:info@urbanmop.ca)',
+  '',
+  'Refer a friend and you both receive a $25 Amazon Gift card. [Get It Now](https://share.urbanmop.ca/email-signature)',
+].join('\n');
+
 export const DEFAULT_SETTINGS = {
   // Most open conversations one person holds at once, all channels together (an email, a
   // text, a chat and a call each count one), unless the agent has their own (capacity.total).
   default_limit: 7,
+  // "Still on it?": nudge the owner of an open conversation nothing has happened on for this
+  // many minutes (held.js; 0 = off), and tell supervisors past held_escalate_minutes (0 = off).
+  held_alert_minutes: 60,
+  held_escalate_minutes: 180,
   // Older per-channel limits. Kept so saved values still read; routing no longer uses them.
   default_capacity: { email: 10, sms: 6, chat: 3, voice: 1 },
   // Going offline hands open and snoozed work back to the queues (Kustomer's behaviour).
@@ -40,6 +55,14 @@ export const DEFAULT_SETTINGS = {
   // The name customers see on our emails ("UrbanMop Residential <info@…>"). Empty: the
   // EMAIL_FROM_NAME setting on the server (else "UrbanMop").
   email_from_name: '',
+  // One signature for the whole team (Support settings -> My email signature). {{name}}, {{title}},
+  // {{email}} and {{direct_phone}} are each person's own; a line whose detail is empty is left out.
+  // Empty: everyone uses their own signature as before.
+  team_signature: TEAM_SIGNATURE,
+  // Team scorecard (/scorecard): everyone sees the whole team (off: agents see only their own
+  // numbers), and the team is ranked by conversations done (off: no ranks).
+  scorecard_shared: true,
+  scorecard_ranking: true,
   // How the first text we send in a conversation starts: filled into the reply box for the
   // agent to carry on from (they can change or delete it). {{first_name}} is the person's
   // first name, {{my_first_name}} the agent's. Empty: no opener.
@@ -151,6 +174,11 @@ export function validateSettings(patch) {
       const name = String(v ?? '').replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim();
       if (name.length > 60) throw new Error('The sender name can be up to 60 characters');
       out[k] = name;
+    } else if (k === 'team_signature') {
+      // null: back to the signature everyone started with.
+      const text = (v === null ? TEAM_SIGNATURE : String(v ?? '')).replace(/\r\n/g, '\n').trim();
+      if (text.length > 2000) throw new Error('The team signature can be up to 2000 characters');
+      out[k] = text;
     } else if (k === 'sms_opener') {
       // One line, kept short: it is the start of a text message. A trailing space stays so
       // the agent types straight on.

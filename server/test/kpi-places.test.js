@@ -115,7 +115,7 @@ describe('Google reviews from Google Places public data', () => {
     assert.equal(got.reviewsExport, undefined);
     const st = await gbp.status();
     assert.equal(st.fallback.total, 5);
-    assert.match(st.error, /Google Cloud project approved/);
+    assert.match(st.error, /^Waiting on Google: the Google Cloud project behind this sign-in isn't approved/);
     await db.close();
   });
 

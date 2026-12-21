@@ -10,7 +10,7 @@ import type { Booking } from '../types';
 import { bookingVars, groupByFolder, insertAt, searchReplies, usesBooking } from './savedReplies';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
-import { useContactConversations } from './Customer360';
+import { Avatar, photoUrl, useContactConversations } from './Customer360';
 import { ConvCard, OpenCard, TimelineFilters, VisitRows } from './PersonTimeline';
 import { emailDetails } from './fullEmail';
 import { isFirstText, textOpener } from './opener';
@@ -108,7 +108,7 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
         <div className="conv-toolbar">
           <span className="small">
             <CleanerField detail={d} onSave={(cleaner) => act.mutate(() => inbox.patch(id, cleaner))} /> ·{' '}
-            {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <b>{d.owner.name || d.owner.email}</b>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
+            {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <span className="conv-owner"><Avatar name={d.owner.name || d.owner.email} size={20} photo={photoUrl(d.owner.id, d.owner.photo_at)} /><b>{d.owner.name || d.owner.email}</b></span>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
           </span>
           <div className="actions">
             {c.status !== 'done' && !c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
@@ -130,6 +130,17 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
         </div>
       )}
       {error && <div className="error small">{error}</div>}
+      {!min && mine && c.status === 'open' && d.untouched && (
+        <StillOnIt
+          since={d.untouched.since}
+          alertMinutes={d.untouched.alert_minutes}
+          serverTime={d.server_time}
+          busy={act.isPending}
+          onStill={() => act.mutate(() => inbox.stillOnIt(id))}
+          onSnooze={() => setPanel('snooze')}
+          onDone={() => setPanel('done')}
+        />
+      )}
 
       {panel === 'done' && meta.data && <DonePanel key={c.id} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}
@@ -1752,5 +1763,26 @@ function CleanerField({ detail, onSave }: { detail: ConversationDetail; onSave: 
       Cleaner: {c.cleaner_id ? <b>{c.cleaner_name || `#${c.cleaner_id}`}</b> : suggested ? <><span className="muted">{suggested.name} (from booking)</span> <button className="link small" onClick={() => onSave({ cleaner_id: suggested.id, cleaner_name: suggested.name })}>Use</button></> : <span className="muted">none</span>}
       {' '}<button className="link small" onClick={() => setEditing(true)}>{c.cleaner_id ? 'Change' : 'Set'}</button>
     </span>
+  );
+}
+
+// "Still on it?": on a conversation that is yours and has had nothing done on it for an hour
+// (Routing policies). Still on it starts the hour again; Snooze and Done open their usual panels.
+function StillOnIt({ since, alertMinutes, serverTime, busy, onStill, onSnooze, onDone }: { since: string; alertMinutes: number; serverTime?: string; busy: boolean; onStill: () => void; onSnooze: () => void; onDone: () => void }) {
+  const now = serverTime ? new Date(serverTime).getTime() : Date.now();
+  const minutes = Math.floor((now - new Date(since).getTime()) / 60_000);
+  if (!(minutes >= alertMinutes)) return null;
+  const span = minutes >= 120 ? `${Math.floor(minutes / 60)} hours` : minutes >= 60 ? 'over an hour' : minutes === 1 ? 'a minute' : `${minutes} minutes`;
+  return (
+    <div className="still-on-it" role="status">
+      <span>
+        <b>Still on it?</b> Nothing has been done on this for {span}. If it takes under 5 minutes, finish it and mark it done; if you're waiting on something, snooze it.
+      </span>
+      <span className="actions">
+        <button type="button" className="secondary" disabled={busy} onClick={onStill}>Still on it</button>
+        <button type="button" className="secondary" onClick={onSnooze}>Snooze</button>
+        <button type="button" onClick={onDone}>Done</button>
+      </span>
+    </div>
   );
 }

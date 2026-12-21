@@ -21,6 +21,7 @@ const NAV: { section: string; items: { to: string; label: string; icon: string; 
     items: [
       { to: '/inbox', label: 'Inbox', icon: 'inbox' },
       { to: '/supervisor', label: 'Supervisor', icon: 'headset' },
+      { to: '/scorecard', label: 'Scorecard', icon: 'trend' },
       { to: '/calls', label: 'Calls', icon: 'voice' },
       { to: '/contacts', label: 'Contacts', icon: 'user' },
       { to: '/google-reviews', label: 'Google reviews', icon: 'star' },

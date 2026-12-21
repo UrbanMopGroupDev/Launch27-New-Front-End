@@ -135,15 +135,28 @@ describe('Google reviews, live (Business Profile API)', () => {
     await db.close();
   });
 
-  test('a project that is not the approved one is explained, and the last snapshot stays', async () => {
+  test('a project that is not the approved one is explained, tried once a day, and the last snapshot stays', async () => {
     const db = await openDb({});
     const g = fakeGoogle({ reviewsStatus: 429 });
-    const google = createGoogleBusinessKpi({ db, gbp: { ...gbp, refreshToken: 'rt-secret' }, secret: SECRET, brand, fetchImpl: g.fetchImpl, log: quiet, now: () => NOW });
+    let clock = NOW;
+    const warned = [];
+    const log = { ...quiet, warn: (msg) => warned.push(msg), error: (msg) => assert.fail(`logged as an error: ${msg}`) };
+    const google = createGoogleBusinessKpi({ db, gbp: { ...gbp, refreshToken: 'rt-secret' }, secret: SECRET, brand, fetchImpl: g.fetchImpl, log, now: () => clock });
     assert.equal(await google.job.start(), null);
     const st = await google.status();
-    assert.match(st.error, /Google Cloud project approved for the Business Profile API/);
+    assert.match(st.error, /^Waiting on Google: the Google Cloud project behind this sign-in isn't approved for the Business Profile API yet/);
+    assert.deepEqual(warned, ['kpi google refresh failed']);
     assert.equal((await google.pull({})).refreshed_at, null);
     assert.deepEqual((await db.query("SELECT status FROM kpi_refresh_log WHERE source = 'google'")).rows, [{ status: 'failed' }]);
+    // Waiting on Google's approval: not tried again after 30 minutes, only after a day.
+    const n = g.calls.length;
+    clock = NOW + 23 * 3_600_000;
+    await google.job.maybeRun();
+    assert.equal(g.calls.length, n);
+    clock = NOW + 24 * 3_600_000 + 60_000;
+    await google.job.maybeRun();
+    while (google.job.running()) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(g.calls.length > n);
     await db.close();
   });
 

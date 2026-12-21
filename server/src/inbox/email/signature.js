@@ -35,3 +35,36 @@ export function signatureText(md) {
     })
     .replace(BOLD, '$1');
 }
+
+/**
+ * The team signature filled in with one person's details: {{name}}, {{title}}, {{email}},
+ * {{direct_phone}}. A line that uses a detail the person hasn't given is left out, so nobody's
+ * email shows "Direct:" with nothing after it.
+ */
+export function fillTeamSignature(template, details) {
+  const vals = {
+    name: details.name || '',
+    title: details.title || '',
+    email: details.email || '',
+    direct_phone: details.direct_phone || '',
+  };
+  return String(template || '')
+    .split('\n')
+    .filter((line) => {
+      const used = [...line.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map((m) => m[1]);
+      return used.every((k) => String(vals[k] ?? '').trim());
+    })
+    .map((line) => line.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k) => String(vals[k] ?? '').trim()))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** A direct phone as people type it: digits with spaces, dashes, dots, brackets or a leading +. */
+export function cleanPhone(raw) {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (!/^\+?[\d\s().-]+(\s*(x|ext\.?)\s*\d+)?$/i.test(text)) return null;
+  const digits = text.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 18 ? text : null;
+}
