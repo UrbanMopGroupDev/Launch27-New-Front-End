@@ -7,6 +7,10 @@
 // month the first time and once a week, and otherwise only the recent window (bookings from
 // 120 days back to 60 days ahead), merged into what is stored. Refreshes are idempotent: the
 // same pull twice leaves the same snapshot.
+//
+// Kept: the brand's own location, plus bookings in its transfer location (the commercial team)
+// for clients who also have a booking in the brand's own location. Those only show that a
+// residential client moved (churn-v2.js); the calc layer never counts them as residential visits.
 import { readFileSync } from 'node:fs';
 import { addDays, localDate } from '../schedule/rules.js';
 import { KPI_RULES, KPI_SOURCES } from './config.js';
@@ -62,6 +66,21 @@ export function normalizeBooking(b, tt = null, fb = null) {
   };
 }
 
+// The stored copy's format. 2 = also keeps the transfer location's bookings of the brand's own
+// clients. A copy in an older format is replaced by one full pull, by itself, at the next run.
+export const SNAPSHOT_FORMAT = 2;
+
+/**
+ * Which pulled bookings the brand keeps: its own location's, and the transfer location's for
+ * clients who have at least one booking in its own location (`own`: such clients already stored).
+ */
+export function keepForBrand(brand, bookings) {
+  const mine = (b) => !brand.locations || brand.locations.test(b.location || '');
+  const moved = (b) => !!brand.transferLocations && brand.transferLocations.test(b.location || '');
+  const own = new Set(bookings.filter(mine).map((b) => b.customer_id).filter((id) => id != null));
+  return bookings.filter((b) => mine(b) || (moved(b) && own.has(b.customer_id)));
+}
+
 export function createLaunch27Kpi({ db, config, fetchImpl = fetch, syncBearer, brand, log = { info() {}, warn() {}, error() {} }, now = () => Date.now(), rules = KPI_RULES }) {
   const RECENT_BACK = 120;
   const AHEAD = 60;
@@ -90,11 +109,9 @@ export function createLaunch27Kpi({ db, config, fetchImpl = fetch, syncBearer, b
     }
     return out;
   };
-  const inBrand = (b) => !brand.locations || brand.locations.test(b.location || '');
-
   async function stored() {
     const row = (await db.query('SELECT taken_at, full_pull_at, data FROM kpi_snapshots WHERE brand = $1 AND source = $2', [brand.key, 'launch27'])).rows[0];
-    return row ? { taken_at: new Date(row.taken_at).toISOString(), full_pull_at: row.full_pull_at ? new Date(row.full_pull_at).toISOString() : null, bookings: row.data.bookings || [] } : null;
+    return row ? { taken_at: new Date(row.taken_at).toISOString(), full_pull_at: row.full_pull_at ? new Date(row.full_pull_at).toISOString() : null, bookings: row.data.bookings || [], v: Number(row.data.v) || 1 } : null;
   }
   async function logRun(status, rows, note) {
     await db
@@ -115,7 +132,8 @@ export function createLaunch27Kpi({ db, config, fetchImpl = fetch, syncBearer, b
       if (!bearer) throw new Error('No Launch27 login for the KPI refresh (set L27_SYNC_EMAIL and L27_SYNC_PASSWORD)');
       const today = localDate(now());
       const prev = await stored();
-      const whole = full || !prev || !prev.full_pull_at || now() - Date.parse(prev.full_pull_at) > 7 * 86_400_000;
+      // A stored copy in an older format lacks bookings this one keeps: pull everything once.
+      const whole = full || !prev || prev.v !== SNAPSHOT_FORMAT || !prev.full_pull_at || now() - Date.parse(prev.full_pull_at) > 7 * 86_400_000;
       const from = whole ? `${rules.firstMonth}-01` : addDays(today, -RECENT_BACK);
       const to = addDays(today, AHEAD);
       const active = await pullRange(bearer, '/v1/staff/bookings', from, to);
@@ -128,14 +146,14 @@ export function createLaunch27Kpi({ db, config, fetchImpl = fetch, syncBearer, b
       for (const [id, b] of cancelled) fresh.set(id, normalizeBooking({ ...b, active: false }, null, null));
       // Keep stored bookings older than the window; inside it, what Launch27 returned is the truth.
       const kept = whole ? [] : prev.bookings.filter((b) => b.date < from);
-      const bookings = [...kept, ...[...fresh.values()].filter((b) => b.date && inBrand(b))];
+      const bookings = keepForBrand(brand, [...kept, ...[...fresh.values()].filter((b) => b.date)]);
       const taken = new Date(now()).toISOString();
       await db.query(
         `INSERT INTO kpi_snapshots (brand, source, taken_at, full_pull_at, data) VALUES ($1,'launch27',$2,$3,$4::jsonb)
          ON CONFLICT (brand, source) DO UPDATE SET taken_at = EXCLUDED.taken_at, full_pull_at = EXCLUDED.full_pull_at, data = EXCLUDED.data`,
-        [brand.key, taken, whole ? taken : prev.full_pull_at, JSON.stringify({ bookings })],
+        [brand.key, taken, whole ? taken : prev.full_pull_at, JSON.stringify({ v: SNAPSHOT_FORMAT, bookings })],
       );
-      memo = { taken_at: taken, bookings };
+      memo = { taken_at: taken, bookings, v: SNAPSHOT_FORMAT };
       await logRun('ok', bookings.length, whole ? 'full history' : `last ${RECENT_BACK} days`);
       // Which cancellation types Launch27 sent (values and counts only), to check seriesCancelPattern against.
       const types = {};
@@ -160,12 +178,16 @@ export function createLaunch27Kpi({ db, config, fetchImpl = fetch, syncBearer, b
     mode: 'live',
     async pull() {
       if (!memo) memo = await stored();
-      return memo ? { refreshed_at: memo.taken_at, bookings: memo.bookings } : { refreshed_at: null, note: 'first refresh has not finished yet' };
+      if (!memo) return { refreshed_at: null, note: 'first refresh has not finished yet' };
+      // Until the full pull has run, the copy has no commercial-team visits: say so on the page.
+      return { refreshed_at: memo.taken_at, bookings: memo.bookings, ...(memo.v !== SNAPSHOT_FORMAT ? { note: 'waiting for one full Launch27 refresh: clients moved to Commercial are not in these figures yet', pendingFullPull: true } : {}) };
     },
     // Not part of the connector's read surface for the scorecard: the daily job.
     job: {
       start,
       running: () => !!running,
+      // The stored copy is in an older format: a full pull is due whatever its age.
+      outdated: () => !!memo && memo.v !== SNAPSHOT_FORMAT,
       // Once a day after 5 am Toronto, at boot if never run, and no more than every 30 minutes after a failure.
       async maybeRun() {
         if (running || now() - lastAttempt < 30 * 60_000) return;
@@ -173,7 +195,7 @@ export function createLaunch27Kpi({ db, config, fetchImpl = fetch, syncBearer, b
         if (config.l27Mode === 'live' && !(config.l27SyncEmail && config.l27SyncPassword)) return;
         const s = memo || (await stored());
         const hour = Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto', hour: 'numeric', hourCycle: 'h23' }).format(new Date(now())));
-        if (!s || (localDate(Date.parse(s.taken_at)) < localDate(now()) && hour >= 5)) start();
+        if (!s || s.v !== SNAPSHOT_FORMAT || (localDate(Date.parse(s.taken_at)) < localDate(now()) && hour >= 5)) start();
       },
     },
   };

@@ -12,9 +12,13 @@
 // Not lost: one cancelled visit (unless it leads to 90 days with no clean); a prepaid plan that
 // ended while another booking exists; a client back within 90 days of a cancelled_all or
 // prepaid_ended loss (the loss is reversed). Back after that is a reactivation.
-// Not churn at all: transfers to LuxoClean (the client leaves the base, counted apart) and
-// cancellations entered by mistake (admin error).
+//   switched_one_time  the client's latest completed clean is a one-time booking with no recurring
+//                   visit still on after it: lost on that clean's day (rules.switchedOneTime).
+// Not churn at all: transfers to LuxoClean, clients whose visits move to the commercial team
+// (rules.commercialTransfers; both leave the base, counted apart) and cancellations entered by
+// mistake (admin error).
 // Residential only: test entries, institutional and homemaking clients are left out everywhere.
+// Bookings in a transfer location (ix.transfers) are read here only, and only to see the move.
 import { KPI_RULES } from './config.js';
 import { addDays, dayOf, monthOf, monthStart, monthEnd, monthsBetween, isRecurring, inResidentialScope, reasonCategory, churnSegment } from './calc.js';
 import { matchReason } from './churn-reason-rules.js';
@@ -33,15 +37,33 @@ export const V2_REASONS = {
   policy: 'Policy (cancellation fees, minimums)',
   plan_ended: 'Plan not renewed (plan ended, or the reason says so)',
   switched_provider: 'Switched to another provider',
+  switched_one_time: 'Switched to one-time',
   unknown: 'Unknown',
 };
-const FROM_RULE_CODE = { quality: 'quality_cleaner', cleaner_change: 'quality_cleaner', price: 'price_budget', paused_no_need: 'pause_no_need', signup_mismatch: 'signup_mismatch', moved_away: 'moved', nonpayment_blacklist: 'nonpayment', availability_capacity: 'scheduling', policy: 'policy', plan_ended: 'plan_ended', switched_provider: 'switched_provider' };
+const FROM_RULE_CODE = { switched_one_time: 'switched_one_time', quality: 'quality_cleaner', cleaner_change: 'quality_cleaner', price: 'price_budget', paused_no_need: 'pause_no_need', signup_mismatch: 'signup_mismatch', moved_away: 'moved', nonpayment_blacklist: 'nonpayment', availability_capacity: 'scheduling', policy: 'policy', plan_ended: 'plan_ended', switched_provider: 'switched_provider' };
 export function reasonGroup(text) {
   const rule = matchReason(text);
   return rule ? FROM_RULE_CODE[rule.code] || 'unknown' : 'unknown';
 }
 
-export const LOSS_KINDS = { cancelled_all: 'Cancelled all future visits', no_clean_90: 'No completed clean for 90 days', prepaid_ended: 'Prepaid plan ended, nothing else booked' };
+export const LOSS_KINDS = { cancelled_all: 'Cancelled all future visits', no_clean_90: 'No completed clean for 90 days', prepaid_ended: 'Prepaid plan ended, nothing else booked', switched_one_time: 'Switched to one-time cleans' };
+// Left the base without being lost.
+export const MOVE_KINDS = { transfer: 'Moved to LuxoClean', commercial_transfer: 'Moved to Commercial' };
+
+/**
+ * A loss's reason group. A plan that ran out is "Plan not renewed". A client who went on to
+ * one-time cleans (lost on a one-time clean, or cancelled the plan with a one-time booking still
+ * on in the 90 days after) is "Switched to one-time" unless a typed or picked reason says something
+ * more specific than Unknown or Pause (owner's decision, Dec 21, 2026).
+ */
+export function lossReasonGroup(l) {
+  if (l.kind === 'prepaid_ended') return 'plan_ended';
+  const g = reasonGroup(l.reason);
+  if ((l.kind === 'switched_one_time' || l.one_time_after) && (g === 'unknown' || g === 'pause_no_need')) return 'switched_one_time';
+  return g;
+}
+/** The reason family a group sits in (rules.reasonFamilies): service | value | outside | unknown. */
+export const reasonFamily = (group, rules = KPI_RULES) => rules.reasonFamilies.find((f) => f.reasons.includes(group))?.key || 'unknown';
 
 export { inResidentialScope };
 
@@ -55,11 +77,13 @@ const isLive = (b) => b.completed || !b.cancellation;
  * Follow one client through time. Returns their timeline: activations, losses (reversed or not),
  * transfers, and the days they were out (lost or transferred, until they came back).
  */
-function followClient(list, today, rules) {
+function followClient(list, today, rules, moved = []) {
   const recurring = list.filter((b) => isRecurring(b.frequency, rules));
   if (!recurring.length) return null;
-  const cleans = list.filter((b) => b.completed).map((b) => b.date).filter((d) => d <= today).sort();
+  const done = list.filter((b) => b.completed && b.date <= today);
+  const cleans = done.map((b) => b.date).sort();
   const series = rules.seriesCancelPattern;
+  const N = rules.inactiveDays;
   // Cancellation days and what happened on each: 'all' when any booking cancelled that day says so.
   const byDay = new Map();
   for (const b of recurring) {
@@ -77,12 +101,19 @@ function followClient(list, today, rules) {
   // A visit dated in (from, to] that is still on (completed, or not cancelled): a return.
   const returnIn = (from, to) => recurring.find((b) => b.date > from && b.date <= to && isLive(b)) || list.find((b) => b.completed && b.date > from && b.date <= to) || null;
   const completedBy = (d) => cleans.filter((c) => c <= d).length;
+  const lastCleanBy = (d) => cleans.filter((c) => c <= d).pop() || null;
+  const cleanerBy = (d) => done.filter((b) => b.date <= d).pop()?.cleaner || null;
   const segmentAt = (d) => {
     const before = recurring.filter((b) => b.date <= d);
     return churnSegment((before.length ? before[before.length - 1] : recurring[0]).frequency);
   };
+  // Visits with the commercial team that are still on. The first one dated in (from, to]
+  // (from `from` itself when the client has had no clean yet).
+  const movedLive = rules.commercialTransfers ? moved.filter(isLive).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)) : [];
+  const movedIn = (from, to, fromDay = false) => movedLive.find((b) => (fromDay ? b.date >= from : b.date > from) && b.date <= to) || null;
+  const oneTime = rules.switchedOneTime ? done.filter((b) => !isRecurring(b.frequency, rules)) : [];
 
-  const out = { activations: [], losses: [], transfers: [], outs: [], untyped: cancelDays.filter((e) => !e.typed).length, segmentAt };
+  const out = { activations: [], losses: [], transfers: [], outs: [], untyped: cancelDays.filter((e) => !e.typed).length, segmentAt, cleans };
   const first = recurring.reduce((m, b) => (firstDay(b) < m ? firstDay(b) : m), '9999-12-31');
   let start = first; // active since
   out.activations.push({ day: start, kind: 'new' });
@@ -100,47 +131,76 @@ function followClient(list, today, rules) {
     let ref = start;
     for (const c of cleans) {
       if (c < ref) continue;
-      if (c > addDays(ref, rules.inactiveDays)) break;
+      if (c > addDays(ref, N)) break;
       ref = c;
     }
-    const idle = addDays(ref, rules.inactiveDays);
+    const idle = addDays(ref, N);
     if (idle <= today) {
       // The reason: the latest cancellation with a reason between the last clean and that day.
       const last = [...cancelDays].reverse().find((e) => e.day >= ref && e.day <= idle && e.reasons.length);
       const leftover = recurring.filter((b) => b.date > ref && b.date <= idle).pop();
-      cands.push({ day: idle, kind: 'no_clean_90', reason: last ? last.reasons[0] : '', booking: last?.bookings[0] || leftover || null, last_clean: ref === start && !cleans.includes(ref) ? null : ref });
+      cands.push({ day: idle, kind: 'no_clean_90', reason: last ? last.reasons[0] : '', booking: last?.bookings[0] || leftover || null });
     }
+    // Moved to the commercial team: a visit there that is still on within 90 days of the last
+    // residential clean, and no residential visit still on in those days. The test a "no clean
+    // for 90 days" loss gets, made as soon as it can be seen; dated the first commercial visit.
+    const mv = movedIn(ref, idle, !cleans.includes(ref));
+    if (mv && !returnIn(ref, idle)) cands.push({ day: mv.date, kind: 'commercial_transfer', reason: '', booking: mv });
     // Prepaid plan ended: a prepaid visit that happened, with nothing still on in the 90 days after.
     for (const b of recurring) {
       if (b.date < start || b.date >= today || !isLive(b) || churnSegment(b.frequency) !== 'prepaid') continue;
-      if (returnIn(b.date, addDays(b.date, rules.inactiveDays))) continue;
+      if (returnIn(b.date, addDays(b.date, N))) continue;
       cands.push({ day: b.date, kind: 'prepaid_ended', reason: 'Prepaid plan ended, not renewed', booking: b });
+      break;
+    }
+    // Switched to one-time: a completed one-time clean with no recurring visit still on from that
+    // day to 90 days after it. Lost on the clean's day, not 90 days later. An extra one-time clean
+    // on top of a plan that carries on changes nothing.
+    for (const o of oneTime) {
+      if (o.date < start) continue;
+      if (recurring.some((b) => b.date >= o.date && b.date <= addDays(o.date, N) && isLive(b))) continue;
+      const lastPlan = recurring.filter((b) => b.completed && b.date <= o.date).pop();
+      const said = [...cancelDays].reverse().find((e) => e.reasons.length && e.day <= addDays(o.date, N) && (!lastPlan || e.day >= lastPlan.date));
+      cands.push({ day: o.date, kind: 'switched_one_time', reason: said ? said.reasons[0] : '', booking: o });
       break;
     }
     if (!cands.length) break;
     cands.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
     const c = cands[0];
-    // A cancelled_all, prepaid_ended or transfer is reversed by a return within 90 days.
-    const window = addDays(c.day, rules.inactiveDays);
-    const back = c.kind === 'no_clean_90' ? null : returnIn(c.day, window);
-    if (back) {
-      if (c.kind !== 'transfer') out.losses.push({ ...c, reversed: true, back_on: back.date });
-      start = addDays(c.day, 1);
-      continue;
+    let ev = c;
+    const window = addDays(c.day, N);
+    if (c.kind !== 'commercial_transfer') {
+      // A cancelled_all, prepaid_ended or transfer is reversed by a return within 90 days.
+      const back = c.kind === 'no_clean_90' || c.kind === 'switched_one_time' ? null : returnIn(c.day, window);
+      if (back) {
+        if (c.kind !== 'transfer') out.losses.push({ ...c, reversed: true, back_on: back.date, back_with: isRecurring(back.frequency, rules) ? 'recurring' : 'one_time', completed_before: completedBy(c.day), segment: c.booking ? churnSegment(c.booking.frequency) : segmentAt(c.day) });
+        start = addDays(c.day, 1);
+        continue;
+      }
+      // Not a loss when their visits carry on with the commercial team: a visit there still on
+      // within 90 days of the cancel day, plan end or one-time clean, and none residential.
+      // (For "no clean for 90 days" the candidate above is the same test from the last clean.)
+      const m = c.kind === 'transfer' || c.kind === 'no_clean_90' ? null : movedIn(c.day, window);
+      if (m && !returnIn(c.day, window)) ev = { day: m.date, kind: 'commercial_transfer', reason: c.reason, booking: m, instead_of: c.kind };
     }
-    const segment = c.kind === 'prepaid_ended' ? 'prepaid' : c.booking ? churnSegment(c.booking.frequency) : segmentAt(c.day);
-    const event = { ...c, reversed: false, provisional: c.kind !== 'no_clean_90' && today < window, completed_before: completedBy(c.day), segment };
-    (c.kind === 'transfer' ? out.transfers : out.losses).push(event);
+    const isMove = ev.kind === 'transfer' || ev.kind === 'commercial_transfer';
+    const segment = ev.kind === 'prepaid_ended' ? 'prepaid' : ev.kind === 'commercial_transfer' || ev.kind === 'switched_one_time' || !ev.booking ? segmentAt(ev.day) : churnSegment(ev.booking.frequency);
+    const event = { ...ev, reversed: false, provisional: !isMove && ev.kind !== 'no_clean_90' && today < addDays(ev.day, N), completed_before: completedBy(ev.day), segment, last_clean: lastCleanBy(ev.day), cleaner: (ev.kind === 'commercial_transfer' && ev.booking.cleaner) || cleanerBy(ev.day) };
+    // Cancelled the plan, with a one-time booking still on in the 90 days after (lossReasonGroup).
+    if (ev.kind === 'cancelled_all' && rules.switchedOneTime) event.one_time_after = list.some((b) => !isRecurring(b.frequency, rules) && isLive(b) && b.date > ev.day && b.date <= window);
+    (isMove ? out.transfers : out.losses).push(event);
     // Back after the window (or, for no_clean_90, after the loss): a reactivation, on the day of
     // their next completed recurring clean. A booking alone is not a return: Launch27 keeps making
     // new booking records for a plan, so a lost client's old plan would look like a comeback, and
     // cancelling it would count them lost a second time (Phase 3: 16 clients lost twice in 3 months).
-    const after = c.kind === 'no_clean_90' ? c.day : window;
+    // Back from the commercial team: their next completed recurring clean in the residential
+    // location, whenever it is. "Back from Commercial": not new, not a reactivation.
+    const after = ev.kind === 'no_clean_90' || ev.kind === 'commercial_transfer' ? ev.day : window;
     const next = recurring.filter((b) => b.completed && b.date > after && b.date <= today).sort((a, b) => (a.date < b.date ? -1 : 1))[0];
-    out.outs.push({ from: c.day, to: next ? next.date : null, kind: c.kind });
+    out.outs.push({ from: ev.day, to: next ? next.date : null, kind: ev.kind });
     if (!next) break;
     start = next.date;
-    out.activations.push({ day: start, kind: 'reactivated' });
+    out.activations.push({ day: start, kind: ev.kind === 'commercial_transfer' ? 'back_commercial' : 'reactivated' });
   }
   return out;
 }
@@ -157,7 +217,7 @@ export function churnTimeline(ix, today, rules = KPI_RULES) {
     if (customerId == null) { skipped += all.length; continue; }
     const list = all.filter((b) => inResidentialScope(b, rules));
     if (!list.length) continue;
-    const t = followClient(list, today, rules);
+    const t = followClient(list, today, rules, ix.transfers?.get(customerId) || []);
     if (t) clients.set(customerId, { customer: list[list.length - 1].customer, ...t });
   }
   const value = { clients, skipped };
@@ -185,34 +245,46 @@ export function churnMonthV2(ix, month, today, rules = KPI_RULES, win = null) {
   }
   return monthV2(tl, ix, month, today, rules, win);
 }
+const planOf = (segment) => (segment === 'prepaid' ? 'Prepaid' : 'Pay-as-you-go');
+// start + new + back + back from Commercial − lost − to LuxoClean − to Commercial = end.
+export const bridgeEnd = (b) => b.start + b.new + b.reactivated + (b.back_commercial || 0) - b.lost - b.transferred - (b.to_commercial || 0);
+export const BRIDGE_STEPS = { start: 'At the start', new: 'New', reactivated: 'Back (after 90 days)', back_commercial: 'Back from Commercial', lost: 'Lost', transferred: 'Moved to LuxoClean', to_commercial: 'Moved to Commercial', end: 'At the end' };
+
 function monthV2({ clients }, ix, month, today, rules, win) {
   // A custom date range (the scorecard's "range" mode) works the same way over its own days.
   const from = win ? win.from : monthStart(month);
   const to = win ? win.to : monthEnd(month);
   const lost = [];
   const base = new Map();
-  let reversed = 0;
-  let transfers = 0;
+  const reversedRows = [];
+  const moved = [];
+  const returned = [];
   let noBooking = 0;
   const reactivated = [];
-  const bridge = { start: 0, new: 0, reactivated: 0, lost: 0, transferred: 0, end: 0 };
+  const bridge = { start: 0, new: 0, reactivated: 0, back_commercial: 0, lost: 0, transferred: 0, to_commercial: 0, end: 0 };
   for (const [id, t] of clients) {
     const isActive = (d) => t.activations.some((a) => a.day <= d) && !outOn(t, d);
     if (isActive(addDays(from, -1))) bridge.start++;
     for (const a of t.activations) {
       if (a.day < from || a.day > to) continue;
-      bridge[a.kind === 'new' ? 'new' : 'reactivated']++;
-      if (a.kind === 'reactivated') {
-        const out = t.outs.find((o) => o.to === a.day);
-        reactivated.push({ customer_id: id, customer: t.customer, day: a.day, lost_on: out?.from || null, lost_kind: out?.kind || null, days_away: out ? daysBetween(out.from, a.day) : null, segment: t.segmentAt(a.day) });
-      }
+      bridge[a.kind === 'new' ? 'new' : a.kind]++;
+      if (a.kind === 'new') continue;
+      const out = t.outs.find((o) => o.to === a.day);
+      const row = { customer_id: id, customer: t.customer, day: a.day, lost_on: out?.from || null, lost_kind: out?.kind || null, days_away: out ? daysBetween(out.from, a.day) : null, segment: t.segmentAt(a.day) };
+      (a.kind === 'reactivated' ? reactivated : returned).push(row);
     }
-    for (const x of t.transfers) if (x.day >= from && x.day <= to) { transfers++; bridge.transferred++; }
+    for (const x of t.transfers) {
+      if (x.day < from || x.day > to) continue;
+      bridge[x.kind === 'commercial_transfer' ? 'to_commercial' : 'transferred']++;
+      moved.push({ customer_id: id, customer: t.customer, day: x.day, kind: x.kind, segment: x.segment, cleaner: x.cleaner || '', last_clean: x.last_clean || null, instead_of: x.instead_of || null });
+    }
     for (const l of t.losses) {
       if (l.day < from || l.day > to) continue;
-      if (l.reversed) { reversed++; continue; }
+      const cls = l.completed_before > 0 ? 'service' : 'non_delivery';
+      if (l.reversed) { reversedRows.push({ customer_id: id, customer: t.customer, day: l.day, kind: l.kind, back_on: l.back_on, back_with: l.back_with, days_away: daysBetween(l.day, l.back_on), segment: l.segment, class: cls, reason: l.reason || '' }); continue; }
       bridge.lost++;
-      lost.push({ customer_id: id, customer: t.customer, ...l, booking: undefined, booking_id: l.booking?.id ?? null, service_date: l.booking?.date ?? null, frequency: l.booking?.frequency ?? '', cancelled_by: l.booking?.cancellation ? (l.booking.cancellation.by === 'staff' ? `Staff${l.booking.cancellation.by_name ? ` (${l.booking.cancellation.by_name})` : ''}` : 'Client') : '', cancel_type: l.booking?.cancellation?.type || '', class: l.completed_before > 0 ? 'service' : 'non_delivery', reason_group: l.kind === 'prepaid_ended' ? 'plan_ended' : reasonGroup(l.reason) });
+      const group = lossReasonGroup(l);
+      lost.push({ customer_id: id, customer: t.customer, ...l, booking: undefined, booking_id: l.booking?.id ?? null, service_date: l.booking?.date ?? null, frequency: l.booking?.frequency ?? '', cancelled_by: l.booking?.cancellation ? (l.booking.cancellation.by === 'staff' ? `Staff${l.booking.cancellation.by_name ? ` (${l.booking.cancellation.by_name})` : ''}` : 'Client') : '', cancel_type: l.booking?.cancellation?.type || '', class: cls, reason_group: group, family: reasonFamily(group, rules) });
     }
   }
   // Base: a client at some point in the month, under the plan they were on at its end (or left).
@@ -226,7 +298,7 @@ function monthV2({ clients }, ix, month, today, rules, win) {
     if (!booked.has(id)) noBooking++;
   }
   for (const l of lost) base.get(l.customer_id).segment = l.segment; // a lost client sits in the base under the plan they left
-  bridge.end = bridge.start + bridge.new + bridge.reactivated - bridge.lost - bridge.transferred;
+  bridge.end = bridgeEnd(bridge);
   const den = base.size;
   const pct = (n, d) => (d ? (n / d) * 100 : null);
   const count = (f) => lost.filter(f).length;
@@ -249,16 +321,43 @@ function monthV2({ clients }, ix, month, today, rules, win) {
     by_kind: Object.fromEntries(Object.keys(LOSS_KINDS).map((k) => [k, count((l) => l.kind === k)])),
     reasons,
     reasons_non_delivery: reasonsNonDelivery,
+    // Service churn's reason families (lost after a clean only).
+    families: Object.fromEntries(rules.reasonFamilies.map((f) => [f.key, count((l) => l.class === 'service' && l.family === f.key)])),
     signup_mismatch: count((l) => l.reason_group === 'signup_mismatch'),
     provisional: count((l) => l.provisional),
-    reversed,
-    transfers,
+    reversed: reversedRows.length,
+    reversed_rows: reversedRows,
+    // Left the base without being lost: to LuxoClean (`transfers`) and to the commercial team.
+    transfers: bridge.transferred,
+    to_commercial: bridge.to_commercial,
+    moved,
+    returned,
     no_booking_in_month: noBooking,
     bridge,
     lost,
     reactivated,
     base: [...base.values()],
   };
+}
+
+/**
+ * The clients behind each number of the bridge, one row per client and step: who was a client at
+ * the start and at the end, and everyone who joined or left in between (the scorecard's lists).
+ */
+export function bridgeRows(ix, from, to, today, rules = KPI_RULES) {
+  const { clients } = churnTimeline(ix, today, rules);
+  const rows = [];
+  const add = (step, id, t, day, extra = {}) => rows.push({ step, step_label: BRIDGE_STEPS[step], customer_id: id, customer: t.customer, day, plan: planOf(t.segmentAt(day || to)), detail: '', ...extra });
+  for (const [id, t] of clients) {
+    const isActive = (d) => t.activations.some((a) => a.day <= d) && !outOn(t, d);
+    if (isActive(addDays(from, -1))) add('start', id, t, null, { plan: planOf(t.segmentAt(addDays(from, -1))) });
+    for (const a of t.activations) if (a.day >= from && a.day <= to) add(a.kind, id, t, a.day);
+    for (const x of t.transfers) if (x.day >= from && x.day <= to) add(x.kind === 'commercial_transfer' ? 'to_commercial' : 'transferred', id, t, x.day, { plan: planOf(x.segment) });
+    for (const l of t.losses) if (!l.reversed && l.day >= from && l.day <= to) add('lost', id, t, l.day, { plan: planOf(l.segment), detail: LOSS_KINDS[l.kind] });
+    if (isActive(to)) add('end', id, t, null);
+  }
+  const order = Object.keys(BRIDGE_STEPS);
+  return rows.sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step) || String(a.customer).localeCompare(String(b.customer)));
 }
 
 /**
@@ -283,7 +382,8 @@ export function atRiskClients(ix, today, rules = KPI_RULES, pauses = []) {
   const rows = [];
   for (const [id, t] of clients) {
     const since = t.activations.filter((a) => a.day <= today).map((a) => a.day).sort().pop();
-    if (!since || outOn(t, today)) continue;
+    // Not a client already out, nor one whose visits are about to carry on with the commercial team.
+    if (!since || outOn(t, today) || t.outs.some((o) => o.to == null && o.from > today)) continue;
     const list = (ix.byCustomer.get(id) || []).filter((b) => inResidentialScope(b, rules));
     const lastClean = list.filter((b) => b.completed && b.date <= today).map((b) => b.date).sort().pop() || null;
     const ref = lastClean && lastClean > since ? lastClean : since;
@@ -353,7 +453,7 @@ export function churnCompare(ix, today, { churnMonth, serviceChurn, churnForSegm
     return {
       month: m,
       old: { lost: o.num, base: o.den, total: r1(o.value), service_lost: s.num, service_base: s.den, service: r1(s.value), prepaid_lost: p.num, prepaid_base: p.den, prepaid: r1(p.value), payg_lost: g.num, payg_base: g.den, payg: r1(g.value), non_delivery_lost: o.service.exclusions.never_served, non_delivery: r1(o.den ? (o.service.exclusions.never_served / o.den) * 100 : null) },
-      new: { lost: n.num, base: n.den, total: r1(n.value), service_lost: n.service.num, service: r1(n.service.value), non_delivery_lost: n.non_delivery.num, non_delivery: r1(n.non_delivery.value), prepaid_lost: n.segments.prepaid.num, prepaid_base: n.segments.prepaid.den, prepaid: r1(n.segments.prepaid.value), payg_lost: n.segments.payg.num, payg_base: n.segments.payg.den, payg: r1(n.segments.payg.value), provisional: n.provisional, reversed: n.reversed, transfers: n.transfers, no_booking_in_month: n.no_booking_in_month },
+      new: { lost: n.num, base: n.den, total: r1(n.value), service_lost: n.service.num, service: r1(n.service.value), non_delivery_lost: n.non_delivery.num, non_delivery: r1(n.non_delivery.value), prepaid_lost: n.segments.prepaid.num, prepaid_base: n.segments.prepaid.den, prepaid: r1(n.segments.prepaid.value), payg_lost: n.segments.payg.num, payg_base: n.segments.payg.den, payg: r1(n.segments.payg.value), provisional: n.provisional, reversed: n.reversed, transfers: n.transfers, to_commercial: n.to_commercial, no_booking_in_month: n.no_booking_in_month },
     };
   });
   const lostClients = [...byClient.values()].sort((a, b) => String(a.customer).localeCompare(String(b.customer)));
