@@ -2976,3 +2976,12 @@ body.ws-resizing iframe { pointer-events: none; }
 .sc-change.worse { color: var(--danger); }
 .sc-table tr.sc-me td { background: var(--accent-soft, #eef6f5); }
 .sc-note { margin-top: 10px; }
+
+/* @ in an internal note: the picker, who will be told, and the tag in the saved note. */
+.mention-pop { display: flex; flex-direction: column; max-height: 216px; overflow-y: auto; margin: 4px 14px; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.08); }
+.note-editor .mention-pop { margin: 4px 0; }
+.mention-item { display: block; flex: none; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; color: var(--text); padding: 6px 8px; cursor: pointer; font-weight: 400; }
+.mention-item.active { background: #e8f0fe; }
+.mention-telling { color: #92400e; padding: 2px 14px 0; }
+.note-editor .mention-telling { padding: 4px 0 0; }
+.mention { background: #fde68a; color: #78350f; border-radius: 4px; padding: 0 3px; font-weight: 600; }

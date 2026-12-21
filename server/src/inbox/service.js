@@ -931,7 +931,9 @@ export async function afterReplySent(q, msg, result, { clearDraft = true } = {})
 }
 
 // @mentions: @jane matches jane@urbanmop.ca or a user named Jane; @operations notifies a queue's members.
-const mentionHandles = (body) => new Set([...String(body || '').matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase()));
+// A tag at the end of a sentence ("thanks @jane.") is still @jane: a full stop or dash after it is dropped.
+// The Inbox note box matches the same way to offer the team and say who will be told (web/src/inbox/mentions.ts).
+export const mentionHandles = (body) => new Set([...String(body || '').matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase().replace(/[.-]+$/, '')).filter(Boolean));
 async function notifyMentions(q, user, convId, handles) {
   for (const h of handles) {
     const users = await many(q, `SELECT id FROM users WHERE lower(split_part(email,'@',1)) = $1 OR lower(replace(coalesce(name,''),' ','')) = $1 OR lower(split_part(coalesce(name,''),' ',1)) = $1`, [h]);
