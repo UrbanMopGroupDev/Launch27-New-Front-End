@@ -1,8 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { indexDataset, churnMonth, churnForSegment, serviceChurn, addDays, monthsBetween } from '../src/kpi/calc.js';
-import { KPI_RULES } from '../src/kpi/config.js';
-import { churnMonthV2, churnTimeline, churnCompare, reasonGroup, inResidentialScope, bridgeCheck, atRiskClients } from '../src/kpi/churn-v2.js';
+import { indexDataset, churnMonth, churnForSegment, serviceChurn, addDays, monthsBetween, fulfilmentRange, complaintsMonth, firstVisitMonth, monthStart, monthEnd } from '../src/kpi/calc.js';
+import { KPI_RULES, KPI_RULES_V1 } from '../src/kpi/config.js';
+import { churnMonthV2, churnTimeline, churnCompare, reasonGroup, inResidentialScope, bridgeCheck, atRiskClients, bridgeRows, bridgeEnd, BRIDGE_STEPS } from '../src/kpi/churn-v2.js';
 import { buildSyntheticDataset } from '../src/kpi/synthetic.js';
 
 const TODAY = '2026-11-19';
@@ -158,13 +158,13 @@ describe('churn, new definitions', () => {
     assert.equal(reasonGroup(''), 'unknown');
   });
 
-  test('bridge: start + new + reactivated − lost − transferred = end, and end = next month\'s start', () => {
+  test('bridge: start + new + back + back from Commercial − lost − to LuxoClean − to Commercial = end, and end = next month\'s start', () => {
     const data = ix(buildSyntheticDataset({ today: TODAY }).bookings);
     const months = ['2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10'];
     const rows = months.map((m) => churnMonthV2(data, m, TODAY));
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i].bridge;
-      assert.equal(r.end, r.start + r.new + r.reactivated - r.lost - r.transferred, months[i]);
+      assert.equal(r.end, r.start + r.new + r.reactivated + r.back_commercial - r.lost - r.transferred - r.to_commercial, months[i]);
       if (i + 1 < rows.length) assert.equal(rows[i + 1].bridge.start, r.end, `${months[i]} end = ${months[i + 1]} start`);
       assert.equal(rows[i].num, rows[i].service.num + rows[i].non_delivery.num);
     }
@@ -226,5 +226,147 @@ describe('churn, new definitions', () => {
     assert.equal(cmp.rows[0].month, '2024-01');
     assert.equal(cmp.rows.at(-1).month, '2026-10');
     for (const r of cmp.rows) assert.ok('total' in r.old && 'total' in r.new);
+  });
+});
+
+// Visits with the commercial team: the same client, under the location "Commercial Ottawa".
+const COMM = { location: 'Commercial Ottawa' };
+const res = (list) => list.map((x) => ({ location: 'Ottawa', ...x }));
+
+describe('moved to Commercial (not churn)', () => {
+  const steady = res(plan(1, 'Ada Example', '2026-01-05', '2026-12-28'));
+
+  test('visits move to the commercial team: never lost, leaves the base as Moved to Commercial', () => {
+    // Residential cleans to 2026-07-20, then the same rhythm under Commercial Ottawa.
+    const mover = [...res(plan(20, 'Nia Example', '2026-01-05', '2026-07-27')), ...plan(20, 'Nia Example', '2026-08-10', '2026-12-28', COMM)];
+    const data = ix([...steady, ...mover]);
+    for (const m of monthsBetween('2026-01', '2026-11')) assert.equal(churnMonthV2(data, m, TODAY).num, 0, `${m}: not lost`);
+    const aug = churnMonthV2(data, '2026-08', TODAY);
+    assert.equal(aug.to_commercial, 1);
+    assert.equal(aug.transfers, 0, 'not a LuxoClean move');
+    assert.deepEqual(aug.moved.map((x) => [x.customer, x.day, x.kind, x.last_clean]), [['Nia Example', '2026-08-10', 'commercial_transfer', '2026-07-20']]);
+    assert.equal(aug.bridge.end, aug.bridge.start - 1);
+    assert.equal(aug.den, 2, 'still a client in the month they moved');
+    assert.equal(churnMonthV2(data, '2026-09', TODAY).den, 1, 'out of the base after the move');
+    for (const m of monthsBetween('2026-01', '2026-10')) assert.ok(bridgeCheck(data, m, TODAY).ok, m);
+    // Under the rules before Dec 21, 2026 the same client is lost 90 days after the last residential clean.
+    const old = churnMonthV2(data, '2026-10', TODAY, KPI_RULES_V1);
+    assert.deepEqual(lostIn(old), ['Nia Example:no_clean_90']);
+  });
+
+  test('commercial visits are never residential visits: fulfilment, complaints, first-visit drop-off', () => {
+    const mover = [...res(plan(20, 'Nia Example', '2026-01-05', '2026-07-27')), ...plan(20, 'Nia Example', '2026-08-10', '2026-10-19', { ...COMM, rating: 0, rated_at: '2026-10-20' })];
+    const only = plan(21, 'Oz Example', '2026-08-10', '2026-10-19', COMM); // only ever with the commercial team
+    const data = ix([...steady, ...mover, ...only]);
+    assert.equal(data.ds.bookings.some((b) => b.location === 'Commercial Ottawa'), false);
+    assert.equal(fulfilmentRange(data, '2026-09-01', '2026-09-30', TODAY).rows.filter((r) => r.customer !== 'Ada Example').length, 0);
+    assert.equal(complaintsMonth(data, '2026-10', TODAY).num, 0);
+    assert.equal(firstVisitMonth(data, '2026-08', TODAY).signups, 0);
+    assert.equal(churnTimeline(data, TODAY).clients.has(21), false, 'a commercial-only client is not followed');
+  });
+
+  test('moved after a prepaid plan ended, and after cancelling all future residential visits', () => {
+    const prepaid = [...res(plan(22, 'Pat Example', '2026-01-05', '2026-06-08', { frequency: 'Prepaid Biweekly' })), ...plan(22, 'Pat Example', '2026-06-22', '2026-12-28', COMM)];
+    const cancelled = [...res(plan(23, 'Quin Example', '2026-01-05', '2026-05-04')), ...res(every14('2026-05-18', '2026-12-28').map((d) => b(23, 'Quin Example', d, { cancellation: cx('2026-05-10', 'Moved to the commercial team', 'all') }))), ...plan(23, 'Quin Example', '2026-05-18', '2026-12-28', COMM)];
+    const data = ix([...steady, ...prepaid, ...cancelled]);
+    for (const m of monthsBetween('2026-05', '2026-11')) assert.equal(churnMonthV2(data, m, TODAY).num, 0, m);
+    assert.deepEqual(churnMonthV2(data, '2026-06', TODAY).moved.map((x) => [x.customer, x.day, x.instead_of, x.segment]), [['Pat Example', '2026-06-22', 'prepaid_ended', 'prepaid']]);
+    assert.deepEqual(churnMonthV2(data, '2026-05', TODAY).moved.map((x) => [x.customer, x.day, x.instead_of]), [['Quin Example', '2026-05-18', 'cancelled_all']]);
+    for (const m of monthsBetween('2026-01', '2026-10')) assert.ok(bridgeCheck(data, m, TODAY).ok, m);
+  });
+
+  test('moved back: a completed recurring residential clean is Back from Commercial, not new, not a reactivation', () => {
+    const back = [...res(plan(24, 'Rae Example', '2026-01-05', '2026-05-25')), ...plan(24, 'Rae Example', '2026-06-08', '2026-09-28', COMM), ...res(plan(24, 'Rae Example', '2026-10-12', '2026-12-28'))];
+    const data = ix([...steady, ...back]);
+    const t = churnTimeline(data, TODAY).clients.get(24);
+    assert.deepEqual(t.activations.map((a) => [a.day, a.kind]), [['2026-01-05', 'new'], ['2026-10-12', 'back_commercial']]);
+    assert.equal(t.losses.length, 0);
+    const oct = churnMonthV2(data, '2026-10', TODAY);
+    assert.deepEqual([oct.bridge.back_commercial, oct.bridge.new, oct.bridge.reactivated], [1, 0, 0]);
+    assert.deepEqual(oct.returned.map((r) => [r.customer, r.day, r.lost_on]), [['Rae Example', '2026-10-12', '2026-06-08']]);
+    assert.equal(oct.reactivated.length, 0);
+    assert.equal(oct.den, 2);
+    assert.equal(churnMonthV2(data, '2026-08', TODAY).den, 1);
+    for (const m of monthsBetween('2026-01', '2026-10')) {
+      const r = churnMonthV2(data, m, TODAY);
+      assert.equal(r.bridge.end, bridgeEnd(r.bridge), m);
+      assert.ok(bridgeCheck(data, m, TODAY).ok, m);
+    }
+  });
+
+  test('a residential visit still on in the 90 days keeps them a residential client; a late commercial visit does not undo a loss', () => {
+    // One cover visit by the commercial team in the middle of a residential plan: nothing changes.
+    const cover = [...res(plan(25, 'Sol Example', '2026-01-05', '2026-12-28')), b(25, 'Sol Example', '2026-08-12', COMM)];
+    // Gone quiet for five months, then a commercial visit: lost at 90 days, as before.
+    const late = [...res(plan(26, 'Tam Example', '2026-01-05', '2026-03-30')), b(26, 'Tam Example', '2026-09-07', COMM)];
+    const data = ix([...cover, ...late]);
+    assert.equal(churnTimeline(data, TODAY).clients.get(25).transfers.length, 0);
+    assert.deepEqual(lostIn(churnMonthV2(data, '2026-06', TODAY)), ['Tam Example:no_clean_90']);
+  });
+
+  test('seen before the 90 days are up, and never on the At risk list', () => {
+    // Last residential clean 2026-10-05 (45 days ago); commercial visits since, and more booked.
+    const mover = [...res(plan(27, 'Uma Example', '2026-06-01', '2026-10-05')), ...plan(27, 'Uma Example', '2026-10-19', '2026-12-28', COMM)];
+    const data = ix([...steady, ...mover]);
+    assert.equal(churnMonthV2(data, '2026-10', TODAY).to_commercial, 1);
+    assert.deepEqual(atRiskClients(data, TODAY).map((r) => r.customer), []);
+  });
+
+  test('the bridge lists hold exactly the clients behind each number', () => {
+    const data = ix(buildSyntheticDataset({ today: TODAY }).bookings);
+    for (const m of ['2026-06', '2026-08', '2026-09', '2026-10']) {
+      const r = churnMonthV2(data, m, TODAY);
+      const rows = bridgeRows(data, monthStart(m), monthEnd(m), TODAY);
+      for (const step of Object.keys(BRIDGE_STEPS)) assert.equal(rows.filter((x) => x.step === step).length, r.bridge[step], `${m} ${step}`);
+    }
+  });
+});
+
+describe('switched to one-time (churn, with its own reason)', () => {
+  const one = (cid, name, date, over = {}) => b(cid, name, date, { frequency: 'One time', ...over });
+
+  test('latest completed clean is a one-time booking, no recurring visit after: lost that day', () => {
+    // Recurring cleans to 2026-07-20, visits after that cancelled one at a time, a one-time clean on 2026-08-03.
+    const list = [...plan(30, 'Vi Example', '2026-01-05', '2026-07-20'), ...every14('2026-08-03', '2026-08-31').map((d) => b(30, 'Vi Example', d, { cancellation: cx('2026-07-25', '') })), one(30, 'Vi Example', '2026-08-03')];
+    const data = ix([...plan(1, 'Ada Example', '2026-01-05', '2026-12-28'), ...list]);
+    const aug = churnMonthV2(data, '2026-08', TODAY);
+    assert.deepEqual(aug.lost.map((l) => [l.customer, l.day, l.kind, l.reason_group, l.family, l.class, l.segment]), [['Vi Example', '2026-08-03', 'switched_one_time', 'switched_one_time', 'value', 'service', 'payg']]);
+    assert.equal(aug.by_kind.switched_one_time, 1);
+    assert.equal(aug.reasons.switched_one_time, 1);
+    assert.equal(aug.families.value, 1);
+    assert.equal(churnMonthV2(data, '2026-11', TODAY).num, 0, 'not lost again 90 days later');
+    // Before Dec 21, 2026: lost 90 days after that clean, reason unknown.
+    assert.deepEqual(churnMonthV2(data, '2026-11', TODAY, KPI_RULES_V1).lost.map((l) => [l.day, l.kind, l.reason_group]), [['2026-11-01', 'no_clean_90', 'unknown']]);
+  });
+
+  test('a one-time clean on top of a plan that carries on changes nothing; a recurring clean within 90 days means no loss', () => {
+    const extra = [...plan(31, 'Wes Example', '2026-01-05', '2026-12-28'), one(31, 'Wes Example', '2026-08-06')];
+    const resumed = [...plan(32, 'Xan Example', '2026-01-05', '2026-07-20'), one(32, 'Xan Example', '2026-08-03'), ...plan(32, 'Xan Example', '2026-09-28', '2026-12-28')];
+    const data = ix([...extra, ...resumed]);
+    for (const m of monthsBetween('2026-07', '2026-11')) assert.equal(churnMonthV2(data, m, TODAY).num, 0, m);
+  });
+
+  test('provisional for 90 days; several one-time cleans: lost once, on the first', () => {
+    const list = [...plan(33, 'Yan Example', '2026-01-05', '2026-08-17'), one(33, 'Yan Example', '2026-09-14'), one(33, 'Yan Example', '2026-10-26')];
+    const data = ix(list);
+    const sep = churnMonthV2(data, '2026-09', TODAY);
+    assert.deepEqual(sep.lost.map((l) => [l.day, l.kind, l.provisional]), [['2026-09-14', 'switched_one_time', true]]);
+    assert.equal(churnMonthV2(data, '2026-10', TODAY).num, 0);
+  });
+
+  test('cancelled all, then a one-time booking within 90 days: Switched to one-time unless the reason says more', () => {
+    const cancelled = (cid, name, why) => [...plan(cid, name, '2026-01-05', '2026-08-31'), ...every14('2026-09-14', '2026-12-28').map((d) => b(cid, name, d, { cancellation: cx('2026-09-05', why, 'all') })), one(cid, name, '2026-11-24')];
+    const data = ix([...cancelled(34, 'Zed Example', ''), ...cancelled(35, 'Abe Example', 'Taking a break for now'), ...cancelled(36, 'Bea Example', 'They did not subscribe for recurring services.'), ...cancelled(37, 'Cal Example', 'Switched to one-time: will call when needed')]);
+    const sep = churnMonthV2(data, '2026-09', TODAY);
+    assert.deepEqual(sep.lost.map((l) => [l.customer, l.kind, l.reason_group]).sort(), [['Abe Example', 'cancelled_all', 'switched_one_time'], ['Bea Example', 'cancelled_all', 'signup_mismatch'], ['Cal Example', 'cancelled_all', 'switched_one_time'], ['Zed Example', 'cancelled_all', 'switched_one_time']]);
+    assert.equal(reasonGroup('Switched to one-time'), 'switched_one_time', 'the picked reason');
+  });
+
+  test('a last one-time clean, then visits with the commercial team: moved, not lost', () => {
+    const list = [...res(plan(38, 'Dov Example', '2026-01-05', '2026-07-20')), { ...one(38, 'Dov Example', '2026-08-03'), location: 'Ottawa' }, ...plan(38, 'Dov Example', '2026-08-17', '2026-12-28', COMM)];
+    const data = ix(list);
+    const aug = churnMonthV2(data, '2026-08', TODAY);
+    assert.equal(aug.num, 0);
+    assert.deepEqual(aug.moved.map((x) => [x.day, x.kind]), [['2026-08-17', 'commercial_transfer']]);
   });
 });

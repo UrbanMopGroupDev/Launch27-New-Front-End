@@ -4,6 +4,14 @@
 > client is followed through time and lost at most once; Service churn is every client lost after at
 > least one completed clean. This page describes the **old** rules, kept for the comparison page and
 > the rollback (`KPI_CHURN_MODEL=current`). Targets and First-visit drop-off below still apply.
+>
+> **Second Dec 2026 release** (all in `docs/churn-v2.md`): a client who moved to the commercial team is
+> not churn ("Moved to Commercial"); a client who switched to one-time cleans is lost on the first
+> one-time clean with the reason "Switched to one-time"; Service churn's reasons roll up into three
+> families (Service, Value, Outside our control) with Unknown on its own line; a churn month is
+> "Preliminary" for 90 days and "Locked" after. First-visit drop-off's "Booked as recurring by mistake"
+> now equals Service churn's "Sign-up mismatch" (lost after a clean) plus the ones never served, and
+> the card shows that sum.
 
 The KPI scorecard (`/reports/kpi`, UrbanMop Ottawa Residential) shows three related numbers. All
 three come from the same Launch27 data, and the two churn numbers come from the same churn events,
@@ -11,10 +19,10 @@ so they always add up.
 
 | Metric | What it answers | Who owns it | Target |
 | --- | --- | --- | --- |
-| **Total churn** (headline) | How many recurring clients did we lose? | Portfolio Operations | Last 12 months to Nov 2026, less 1 pp |
-| **Service churn** | How many did we lose after serving them at least once? (old rules: for reasons our service could have affected) | Portfolio Operations / office manager | Last 12 months to Nov 2026, less 1 pp |
+| **Total churn** (headline) | How many recurring clients did we lose? | Portfolio Operations | 7.5% or lower (fixed for 2027; north star 5–6%) |
+| **Service churn** | How many did we lose after serving them at least once? (old rules: for reasons our service could have affected) | Portfolio Operations / office manager | 7.2% or lower (fixed for 2027) |
 | Prepaid churn | Total churn, prepaid plans only | Portfolio Operations | 4.5% or lower |
-| Pay-as-you-go churn | Total churn, every other recurring plan | Portfolio Operations | 10% or lower (stretch 8.5%) |
+| Pay-as-you-go churn | Total churn, every other recurring plan | Portfolio Operations | 10% or lower (fixed for 2027) |
 | **First-visit drop-off** | How many clients booked recurring and never got a first clean? | Sales | Not set yet |
 
 **Targets are judged on the last 12 months**, not the single month. The card's status compares

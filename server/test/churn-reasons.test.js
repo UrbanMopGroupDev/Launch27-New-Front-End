@@ -130,19 +130,20 @@ describe('churn targets (judged on the last 12 months)', () => {
     const [n, d] = months.map(pick).reduce(([a, b], [x, y]) => [a + x, b + y], [0, 0]);
     return (n / d) * 100;
   };
-  test('Prepaid 4.5% and Pay-as-you-go 10%, fixed', () => {
-    assert.deepEqual(churnTarget(data, 'churn_prepaid', TODAY), { value: 4.5, text: '4.5% or lower', basis: null });
-    assert.deepEqual(churnTarget(data, 'churn_payg', TODAY), { value: 10, text: '10% or lower', basis: null });
-  });
-  test('Total and Service churn: the last 12 months to Nov 2026, less 1 pp, fixed once the 90-day windows close', () => {
-    for (const kpi of ['churn', 'churn_service']) {
+  test('fixed targets for 2027: Total 7.5%, Service 7.2%, Prepaid 4.5%, Pay-as-you-go 10%; Total churn names the north star', () => {
+    const want = { churn: 7.5, churn_service: 7.2, churn_prepaid: 4.5, churn_payg: 10 };
+    for (const [kpi, value] of Object.entries(want)) {
       const t = churnTarget(data, kpi, TODAY);
-      const want = Math.round((last12(kpi, '2026-11') - 1) * 10) / 10;
-      assert.equal(t.value, want, kpi);
-      assert.match(t.basis, /^Last 12 months to Nov 2026 \(\d+\.\d%\) less 1 pp$/);
-      // Once the baseline's 90-day return windows have closed, the target no longer moves.
-      assert.equal(churnTarget(data, kpi, '2027-03-15').value, churnTarget(data, kpi, '2027-09-01').value, kpi);
+      assert.deepEqual(t, { value, text: `${value}% or lower`, basis: 'Fixed target for 2027', north_star: kpi === 'churn' ? '5–6%' : null }, kpi);
+      // Fixed: the same whatever the day.
+      assert.equal(churnTarget(data, kpi, '2027-09-01').value, value, kpi);
     }
+  });
+  test('a target set from the last 12 months still works (config: below + baselineMonth)', () => {
+    const rules = { ...KPI_RULES, churnTargets: { churn: { below: 1, baselineMonth: '2026-11' } } };
+    const t = churnTarget(data, 'churn', TODAY, rules);
+    assert.equal(t.value, Math.round((last12('churn', '2026-11') - 1) * 10) / 10);
+    assert.match(t.basis, /^Last 12 months to Nov 2026 \(\d+\.\d%\) less 1 pp$/);
   });
   test('a baseline month not closed yet uses the last closed month', () => {
     const rules = { ...KPI_RULES, churnTargets: { churn: { below: 1, baselineMonth: '2027-06' } } };
@@ -162,6 +163,9 @@ describe('churn targets (judged on the last 12 months)', () => {
       assert.equal(tile.status.label, `${churnStatus(parseFloat(tile.last12), t.value).label} (last 12 months)`, kpi);
       assert.equal(c.references[kpi].line, t.value, kpi);
       assert.equal(tile.details.some((d) => d.label === 'How the target is set'), t.basis != null, kpi);
+      // On the card under the target: how it was set, and on Total churn where it is headed.
+      assert.equal(tile.target_note, 'Fixed target for 2027', kpi);
+      assert.equal(tile.north_star, kpi === 'churn' ? '5–6%' : null, kpi);
       for (const p of c.trends[kpi].filter((x) => x.value != null)) assert.equal(p.tone, churnStatus(p.value, t.value).tone, kpi);
     }
   });

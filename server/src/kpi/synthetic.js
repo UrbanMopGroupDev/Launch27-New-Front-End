@@ -343,5 +343,55 @@ export function buildSyntheticDataset({ today, now = Date.now(), outage = null, 
     qbo: outage === 'qbo_missing' ? { refreshed_at: null, note: 'not connected' } : { refreshed_at: hoursAgo(20), note: 'Synthetic data' },
     syft: { refreshed_at: hoursAgo(20), note: 'Synthetic data' },
   };
+  // ----- Clients who move to the commercial team, and clients who switch to one-time -----
+  // (docs/churn-v2.md). Added last, with no random draws, so nothing above changes. A visit with
+  // the commercial team sits under Launch27's "Commercial Ottawa" location; the residential
+  // visits have none here. Dates are counted back from today so the cases stay in view.
+  {
+    const plain = (c, date, frequency, over = {}) => {
+      const start = at(date, c.hour);
+      const done = date < today;
+      bookings.push({ id: ++bid, customer_id: c.id, customer: c.name, date, start, created_at: at(c.created, 10), frequency, completed: done, cleaner: c.cleaner, checkin_at: done ? plusMinutes(start, 3) : null, rating: null, rated_at: null, rating_comment: null, cancellation: null, ...over });
+    };
+    const who = (name, cleaner, hour) => ({ id: ++cid, name, cleaner, hour, created: addDays(today, -420) });
+    // Every `step` days from `from` days ago to `to` days ago (negative = ahead).
+    const run = (c, from, to, step, frequency, over = {}) => {
+      for (let n = from; n >= to; n -= step) if (addDays(today, -n) <= horizon) plain(c, addDays(today, -n), frequency, over);
+    };
+    const COMMERCIAL = { location: 'Commercial Ottawa' };
+    const ahead = -28;
+    // 1. Moved and never lost: the same cleaner, now on the commercial team, keeps the visits.
+    const a = who('Marisol Quintero', 'Elena V.', 9);
+    run(a, 380, 100, 14, 'Biweekly - 10% off');
+    run(a, 86, ahead, 14, 'Biweekly - 10% off', COMMERCIAL);
+    // 2. Moved after a prepaid plan ran out.
+    const b = who('Tobias Engel', 'Kofi A.', 13);
+    run(b, 240, 156, 14, 'Prepaid Biweekly');
+    run(b, 142, ahead, 14, 'Biweekly - 10% off', COMMERCIAL);
+    // 3. Moved, then came back to a residential cleaner: "Back from Commercial".
+    const c3 = who('Priscilla Okonjo', 'Farah N.', 10);
+    run(c3, 400, 232, 14, 'Biweekly - 10% off');
+    run(c3, 218, 120, 14, 'Biweekly - 10% off', COMMERCIAL);
+    run(c3, 106, ahead, 14, 'Biweekly - 10% off', { cleaner: 'Joanne L.' });
+    // 4. Moved a few weeks ago: seen as a move well before day 90, and not on the At risk list.
+    const e = who('Wendell Ashby', 'Sam B.', 11);
+    run(e, 310, 30, 14, 'Biweekly - 10% off');
+    run(e, 16, ahead, 14, 'Biweekly - 10% off', COMMERCIAL);
+    // 5. A cover visit by a commercial cleaner in the middle of a plan that carries on: nothing changes.
+    const f = who('Ottilie Marsh', 'Lin T.', 14);
+    run(f, 294, 70, 14, 'Biweekly - 10% off');
+    plain(f, addDays(today, -56), 'Biweekly - 10% off', COMMERCIAL);
+    run(f, 42, ahead, 14, 'Biweekly - 10% off');
+    // 6. Switched to one-time: the plan stops, one-time cleans carry on. Lost on the first one.
+    const g = who('Leopold Varga', 'Anh D.', 15);
+    run(g, 330, 134, 14, 'Biweekly - 10% off');
+    plain(g, addDays(today, -78), 'One time');
+    plain(g, addDays(today, -22), 'One time');
+    // 7. A one-time extra on top of a plan that carries on: nothing changes.
+    const h = who('Cordelia Baptiste', 'Tomas R.', 12);
+    run(h, 280, ahead, 14, 'Biweekly - 10% off');
+    plain(h, addDays(today, -47), 'One time');
+  }
+
   return { brand: 'urbanmop', synthetic: true, built_for: today, sources, bookings, complaints: outage === 'kustomer_missing' ? [] : complaints, reviews, reviewBaseline: { count: 412, avg: 4.71 }, ocr: { qbo: outage === 'qbo_missing' ? [] : qbo, syft }, manualReviews: {}, edge_month: lm, edge_month_end: monthEnd(lm), as_of: dayOf(today) };
 }

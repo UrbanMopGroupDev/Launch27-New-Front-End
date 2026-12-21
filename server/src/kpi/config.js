@@ -3,8 +3,12 @@
 
 // Brands shown on the scorecard. To add a brand: add an entry here, give its connectors data
 // (connectors.js) and list which KPIs apply. No UI change is needed.
+// `locations`: the brand's own Launch27 location. `transferLocations`: a location the brand's
+// clients can move to and still be served by the company (the commercial team, since Aug 2026).
+// Bookings there are kept only for clients who also have a booking in the brand's own location,
+// and only to see the move: they never count as the brand's visits (docs/churn-v2.md).
 export const KPI_BRANDS = [
-  { key: 'urbanmop', name: 'UrbanMop', detail: 'Ottawa Residential', locations: /^ottawa$/i, complaintBrand: 'residential', googleExport: 'google-reviews-urbanmop.json', googleLocation: /ottawa/i, googlePlaceQuery: 'UrbanMop Cleaning Services Ottawa', syftReport: /(urban ?mop|um canada).*(management|monthly|syft) report/i, syftNotReport: /luxo|clean ?bee|\b(urban ?mop|um) us\b/i, syftEntity: /urban ?mop|um canada/i, syftQuery: 'from:indep.so has:attachment filename:pdf ("Management Report" OR "Management Reports" OR "Monthly Report") newer_than:1100d', syftScope: 'Whole company (UM Canada: Residential and Commercial)', kpis: ['ocr', 'churn', 'churn_service', 'churn_prepaid', 'churn_payg', 'first_visit', 'fulfilment', 'complaints', 'reviews', 'reactivations', 'billing'] },
+  { key: 'urbanmop', name: 'UrbanMop', detail: 'Ottawa Residential', locations: /^ottawa$/i, transferLocations: /^commercial ottawa$/i, complaintBrand: 'residential', googleExport: 'google-reviews-urbanmop.json', googleLocation: /ottawa/i, googlePlaceQuery: 'UrbanMop Cleaning Services Ottawa', syftReport: /(urban ?mop|um canada).*(management|monthly|syft) report/i, syftNotReport: /luxo|clean ?bee|\b(urban ?mop|um) us\b/i, syftEntity: /urban ?mop|um canada/i, syftQuery: 'from:indep.so has:attachment filename:pdf ("Management Report" OR "Management Reports" OR "Monthly Report") newer_than:1100d', syftScope: 'Whole company (UM Canada: Residential and Commercial)', kpis: ['ocr', 'churn', 'churn_service', 'churn_prepaid', 'churn_payg', 'first_visit', 'fulfilment', 'complaints', 'reviews', 'reactivations', 'billing'] },
   // { key: 'cleanbee', name: 'Clean Bee', detail: 'Spokane', kpis: ['ocr', 'churn', 'complaints', 'reviews', 'billing'] },
 ];
 
@@ -79,14 +83,34 @@ export const KPI_RULES = {
     { max: Infinity, label: 'High', tone: 'critical' },
   ],
   // Churn targets, judged on the last 12 months (the card's status compares that figure with the
-  // target). `max`: a fixed target. `below` + `baselineMonth`: the last 12 months ending at that
-  // month, less `below` percentage points (fixed once worked out; move baselineMonth to reset it).
+  // target). `max`: a fixed target. (`below` + `baselineMonth` still works: the last 12 months
+  // ending at that month, less `below` percentage points.)
+  // Fixed for 2027 (owner's decision, Dec 21, 2026). `northStar` is where Total churn should get to.
   churnTargets: {
-    churn: { below: 1, baselineMonth: '2026-11' },
-    churn_service: { below: 1, baselineMonth: '2026-11' },
-    churn_prepaid: { max: 4.5 },
-    churn_payg: { max: 10 },
+    churn: { max: 7.5, note: 'Fixed target for 2027', northStar: '5–6%' },
+    churn_service: { max: 7.2, note: 'Fixed target for 2027' },
+    churn_prepaid: { max: 4.5, note: 'Fixed target for 2027' },
+    churn_payg: { max: 10, note: 'Fixed target for 2027' },
   },
+  // Reason families on Service churn: what kind of loss it was. Unknown stays on its own line.
+  reasonFamilies: [
+    { key: 'service', label: 'Service', reasons: ['quality_cleaner', 'scheduling', 'policy', 'switched_provider'] },
+    { key: 'value', label: 'Value', reasons: ['price_budget', 'pause_no_need', 'signup_mismatch', 'switched_one_time', 'plan_ended'] },
+    { key: 'outside', label: 'Outside our control', reasons: ['moved', 'nonpayment'] },
+    { key: 'unknown', label: 'Unknown', reasons: ['unknown'] },
+  ],
+  // The churn rule set the figures are worked out under, kept on each dated copy (kpi_month_figures).
+  // 1 = Phase 7 (Dec 2026). 2 = moved to Commercial is not churn; switched to one-time is its own loss.
+  churnRulesVersion: 2,
+  // A client whose visits move to a transfer location (the commercial team) leaves the base as
+  // "Moved to Commercial", like "Moved to LuxoClean": not a loss.
+  commercialTransfers: true,
+  // A recurring client whose latest completed clean is a one-time booking, with no recurring visit
+  // still on after it, is lost on that clean's day: "Switched to one-time".
+  switchedOneTime: true,
+  // Cohorts (docs/churn-v2.md): clients who started on or after this day (the data starts a month before).
+  cohortFrom: '2024-02-01',
+  cohortMonths: [1, 3, 6, 12, 24],
   // Service churn (reasons in churn-reason-rules.js). Adjust the starting base: never-served
   // clients come out of the starting count as well as the events. The tile shows both rates.
   serviceChurnAdjustBase: true,
@@ -148,3 +172,6 @@ export const KPI_SOURCES = {
 // The same rules with the churn tiles on the new definitions (KPI_CHURN_MODEL=new). One object, so
 // the per-dataset churn timeline is built once for it.
 export const KPI_RULES_NEW = { ...KPI_RULES, churnModel: 'new' };
+// The new definitions as they were before Dec 21, 2026 (rule set 1): no moves to Commercial, no
+// "switched to one-time". Only used to keep a dated copy of every month under those rules.
+export const KPI_RULES_V1 = { ...KPI_RULES_NEW, churnRulesVersion: 1, commercialTransfers: false, switchedOneTime: false };
