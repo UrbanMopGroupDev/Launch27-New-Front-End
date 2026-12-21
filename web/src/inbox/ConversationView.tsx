@@ -17,6 +17,7 @@ import { isFirstText, textOpener } from './opener';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 import { HeldMessage } from './HeldMessage';
 import { MentionText, useMentionPicker, useMentionTeam } from './MentionPicker';
+import { NoticeCaller } from './NumberPeople';
 import { UNSENT_EVENT, isHeld, noteServerTime } from './heldSend';
 
 export interface ComposerHandle {
@@ -95,6 +96,8 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
                 : <> · <SubjectField subject={c.subject} busy={act.isPending} onSave={(subject) => act.mutate(() => inbox.patch(c.id, { subject }))} /></>}
             </div>
           )}
+          {/* A phone system notice ("New Call from … (613) 555-0142"): who that number is, when someone is saved under it. */}
+          {!min && <NoticeCaller conversation={c} />}
         </div>
         {!min && (
           <div className="conv-state">

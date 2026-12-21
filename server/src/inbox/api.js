@@ -16,7 +16,7 @@ import { lintRules, route } from './routing.js';
 import { DISPOSITIONS, OUR_IDENTITIES, UM } from './seed.js';
 import * as handoff from './handoff.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
-import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
+import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel, phoneSearchDigits } from './normalize.js';
 import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
@@ -319,7 +319,16 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     if (text) {
       params.push(`%${text}%`);
       const n = `$${params.length}`;
-      where.push(`(co.name ILIKE ${n} OR c.their_identity ILIKE ${n} OR c.subject ILIKE ${n} OR c.last_preview ILIKE ${n})`);
+      // A phone number in any format also finds the texts and calls with that number (kept as
+      // +1613…) and the notices that name it in the subject ("New Call from … (613) 555-0142").
+      const digits = phoneSearchDigits(text);
+      let byNumber = '';
+      if (digits) {
+        params.push(`%${digits}%`);
+        const d = `$${params.length}`;
+        byNumber = ` OR c.their_identity LIKE ${d} OR regexp_replace(COALESCE(c.subject, ''), '\\D', '', 'g') LIKE ${d}`;
+      }
+      where.push(`(co.name ILIKE ${n} OR c.their_identity ILIKE ${n} OR c.subject ILIKE ${n} OR c.last_preview ILIKE ${n}${byNumber})`);
     }
     params.push(Math.min(Number(limit) || 100, 500));
     const rows = await many(

@@ -2985,3 +2985,11 @@ body.ws-resizing iframe { pointer-events: none; }
 .mention-telling { color: #92400e; padding: 2px 14px 0; }
 .note-editor .mention-telling { padding: 4px 0 0; }
 .mention { background: #fde68a; color: #78350f; border-radius: 4px; padding: 0 3px; font-weight: 600; }
+
+/* Inbox search by phone number: the saved person above the conversations; the caller's name on a phone notice. */
+.ws-number { margin: 8px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #f1f5fd; display: flex; flex-direction: column; gap: 4px; }
+.ws-number-title { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); font-weight: 600; }
+.ws-number-person { display: flex; align-items: baseline; gap: 4px; color: var(--text); text-decoration: none; padding: 2px 0; }
+.ws-number-person:hover b { text-decoration: underline; }
+.ws-number-open { margin-left: auto; font-size: 12px; color: var(--accent, #0b6b83); white-space: nowrap; }
+.notice-caller { margin-top: 2px; }
