@@ -38,6 +38,7 @@ import { QuotesPage, TeamPaymentsPage } from './pages/Lists';
 import { QuoteDetailPage } from './pages/QuoteDetail';
 import { ApiCatalogPage } from './pages/ApiCatalog';
 import { InboxPage } from './pages/Inbox';
+import { ScorecardPage } from './pages/Scorecard';
 import { ContactPage, InboxSettingsPage, SimulatorPage, SupervisorPage, CleanerRedirectPage } from './pages/SupportPages';
 import { ContactsPage } from './pages/Contacts';
 import { GoogleReviewsPage } from './pages/GoogleReviews';
@@ -71,6 +72,7 @@ export function App() {
         <Route path="contacts/:id" element={<ContactPage />} />
         <Route path="google-reviews" element={<GoogleReviewsPage />} />
         <Route path="supervisor" element={<SupervisorPage />} />
+        <Route path="scorecard" element={<ScorecardPage />} />
         <Route path="inbox-simulator" element={<SimulatorPage />} />
         <Route path="inbox-settings" element={<InboxSettingsPage />} />
         <Route path="dispatch" element={<DispatchPage />} />

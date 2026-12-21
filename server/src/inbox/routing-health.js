@@ -2,7 +2,7 @@
 // and who could receive work from which queue. Read-only. Used by the Supervisor page and by
 // the stall alert in the worker (docs/kustomer-routing.md › When nothing is being assigned).
 
-import { getSettings, limitFor } from './workforce.js';
+import { HAS_CONTENT, getSettings, limitFor } from './workforce.js';
 
 const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
@@ -22,7 +22,7 @@ export async function routingHealth(q) {
   const people = await many(
     q,
     `SELECT u.id, u.name, u.email, u.presence, u.active, u.capacity, s.name AS status,
-            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS load,
+            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open' AND ${HAS_CONTENT}) AS load,
             COALESCE((SELECT json_agg(DISTINCT a.queue_id) FROM queue_agents a WHERE a.user_id = u.id), '[]') AS queue_ids
      FROM users u LEFT JOIN agent_statuses s ON s.id = u.status_id
      WHERE u.active ORDER BY u.name NULLS LAST, u.email`,
@@ -51,7 +51,7 @@ export async function routingHealth(q) {
                FROM messages m WHERE m.conversation_id = c.id AND m.kind = 'event' AND m.meta->>'type' = 'assigned'
                ORDER BY m.id DESC LIMIT 1) AS returned_by
      FROM conversations c
-     WHERE c.status = 'open' AND c.owner_id IS NULL AND c.merged_into_id IS NULL
+     WHERE c.status = 'open' AND c.owner_id IS NULL AND ${HAS_CONTENT}
      ORDER BY c.priority DESC, c.sla_due_at ASC NULLS LAST, c.created_at ASC`,
   );
 
@@ -126,7 +126,7 @@ export async function checkStall(q, { now = new Date(), supervisors, log, lastAl
     await many(
       q,
       `SELECT count(*)::int AS n FROM conversations c
-       WHERE c.status = 'open' AND c.owner_id IS NULL AND c.merged_into_id IS NULL
+       WHERE c.status = 'open' AND c.owner_id IS NULL AND ${HAS_CONTENT}
          AND COALESCE(c.awaiting_reply_since, c.created_at) <= $1::timestamptz - make_interval(mins => $2::int)`,
       [now, minutes],
     )
