@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ContactConversation, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, optionsAZ, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { l27 } from '../api';
 import type { Booking } from '../types';
@@ -1452,7 +1452,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
 // person), never with what was picked on another ticket. The one exception is a run of the same
 // kind of close, such as cleaner availability changes: the last who / reason / outcome are filled
 // in and say so. Otherwise "Same as your last" fills them in on request. Notes and cancellation
-// reasons always start empty.
+// reasons always start empty. Reason and Outcome are listed A to Z, "Other" last; Who keeps its order.
 export function DonePanel({ roles, meta, busy, onCancel, onSave }: { roles: string[]; meta: { audience: string[]; reason: string[]; outcome: string[]; cancellationReasons: string[] }; busy: boolean; onCancel: () => void; onSave: (d: Disposition) => void }) {
   const me = useInboxMe();
   const userId = me.data?.id;
@@ -1483,8 +1483,8 @@ export function DonePanel({ roles, meta, busy, onCancel, onSave }: { roles: stri
       )}
       <div className="grid-3">
         <label>Who<select value={d.audience || ''} onChange={set('audience')}><option value="">Pick…</option>{meta.audience.map((x) => <option key={x}>{x}</option>)}</select></label>
-        <label>Reason<select value={d.reason || ''} onChange={set('reason')}><option value="">Pick…</option>{meta.reason.map((x) => <option key={x}>{x}</option>)}</select></label>
-        <label>Outcome<select value={d.outcome || ''} onChange={set('outcome')}><option value="">Pick…</option>{meta.outcome.map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Reason<select value={d.reason || ''} onChange={set('reason')}><option value="">Pick…</option>{optionsAZ(meta.reason).map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Outcome<select value={d.outcome || ''} onChange={set('outcome')}><option value="">Pick…</option>{optionsAZ(meta.outcome).map((x) => <option key={x}>{x}</option>)}</select></label>
       </div>
       {d.reason === 'Cancellation' && (
         <label>Cancellation reason (required)<select required value={d.cancellation_reason || ''} onChange={set('cancellation_reason')}><option value="">Pick…</option>{meta.cancellationReasons.map((x) => <option key={x}>{x}</option>)}</select></label>
