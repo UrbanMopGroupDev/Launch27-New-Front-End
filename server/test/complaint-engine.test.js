@@ -109,7 +109,9 @@ describe('Complaint engine demo', () => {
     const msg = (await db.query("SELECT direction, channel, to_addr, from_addr, subject, body, delivery_state FROM messages WHERE direction = 'out'")).rows;
     assert.equal(msg.length, 1);
     assert.deepEqual([msg[0].channel, msg[0].to_addr, msg[0].from_addr, msg[0].subject, msg[0].delivery_state], ['email', 'ada.example@example.com', 'customersuccess@urbanmop.ca', 'Re: Cleaner was almost an hour late', 'sandbox']);
-    assert.match(msg[0].body, /^Hi Ada,[\s\S]*Sincerely,\n\nAna Agent\nUrbanMop$/, 'the agent\'s signature is added');
+    // It goes out like any reply from the Inbox, so it ends with the team signature (the sender's name on top).
+    assert.match(msg[0].body, /^Hi Ada,[\s\S]*Sincerely,\n\nAna Agent\nCustomer Service Rep\n/, 'the team signature is added, with the agent\'s name');
+    assert.match(msg[0].body, /Get It Now \(https:\/\/share\.urbanmop\.ca\/email-signature\)$/, 'down to the team signature\'s last line, as in the Inbox (email.test.js)');
     const { record, comments } = await tracker.get(id);
     assert.equal(record.status, 'Awaiting client response');
     assert.match(record.proposed_solution, /^Apology: email sent/);
