@@ -3005,3 +3005,7 @@ body.ws-resizing iframe { pointer-events: none; }
 
 /* Teams search: a cleaner found outside this business (Commercial), listed last. */
 tr.other-brand td { background: #f6f7fd; }
+
+/* Cleaner reports 2.0: Active / Inactive / All, and former cleaners with no visits in the dates picked. */
+.rep-who .seg-btn { padding: 6px 12px; font-size: 13px; }
+tr.rep-novisits td { background: #fafafa; }
