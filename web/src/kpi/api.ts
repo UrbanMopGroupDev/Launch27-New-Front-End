@@ -54,6 +54,8 @@ export interface Tile {
   lock?: { preliminary: boolean; date: string };
   /** Today's call list, whatever month is selected, with its rule. */
   at_risk?: { n: number; label: string; rule: string; link: DrillLink };
+  /** Lost clients with no usable cancellation reason: for the team to fill in. */
+  missing_reasons?: { n: number; of: number; label: string; summary: string; text: string; link: DrillLink; fix: { label: string; href: string } };
   /** Total churn: the cohort page is linked from this card. */
   cohorts?: boolean;
   as_reported?: AsReported;

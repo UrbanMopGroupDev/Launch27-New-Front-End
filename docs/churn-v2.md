@@ -122,6 +122,11 @@ Launch27 syncs; older rows without it are kept unless the client is institutiona
   Quality or cleaner, Scheduling or availability, Policy, Switched to another provider. **Value** =
   Price or budget, Pause or no longer needed, Sign-up mismatch, Switched to one-time, Plan not
   renewed. **Outside our control** = Moved, Non-payment. **Unknown** on its own line.
+- **Reason not filled in** (owner's decision, Dec 21, 2026): the Service churn card always shows how
+  many of the period's lost clients (served or not) have no usable reason: none at all, or one too
+  vague to sort. The number opens those clients; the line links to Needs a reason, where the team
+  picks it. An Unknown or a Pause is never turned into "Switched to one-time" unless the client really
+  has a one-time clean or booking after stopping the plan.
 - **Bridge**: clients at the start + new + back + back from Commercial − lost − to LuxoClean − to
   Commercial = clients at the end; the end is the next month's start.
 - **Targets** (fixed for 2027, `rules.churnTargets`): Total 7.5%, Service 7.2%, Prepaid 4.5%,
@@ -181,14 +186,18 @@ KPI scorecard › Total churn › **Cohorts** (`/reports/kpi/cohorts`, `server/s
 new recurring clients stay, on the same client timeline as the churn cards.
 
 - **Who:** clients whose first activation is "new" on or after `rules.cohortFrom` (Feb 1, 2024).
-- **Followed until** their first loss (a later return does not bring them back into the cohort). A
-  client who moved to LuxoClean or to Commercial stops being followed on the day they moved.
-- **By number of cleans** (N = 0, 1, 2 … 24; cleans completed from the day they started): reached N,
-  left after exactly N (N = 0 is "before the first clean"), share leaving at that step (left ÷ reached),
-  and share still a client: each step's share staying, multiplied, so a client who has not had that many
-  cleans yet (or moved) is not counted as lost. A line chart shows "still a client" by cleans.
+- **Followed until** their first loss (a later return does not bring them back into the cohort).
+- **Still with us, on any team** (owner's decision, Dec 21, 2026): a client whose visits moved to
+  LuxoClean or to Commercial counts as still with us, in every table and list, and is never a loss
+  here. If they come back to residential and are lost later, that loss counts. The page does not see
+  whether a client stopped with the other team after moving.
+- **By number of cleans** (N = 0, 1, 2 … 24; residential cleans completed from the day they started):
+  reached N, left after exactly N (N = 0 is "before the first clean"), % who left at that step
+  (left ÷ reached), and % still with us: the percentage who stayed at each step so far, multiplied
+  together, so a client who has not had that many cleans yet (or carries on with another team) is not
+  counted as lost. A line chart shows "% still with us" by cleans.
 - **By start month:** one row per start month; columns 1, 3, 6, 12 and 24 months
-  (`rules.cohortMonths`): of the clients followed to that point, the share still a client. Empty where
+  (`rules.cohortMonths`): of the clients old enough, the percentage still with us. Empty where
   the start month's last day is not yet that many months back. "All start months" adds up the months
   old enough for the column.
 - **Splits:** plan at start (prepaid / pay-as-you-go) and start year.

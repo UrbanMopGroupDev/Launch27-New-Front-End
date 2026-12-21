@@ -30,7 +30,7 @@ export function KpiCohortsPage() {
           <h1>Cohorts <span className="muted">· how long new clients stay</span></h1>
           {d && (
             <p className="muted">
-              Recurring clients who started on or after {dayText(d.from)}, as of {dayText(d.today)}. Each client is followed until the first time they are lost. A client who moved to LuxoClean or to the commercial team stops being followed on the day they moved.
+              Recurring clients who started on or after {dayText(d.from)}, as of {dayText(d.today)}. Each client is followed until the first time they are lost. A client whose visits moved to LuxoClean or to the commercial team is still with us, and counts that way here.
               {d.synthetic && <span className="sc-synthetic"> Synthetic data: not real numbers</span>}
             </p>
           )}
@@ -61,8 +61,8 @@ export function KpiCohortsPage() {
             ))}
           </section>
           <section className="card co-card">
-            <h2>Still a client, by number of cleans</h2>
-            <p className="small muted">Of the clients who started, the share not lost by each clean. Clients who have not had that many cleans yet, or who moved to another team, do not count as lost.</p>
+            <h2>Still with us, by number of cleans</h2>
+            <p className="small muted">Of the clients who started, the percentage not lost by each residential clean. Clients who have not had that many cleans yet, or who carry on with LuxoClean or the commercial team, do not count as lost.</p>
             <CleansChart segments={inSplit} />
           </section>
           {inSplit.length > 1 && (
@@ -73,12 +73,12 @@ export function KpiCohortsPage() {
           <section className="card co-card">
             <h2>By number of cleans <span className="muted small">· {seg.label}</span></h2>
             <p className="small muted">
-              <Cell v={n(seg.clients)} onOpen={() => setCell({ segment: seg.key, table: 'all' })} label={`${seg.label}: everyone`} /> clients: {n(seg.still)} still a client, {n(seg.left)} lost, {n(seg.moved)} moved to another team. Click any number for its clients.
+              <Cell v={n(seg.clients)} onOpen={() => setCell({ segment: seg.key, table: 'all' })} label={`${seg.label}: everyone`} /> clients: {n(seg.still)} still with us{seg.moved > 0 ? ` (${n(seg.moved)} of them now with LuxoClean or the commercial team)` : ''}, {n(seg.left)} lost. Click any number for its clients.
             </p>
             <div className="table-wrap co-table-narrow">
               <table className="co-table">
                 <thead>
-                  <tr><th scope="col">Step</th><th scope="col" className="sc-num" title="Clients who had at least this many cleans">Reached</th><th scope="col" className="sc-num" title="Lost with exactly this many cleans">Left at this step</th><th scope="col" className="sc-num" title="Left at this step ÷ reached">Share leaving</th><th scope="col" className="sc-num" title="Each step's share staying, multiplied">Still a client</th></tr>
+                  <tr><th scope="col">Step</th><th scope="col" className="sc-num" title="Clients who had at least this many cleans">Reached</th><th scope="col" className="sc-num" title="Lost with exactly this many cleans">Left at this step</th><th scope="col" className="sc-num" title="Left at this step ÷ reached">% who left</th><th scope="col" className="sc-num" title="The percentage who stayed at each step so far, multiplied together">% still with us</th></tr>
                 </thead>
                 <tbody>
                   {seg.by_cleans.map((r) => (
@@ -96,7 +96,7 @@ export function KpiCohortsPage() {
           </section>
           <section className="card co-card">
             <h2>By start month <span className="muted small">· {seg.label}</span></h2>
-            <p className="small muted">Share still a client 1, 3, 6, 12 and 24 months after starting, with the clients behind it. Empty where the start month is too recent. Clients who moved to another team before that point are not followed.</p>
+            <p className="small muted">The percentage still with us 1, 3, 6, 12 and 24 months after starting, with the clients behind it. Empty where the start month is too recent. A client whose visits moved to LuxoClean or the commercial team counts as still with us.</p>
             <div className="table-wrap">
               <table className="co-table">
                 <thead>
@@ -151,7 +151,7 @@ function ClientsPanel({ cell, onClose }: { cell: CohortCell; onClose: () => void
   );
 }
 
-// ---------- chart: share still a client by number of cleans, one line per group ----------
+// ---------- chart: % still with us by number of cleans, one line per group ----------
 const W = 760, H = 280, L = 44, R = 150, T = 14, B = 34;
 function CleansChart({ segments }: { segments: CohortSegment[] }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -180,7 +180,7 @@ function CleansChart({ segments }: { segments: CohortSegment[] }) {
           {series.map((s, i) => <span key={s.key}><i style={{ background: `var(--series-${i + 1})` }} />{s.label}</span>)}
         </div>
       )}
-      <svg ref={ref} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Share still a client by number of cleans. ${series.map((s) => `${s.label}: ${s.by_cleans.filter((r) => [1, 5, 10].includes(r.n)).map((r) => `${r.still_pct.toFixed(0)}% after ${r.n}`).join(', ')}`).join('. ')}`} onMouseMove={move} onMouseLeave={() => setHover(null)} onTouchStart={move} onTouchMove={move}>
+      <svg ref={ref} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Percentage still with us by number of cleans. ${series.map((s) => `${s.label}: ${s.by_cleans.filter((r) => [1, 5, 10].includes(r.n)).map((r) => `${r.still_pct.toFixed(0)}% after ${r.n}`).join(', ')}`).join('. ')}`} onMouseMove={move} onMouseLeave={() => setHover(null)} onTouchStart={move} onTouchMove={move}>
         {ticks.map((v) => <g key={v}><line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className="sc-grid" /><text x={L - 6} y={y(v) + 3} textAnchor="end" className="sc-axis">{v}%</text></g>)}
         {xTicks.map((i) => <text key={i} x={x(i)} y={H - 16} textAnchor="middle" className="sc-axis">{i}</text>)}
         <text x={(L + W - R) / 2} y={H - 3} textAnchor="middle" className="sc-axis">Completed cleans</text>
@@ -201,7 +201,7 @@ function CleansChart({ segments }: { segments: CohortSegment[] }) {
       {hover != null && (
         <div className="sc-tip co-tip" style={{ left: `${(x(hover) / W) * 100}%` }} data-side={hover > maxN / 2 ? 'left' : 'right'}>
           <b>{hover === 0 ? 'Before the first clean' : `After clean ${hover}`}</b>
-          {series.map((s, i) => { const r = at(s, hover); return <span key={s.key}><i style={{ background: `var(--series-${i + 1})` }} />{s.label}: {r ? `${r.still_pct.toFixed(1)}% still a client · ${n(r.left)} of ${n(r.reached)} left here` : 'no clients this far'}</span>; })}
+          {series.map((s, i) => { const r = at(s, hover); return <span key={s.key}><i style={{ background: `var(--series-${i + 1})` }} />{s.label}: {r ? `${r.still_pct.toFixed(1)}% still with us · ${n(r.left)} of ${n(r.reached)} left here` : 'no clients this far'}</span>; })}
         </div>
       )}
     </div>
