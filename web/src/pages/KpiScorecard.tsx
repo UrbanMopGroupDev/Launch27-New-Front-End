@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { kpiApi, type Drill, type DrillChip, type DrillRow, type Kpi, type ManualReviews, type Mode, type Query, type Reference, type Scorecard, type Tile, type Tone, type TrendPoint } from '../kpi/api';
+import { kpiApi, type DetailItem, type Drill, type DrillChip, type DrillLink, type DrillRow, type Kpi, type ManualReviews, type Mode, type Query, type Reference, type Scorecard, type TableCell, type Tile, type Tone, type TrendPoint } from '../kpi/api';
 
 const fmtValue = (t: { unit: Tile['unit'] }, v: number) => (t.unit === 'pct' ? `${v.toFixed(1)}%` : t.unit === 'per100' ? v.toFixed(2) : v.toLocaleString('en-CA'));
 const signed = (v: number, digits: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}`;
@@ -19,13 +19,24 @@ const longMonth = (m: string) => new Date(`${m}-15T12:00:00Z`).toLocaleDateStrin
 const UNIT_NOTE: Record<string, string> = { per100: 'per 100 visits', count: 'new this period' };
 const unitNote = (t: Tile) => (t.kpi === 'reactivations' ? 'clients came back' : t.unit ? UNIT_NOTE[t.unit] : undefined);
 const TONE_ICON: Record<Tone, string> = { good: '●', warning: '⚠', critical: '🔴', neutral: '' };
+const dayText = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+// What a number on a tile opens: a drill, optionally on one tab, narrowed to the rows it counts.
+export interface DrillTarget extends DrillLink { label?: string }
+type OpenDrill = (target: DrillTarget) => void;
+/** A number that opens the rows it counts. */
+function Num({ n, link, label, onOpen }: { n: number | string; link?: DrillLink; label: string; onOpen: OpenDrill }) {
+  const text = typeof n === 'number' ? n.toLocaleString('en-CA') : n;
+  return link ? <button className="link sc-numlink" title={`Open the list: ${label}`} onClick={() => onOpen({ ...link, label })}>{text}</button> : <>{text}</>;
+}
 
 export function KpiScorecardPage() {
   const [brand, setBrand] = useState<string | null>(null);
   const [month, setMonth] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('month');
   const [outage, setOutage] = useState<string | null>(null);
-  const [drill, setDrill] = useState<string | null>(null);
+  const [drill, setDrill] = useState<DrillTarget | null>(null);
+  // As reported on: the selected month's figures as they were stored on or before this date.
+  const [asOf, setAsOf] = useState('');
   // Trends: the last 12 months, or every month since the dashboard starts (January 2024).
   const [trendAll, setTrendAll] = useState(false);
   // Summary for a quick read; Detailed opens every tile's breakdown. Remembered per browser.
@@ -34,8 +45,8 @@ export function KpiScorecardPage() {
   // Custom dates: the request goes out once both dates are set and in order.
   const [range, setRange] = useState<{ from: string; to: string }>({ from: '', to: '' });
   const rangeReady = mode !== 'range' || (!!range.from && !!range.to && range.from <= range.to);
-  const query: Query = { brand, month, mode, outage, from: range.from, to: range.to, trend: trendAll ? 'all' : null };
-  const q = useQuery({ queryKey: ['kpi', 'scorecard', brand, month, mode, outage, mode === 'range' ? range.from : '', mode === 'range' ? range.to : '', trendAll], queryFn: () => kpiApi.scorecard(query), retry: false, placeholderData: (p) => p, enabled: rangeReady, refetchInterval: (x) => (x.state.data?.refresh.running ? 20_000 : false) });
+  const query: Query = { brand, month, mode, outage, from: range.from, to: range.to, trend: trendAll ? 'all' : null, as_of: asOf || null };
+  const q = useQuery({ queryKey: ['kpi', 'scorecard', brand, month, mode, outage, mode === 'range' ? range.from : '', mode === 'range' ? range.to : '', trendAll, asOf], queryFn: () => kpiApi.scorecard(query), retry: false, placeholderData: (p) => p, enabled: rangeReady, refetchInterval: (x) => (x.state.data?.refresh.running ? 20_000 : false) });
   const s = q.data;
   const lastDays = s && mode === 'range' && range.to === s.today ? LAST_DAYS.find((n) => range.from === daysBack(s.today, n)) || null : null;
   const stale = s ? s.sources.filter((x) => x.state === 'stale') : [];
@@ -90,6 +101,10 @@ export function KpiScorecardPage() {
                 </select>
               </label>
             )}
+            <label className="sc-month" title="Show the selected month's figures as they were stored on or before this date, beside today's">
+              <span className="small muted">As reported on</span>
+              <input type="date" value={asOf} min={s.first_day} max={s.today} onChange={(e) => setAsOf(e.target.value)} />
+            </label>
           </div>
         )}
       </header>
@@ -107,8 +122,11 @@ export function KpiScorecardPage() {
           ) : stale.length > 0 && (
             <p className="notice sc-fresh" role="status">{stale.map((x) => `${x.label} was last updated ${when(x.refreshed_at)}`).join(' · ')}. The figures below are as of then.</p>
           )}
+          {s.pending_full_pull && <p className="notice sc-fresh" role="status">Waiting for one full Launch27 refresh. Until it finishes, clients who moved to the commercial team are not in these figures yet (they can still show as lost).</p>}
+          {s.as_of && <AsReportedBar s={s} onClear={() => setAsOf('')} onPick={(m, d) => { setMode('month'); setMonth(m); setAsOf(d); }} />}
+          {!s.as_of && (s.reported_marks || []).length > 0 && <ReportedMarks s={s} onPick={(m, d) => { setMode('month'); setMonth(m); setAsOf(d); }} />}
           <section className="sc-tiles" aria-label="KPIs">
-            {s.tiles.map((t) => <TileCard key={t.kpi} tile={t} detailed={view === 'detailed'} onDrill={setDrill} canHistory={mode === 'month' && s.month < s.today.slice(0, 7)} />)}
+            {s.tiles.map((t) => <TileCard key={t.kpi} tile={t} detailed={view === 'detailed'} onDrill={setDrill} canHistory={mode === 'month' && s.month < s.today.slice(0, 7)} asOf={s.as_of?.applied ? s.as_of.label : null} />)}
           </section>
           <section aria-label="Trends">
             <div className="sc-section-row">
@@ -125,7 +143,7 @@ export function KpiScorecardPage() {
           <SourcesCard s={s} outage={outage} setOutage={setOutage} />
         </>
       )}
-      {s && drill && <DrillPanel query={{ ...query, brand: s.brand.key, month: mode === 'range' ? null : s.month }} kpi={drill} onClose={() => setDrill(null)} />}
+      {s && drill && <DrillPanel query={{ ...query, brand: s.brand.key, month: mode === 'range' ? null : s.month, as_of: null }} target={drill} onClose={() => setDrill(null)} />}
     </div>
   );
 }
@@ -133,7 +151,7 @@ export function KpiScorecardPage() {
 // ---------- tile ----------
 // Summary (the default): the number, its status, the change, Target and Last 12 months.
 // "Details" (or the page's Detailed view) adds the breakdown; "View rows" goes to the bookings.
-function TileCard({ tile: t, detailed, onDrill, canHistory }: { tile: Tile; detailed: boolean; onDrill: (kpi: string) => void; canHistory: boolean }) {
+function TileCard({ tile: t, detailed, onDrill, canHistory, asOf }: { tile: Tile; detailed: boolean; onDrill: OpenDrill; canHistory: boolean; asOf: string | null }) {
   const [info, setInfo] = useState(false);
   const [open, setOpen] = useState(false);
   const live = t.state === 'ok';
@@ -164,19 +182,52 @@ function TileCard({ tile: t, detailed, onDrill, canHistory }: { tile: Tile; deta
               </>
             ) : <span className="muted">No earlier period to compare</span>}
           </div>
+          {asOf && t.as_reported && (
+            <p className="sc-reported">
+              {t.as_reported.none ? <>No copy stored on or before {asOf}</> : (
+                <>
+                  <b>As reported {asOf}: {t.as_reported.text}</b>
+                  {t.as_reported.num != null && t.as_reported.den != null && <> ({t.as_reported.num.toLocaleString('en-CA')} of {t.as_reported.den.toLocaleString('en-CA')})</>}
+                  {t.as_reported.old_rules && <span className="sc-oldrules">old rules</span>}
+                  <span className="muted"> · today: {fmtValue(t, t.value)}{t.as_reported.value != null && Math.abs(t.as_reported.value - t.value) >= 0.05 ? ` (${signed(t.value - t.as_reported.value, t.unit === 'per100' ? 2 : t.unit === 'count' ? 0 : 1)}${t.unit === 'pct' ? ' pp' : ''} since)` : ' (no change)'}</span>
+                </>
+              )}
+            </p>
+          )}
           <dl className="sc-refs">
-            <div><dt>Target</dt><dd>{t.target || <span className="muted">Not set</span>}</dd></div>
+            <div>
+              <dt>Target</dt>
+              <dd>{t.target || <span className="muted">Not set</span>}</dd>
+              {t.target_note && <dd className="sc-ref-note">{t.target_note}</dd>}
+              {t.north_star && <dd className="sc-ref-note">North star: {t.north_star}</dd>}
+            </div>
             <div><dt>Last 12 months</dt><dd>{t.last12 || <span className="muted">—</span>}</dd></div>
           </dl>
-          {t.bridge && <Bridge b={t.bridge} />}
+          {t.bridge && <Bridge b={t.bridge} onOpen={onDrill} />}
+          {t.at_risk && (
+            <p className="sc-atrisk">
+              <b>{t.at_risk.label}: <Num n={t.at_risk.n} link={t.at_risk.link} label={t.at_risk.label} onOpen={onDrill} /> client{t.at_risk.n === 1 ? '' : 's'}</b>
+              <span className="small muted">{t.at_risk.rule}</span>
+            </p>
+          )}
+          {t.missing_reasons && (
+            <p className="sc-atrisk sc-missing">
+              <b>{t.missing_reasons.label}: <Num n={t.missing_reasons.n} link={t.missing_reasons.link} label={t.missing_reasons.label} onOpen={onDrill} /> {t.missing_reasons.summary}</b>
+              <span className="small muted">{t.missing_reasons.text} <Link className="link" to={t.missing_reasons.fix.href}>{t.missing_reasons.fix.label}</Link></span>
+            </p>
+          )}
           {t.badges.map((b) => <p key={b.text} className={`sc-badge sc-status-${b.tone}`}>{TONE_ICON[b.tone]} {b.text}</p>)}
           {more && (
             <div className="sc-more">
               <dl className="sc-details">
                 {t.details.map((d) => (
-                  <div key={d.label}>
+                  <div key={d.label} className={d.items && d.items.length > 1 ? 'sc-detail-items' : undefined}>
                     <dt>{d.label}</dt>
-                    <dd>{d.drill ? <button className="link" onClick={() => onDrill(d.drill!)}>{d.value} · view</button> : d.value}</dd>
+                    <dd>
+                      {d.items ? <Items items={d.items} name={d.label} onOpen={onDrill} />
+                        : d.link ? <button className="link sc-numlink" onClick={() => onDrill({ ...d.link!, label: d.label })}>{d.value}</button>
+                        : d.drill ? <button className="link" onClick={() => onDrill({ kpi: d.drill! })}>{d.value} · view</button> : d.value}
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -210,9 +261,9 @@ function TileCard({ tile: t, detailed, onDrill, canHistory }: { tile: Tile; deta
                     <thead><tr>{t.table.columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
                     <tbody>
                       {t.table.rows.map((r, i) => (
-                        <tr key={r[0]} className={t.table!.total_row && i === t.table!.rows.length - 1 ? 'sc-seg-total' : ''}>
-                          <th scope="row">{r[0]}</th>
-                          {r.slice(1).map((v, j) => <td key={j}>{v}</td>)}
+                        <tr key={cellText(r[0])} className={t.table!.total_row && i === t.table!.rows.length - 1 ? 'sc-seg-total' : ''}>
+                          <th scope="row">{cellText(r[0])}</th>
+                          {r.slice(1).map((v, j) => <td key={j}>{typeof v === 'string' ? v : <Num n={v.text} link={v.link} label={`${cellText(r[0])} · ${t.table!.columns[j + 1]}`} onOpen={onDrill} />}</td>)}
                         </tr>
                       ))}
                     </tbody>
@@ -222,14 +273,26 @@ function TileCard({ tile: t, detailed, onDrill, canHistory }: { tile: Tile; deta
               )}
               {t.reasons && t.reasons.items.length > 0 && (
                 <div className="sc-breakdown">
+                  {t.reasons.families && (
+                    <div className="sc-families" aria-label="Reason families">
+                      <span className="small muted">Reason families</span>
+                      {t.reasons.families.map((f) => (
+                        <div key={f.key} className="sc-family" title={f.key === 'unknown' ? 'No clear reason' : f.includes}>
+                          <span><b>{f.label}</b>{f.key !== 'unknown' && <i className="muted"> · {f.includes}</i>}</span>
+                          <span className="sc-num"><Num n={f.n} link={f.link} label={`Reason family: ${f.label}`} onOpen={onDrill} /></span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <span className="small muted">{t.reasons.title}</span>
                   {t.reasons.items.map((m) => (
                     <div key={m.key} className="sc-miss">
-                      <span>{m.label}{m.group !== 'dropoff' && <i className="muted"> · {m.group === 'service' ? 'service' : 'excluded'}</i>}</span>
+                      <span>{m.label}{m.group === 'excluded' && <i className="muted"> · not in Service churn</i>}</span>
                       <span className="sc-miss-bar"><span style={{ width: `${(m.n / Math.max(...t.reasons!.items.map((x) => x.n))) * 100}%` }} /></span>
-                      <span className="sc-num">{m.n}</span>
+                      <span className="sc-num"><Num n={m.n} link={m.link} label={m.label} onOpen={onDrill} /></span>
                     </div>
                   ))}
+                  {t.reasons.note && <p className="small muted">{t.reasons.note}</p>}
                 </div>
               )}
               {t.breakdown && t.breakdown.length > 0 && (
@@ -266,9 +329,10 @@ function TileCard({ tile: t, detailed, onDrill, canHistory }: { tile: Tile; deta
           <span className="small muted">{t.period} · {t.sources.map((x) => x.label).join(' + ')} · refreshed {when(t.refreshed_at)}{t.calculated_at && <> · calculated {when(t.calculated_at)}</>}</span>
           {live && (
             <span className="sc-foot-actions">
-              {canHistory && <button className="link" title="Every dated copy of this month's figure" onClick={() => onDrill(`history:${t.kpi}`)}>How it moved</button>}
+              {t.cohorts && <Link className="link" to="/reports/kpi/cohorts" title="How long new clients stay, by number of cleans and by start month">Cohorts</Link>}
+              {canHistory && <button className="link" title="Every dated copy of this month's figure" onClick={() => onDrill({ kpi: `history:${t.kpi}` })}>How it moved</button>}
               {!detailed && <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide details' : 'Details'}</button>}
-              <button className="link" onClick={() => onDrill(t.kpi)}>View rows</button>
+              <button className="link" onClick={() => onDrill({ kpi: t.kpi })}>View rows</button>
             </span>
           )}
         </footer>
@@ -277,21 +341,89 @@ function TileCard({ tile: t, detailed, onDrill, canHistory }: { tile: Tile; deta
   );
 }
 
+const cellText = (c: TableCell) => (typeof c === 'string' ? c : c.text);
+/** A detail line made of numbers that each open their rows: "29 lost · 420 clients during the month". */
+function Items({ items, name, onOpen }: { items: DetailItem[]; name: string; onOpen: OpenDrill }) {
+  return (
+    <>
+      {items.map((it, i) => (
+        <span key={i} className="sc-item">{i > 0 && <span className="muted"> · </span>}<Num n={it.n} link={it.link} label={it.label ? `${name}: ${it.label}` : name} onOpen={onOpen} />{it.label && <> {it.label}</>}</span>
+      ))}
+    </>
+  );
+}
+
 // Total churn, new rules: where the month's clients came from and went. The end must equal the
-// next month's start; the server adds a red badge when it does not.
-function Bridge({ b }: { b: NonNullable<Tile['bridge']> }) {
-  const n = (v: number) => v.toLocaleString('en-CA');
+// next month's start; the server adds a red badge when it does not. Each number opens its clients.
+function Bridge({ b, onOpen }: { b: NonNullable<Tile['bridge']>; onOpen: OpenDrill }) {
+  const step = (key: 'start' | 'new' | 'reactivated' | 'back_commercial' | 'lost' | 'transferred' | 'to_commercial' | 'end', sign: string, label: string) => (
+    <span>{sign}<b><Num n={b[key]} link={b.links?.[key]} label={`Client bridge: ${label}`} onOpen={onOpen} /></b><i>{label}</i></span>
+  );
   return (
     <div className={`sc-bridge${b.ok ? '' : ' sc-bridge-off'}`} aria-label="Client bridge">
-      <span><b>{n(b.start)}</b><i>start</i></span>
-      <span>+<b>{n(b.new)}</b><i>new</i></span>
-      <span>+<b>{n(b.reactivated)}</b><i>back</i></span>
-      <span>−<b>{n(b.lost)}</b><i>lost</i></span>
-      {b.transferred > 0 && <span>−<b>{n(b.transferred)}</b><i>to LuxoClean</i></span>}
-      <span>=<b>{n(b.end)}</b><i>end</i></span>
-      {b.next_month && <span className={b.ok ? 'sc-status-good' : 'sc-status-critical'} title={b.ok ? `The end equals ${longMonth(b.next_month)}'s start` : `${longMonth(b.next_month)} starts with ${b.next_start}`}>{b.ok ? '✓' : '≠'}<b>{n(b.next_start ?? 0)}</b><i>{shortMonth(b.next_month)} start</i></span>}
+      {step('start', '', 'start')}
+      {step('new', '+', 'new')}
+      {step('reactivated', '+', 'back')}
+      {step('back_commercial', '+', 'back from Commercial')}
+      {step('lost', '−', 'lost')}
+      {step('transferred', '−', 'to LuxoClean')}
+      {step('to_commercial', '−', 'to Commercial')}
+      {step('end', '=', 'end')}
+      {b.next_month && <span className={b.ok ? 'sc-status-good' : 'sc-status-critical'} title={b.ok ? `The end equals ${longMonth(b.next_month)}'s start` : `${longMonth(b.next_month)} starts with ${b.next_start}`}>{b.ok ? '✓' : '≠'}<b>{(b.next_start ?? 0).toLocaleString('en-CA')}</b><i>{shortMonth(b.next_month)} start</i></span>}
     </div>
   );
+}
+
+// ---------- as reported: the month's figures as stored on a date, and the copies marked as reported ----------
+function AsReportedBar({ s, onClear, onPick }: { s: Scorecard; onClear: () => void; onPick: (month: string, asOf: string) => void }) {
+  const queryClient = useQueryClient();
+  const a = s.as_of!;
+  const [label, setLabel] = useState('');
+  const done = () => { setLabel(''); queryClient.invalidateQueries({ queryKey: ['kpi'] }); };
+  const mark = useMutation({ mutationFn: () => kpiApi.markReported(s.brand.key, a.month, a.date, label.trim()), onSuccess: done });
+  const here = (s.reported_marks || []).find((m) => m.month === a.month && m.as_of === a.date);
+  return (
+    <section className="notice sc-asof" role="status">
+      <p>
+        {a.applied
+          ? <><b>{a.month_label} as reported on {a.label}</b>{here && <> · {here.label}</>}. Each card shows the figure stored on or before that date, beside today's. Lists and trends are today's.</>
+          : <><b>As reported on {a.label}</b> works for a single month. Pick Month above to see the stored figures.</>}
+        {' '}<button className="link" onClick={onClear}>Clear</button>
+      </p>
+      {a.applied && s.can_mark_reported && (
+        <form className="sc-mark" onSubmit={(e) => { e.preventDefault(); if (label.trim()) mark.mutate(); }}>
+          <label>
+            <span className="small muted">{here ? 'Rename this report' : 'Mark these figures as reported'}</span>
+            <input type="text" maxLength={80} placeholder={`${a.month_label.split(' ')[0]} month-end report`} value={label} onChange={(e) => setLabel(e.target.value)} />
+          </label>
+          <button type="submit" disabled={!label.trim() || mark.isPending}>{here ? 'Rename' : 'Mark as reported'}</button>
+          {mark.isError && <span className="warn small">{(mark.error as Error).message}</span>}
+        </form>
+      )}
+      <ReportedMarks s={s} onPick={onPick} bare />
+    </section>
+  );
+}
+
+function ReportedMarks({ s, onPick, bare = false }: { s: Scorecard; onPick: (month: string, asOf: string) => void; bare?: boolean }) {
+  const queryClient = useQueryClient();
+  const remove = useMutation({ mutationFn: (id: number) => kpiApi.unmarkReported(id), onSuccess: () => queryClient.invalidateQueries({ queryKey: ['kpi'] }) });
+  const marks = s.reported_marks || [];
+  if (!marks.length) return null;
+  const list = (
+    <p className="small sc-marks">
+      <span className="muted">Marked as reported: </span>
+      {marks.slice(0, 12).map((m) => (
+        <span key={m.id} className="sc-markchip">
+          <button className="link" title={`Show ${m.month_label} as reported on ${dayText(m.as_of)}`} onClick={() => onPick(m.month, m.as_of)}>{m.label}</button>
+          <span className="muted"> · {m.month_label}, as of {dayText(m.as_of)}{m.marked_by ? ` · ${m.marked_by}` : ''}</span>
+          {s.can_mark_reported && <button className="link sc-markx" aria-label={`Remove the mark "${m.label}"`} title="Remove this mark (the stored figures stay)" disabled={remove.isPending} onClick={() => remove.mutate(m.id)}>✕</button>}
+        </span>
+      ))}
+      {remove.isError && <span className="warn"> {(remove.error as Error).message}</span>}
+    </p>
+  );
+  return bare ? list : <section className="sc-marksbar">{list}</section>;
 }
 
 // ---------- trend: one small line chart per KPI (single series, shared style) ----------
@@ -344,18 +476,18 @@ function TrendCard({ tile, points, reference }: { tile: Tile; points: TrendPoint
           {[lo, hi].map((v) => <g key={v}><line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className="sc-grid" /><text x={L - 6} y={y(v) + 3} textAnchor="end" className="sc-axis">{axis(v)}</text></g>)}
           {[0, Math.floor(last / 2), last].map((i) => <text key={i} x={x(i)} y={H - 6} textAnchor={i === 0 ? 'start' : i === last ? 'end' : 'middle'} className="sc-axis">{shortMonth(points[i].month)}{i !== Math.floor(last / 2) || points.length > 12 ? ` ’${points[i].month.slice(2, 4)}` : ''}</text>)}
           {segs.map((sg) => <polyline key={sg} points={sg} className="sc-line" />)}
-          {points.map((p, i) => p.value != null && (p.flag || i === last) && <circle key={p.month} cx={x(i)} cy={y(p.value)} r={4} className={p.flag ? 'sc-dot sc-dot-flag' : 'sc-dot'} />)}
+          {points.map((p, i) => p.value != null && (p.flag || i === last) && <circle key={p.month} cx={x(i)} cy={y(p.value)} r={4} className={p.flag === 'Preliminary' ? 'sc-dot sc-dot-prelim' : p.flag ? 'sc-dot sc-dot-flag' : 'sc-dot'} />)}
           {h && h.value != null && <g><line x1={x(hover!)} x2={x(hover!)} y1={T} y2={H - B} className="sc-cross" /><circle cx={x(hover!)} cy={y(h.value)} r={5} className="sc-dot" /></g>}
         </svg>
         {h && (
           <div className="sc-tip" style={{ left: `${(x(hover!) / W) * 100}%` }} data-side={hover! > last / 2 ? 'left' : 'right'}>
             <b>{longMonth(h.month)}</b>
             <span>{h.value == null ? 'No data' : fmt(h.value)}{h.value != null && h.den != null && tile.kpi !== 'ocr' ? ` · ${h.num} of ${h.den.toLocaleString('en-CA')}` : ''}</span>
-            {h.flag && <span className="sc-status-warning">⚠ {h.flag}</span>}
+            {h.flag && <span className="sc-status-warning">{h.flag === 'Preliminary' ? 'Preliminary: can still change' : `⚠ ${h.flag}`}</span>}
           </div>
         )}
       </div>
-      <p className="small muted sc-trend-foot">Latest: <b>{points[last].value == null ? 'no data' : fmt(points[last].value!)}</b> · range {fmt(Math.min(...vals))} to {fmt(Math.max(...vals))}{points.some((p) => p.flag) ? ' · hollow dots are flagged months' : ''}{band ? ` · shaded band: ${reference!.label}` : ''}{refLine != null ? ` · dashed line: ${reference!.label}` : ''}</p>
+      <p className="small muted sc-trend-foot">Latest: <b>{points[last].value == null ? 'no data' : fmt(points[last].value!)}</b> · range {fmt(Math.min(...vals))} to {fmt(Math.max(...vals))}{points.some((p) => p.flag === 'Preliminary') ? ' · hollow dots are preliminary months (they can still change)' : points.some((p) => p.flag) ? ' · hollow dots are flagged months' : ''}{band ? ` · shaded band: ${reference!.label}` : ''}{refLine != null ? ` · dashed line: ${reference!.label}` : ''}</p>
     </div>
   );
 }
@@ -482,7 +614,8 @@ function ManualReviewsForm({ s }: { s: Scorecard }) {
 
 // ---------- drill-down ----------
 type Filter = 'all' | 'counted' | 'excluded' | 'issues';
-function DrillPanel({ query, kpi, onClose }: { query: Query; kpi: string; onClose: () => void }) {
+function DrillPanel({ query, target, onClose }: { query: Query; target: DrillTarget; onClose: () => void }) {
+  const kpi = target.kpi;
   const q = useQuery({ queryKey: ['kpi', 'drill', kpi, query.brand, query.month, query.mode, query.outage, query.from, query.to], queryFn: () => kpiApi.drill(query, kpi), retry: false });
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -497,24 +630,30 @@ function DrillPanel({ query, kpi, onClose }: { query: Query; kpi: string; onClos
           <button className="link" onClick={onClose}>Close</button>
         </header>
         {q.isError && <p className="error">{(q.error as Error).message}</p>}
-        {q.data && <DrillTabs data={q.data} />}
+        {q.data && <DrillTabs data={q.data} tab={target.tab} where={target.where} whereLabel={target.label} />}
       </div>
     </div>
   );
 }
 
-function DrillTabs({ data }: { data: Drill }) {
-  const [tabKey, setTabKey] = useState(data.tabs[0].key);
+/**
+ * The rows behind a number. Opened from a number on a tile, it starts on that number's tab with
+ * only its rows (`where`: each field equals the value), and says so; "Show all" lifts it.
+ */
+export function DrillTabs({ data, tab: firstTab, where: firstWhere, whereLabel }: { data: Drill; tab?: string; where?: Record<string, string>; whereLabel?: string }) {
+  const [tabKey, setTabKey] = useState(data.tabs.some((t) => t.key === firstTab) ? firstTab! : data.tabs[0].key);
   const tab = data.tabs.find((t) => t.key === tabKey) || data.tabs[0];
   const hasExcluded = tab.rows.some((r) => r.counted === false);
   const [filter, setFilter] = useState<Filter>((tab.defaultFilter as Filter) || 'all');
   const [chip, setChip] = useState<DrillChip | null>(null);
+  const [where, setWhere] = useState<Record<string, string> | null>(firstWhere && Object.keys(firstWhere).length ? firstWhere : null);
   const [text, setText] = useState('');
   const [limit, setLimit] = useState(200);
-  useEffect(() => { setFilter((tab.defaultFilter as Filter) || 'all'); setChip(null); setLimit(200); }, [tab]);
+  const pickTab = (key: string) => { const next = data.tabs.find((t) => t.key === key) || data.tabs[0]; setTabKey(key); setFilter((next.defaultFilter as Filter) || 'all'); setChip(null); setWhere(null); setLimit(200); };
   const rows = useMemo(() => {
     const needle = text.trim().toLowerCase();
     return tab.rows.filter((r: DrillRow) => {
+      if (where && !Object.entries(where).every(([k, v]) => String(r[k] ?? '') === v)) return false;
       if (chip?.key === 'counted' && r.counted === false) return false;
       if (chip?.field && String(r[chip.field] ?? '') !== chip.value) return false;
       if (filter === 'counted' && r.counted === false) return false;
@@ -522,7 +661,7 @@ function DrillTabs({ data }: { data: Drill }) {
       if (filter === 'issues' && r.issue === false) return false;
       return !needle || tab.columns.some((c) => String(r[c.key] ?? '').toLowerCase().includes(needle));
     });
-  }, [tab, filter, chip, text]);
+  }, [tab, filter, chip, where, text]);
   // The rows as shown (filters and search applied), as a CSV file.
   const exportCsv = () => {
     const esc = (v: unknown) => { const x = v == null ? '' : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
@@ -546,13 +685,19 @@ function DrillTabs({ data }: { data: Drill }) {
     return String(v);
   };
   const num = (c: Drill['tabs'][number]['columns'][number]) => (c.kind && c.kind !== 'text' ? 'sc-num' : c.kind === 'text' ? 'sc-text' : '');
-  const filters: [Filter, string][] = tab.chips ? [] : tab.defaultFilter === 'issues' ? [['issues', 'Not fulfilled or late'], ['all', 'All bookings']] : hasExcluded ? [['all', 'All'], ['counted', 'Counted'], ['excluded', 'Excluded']] : [];
+  const filters: [Filter, string][] = tab.chips || where ? [] : tab.defaultFilter === 'issues' ? [['issues', 'Not fulfilled or late'], ['all', 'All bookings']] : hasExcluded ? [['all', 'All'], ['counted', 'Counted'], ['excluded', 'Excluded']] : [];
   return (
     <>
       {data.tabs.length > 1 && (
         <div className="tabs" role="tablist">
-          {data.tabs.map((t) => <button key={t.key} role="tab" aria-selected={t.key === tab.key} className={t.key === tab.key ? 'tab active' : 'tab'} onClick={() => setTabKey(t.key)}>{t.label} ({t.rows.length.toLocaleString('en-CA')})</button>)}
+          {data.tabs.map((t) => <button key={t.key} role="tab" aria-selected={t.key === tab.key} className={t.key === tab.key ? 'tab active' : 'tab'} onClick={() => pickTab(t.key)}>{t.label} ({t.rows.length.toLocaleString('en-CA')})</button>)}
         </div>
+      )}
+      {where && (
+        <p className="sc-where" role="status">
+          <b>{whereLabel || 'The rows behind that number'}</b> · {rows.length.toLocaleString('en-CA')} of {tab.rows.length.toLocaleString('en-CA')} rows
+          {' '}<button className="link" onClick={() => setWhere(null)}>Show all</button>
+        </p>
       )}
       <div className="sc-drill-tools">
         {filters.length > 0 && (
@@ -564,7 +709,7 @@ function DrillTabs({ data }: { data: Drill }) {
         <span className="small muted">{rows.length.toLocaleString('en-CA')} row{rows.length === 1 ? '' : 's'}</span>
         <button className="link" disabled={!rows.length} onClick={exportCsv}>Export CSV</button>
       </div>
-      {tab.chips && (
+      {tab.chips && !where && (
         <div className="sc-chips" role="group" aria-label="Filter">
           {tab.chips.map((c) => {
             const on = (chip?.key || 'all') === c.key;

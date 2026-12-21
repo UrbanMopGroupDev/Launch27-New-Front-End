@@ -1963,7 +1963,28 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       }
     });
     const q = (req) => ({ brand: req.query.brand ? String(req.query.brand) : null, month: req.query.month ? String(req.query.month) : null, mode: String(req.query.mode || 'month'), outage: req.query.outage ? String(req.query.outage) : null, from: req.query.from ? String(req.query.from) : null, to: req.query.to ? String(req.query.to) : null, trend: req.query.trend === 'all' ? 'all' : null });
-    r.get('/kpi/scorecard', k(async (req) => ({ ...(await kpi.scorecard({ ...q(req), bearer: req.bearer })), can_connect_google: req.user.role === 'admin' })));
+    const isAdmin = (req) => req.user.role === 'admin';
+    r.get('/kpi/scorecard', k(async (req) => ({ ...(await kpi.scorecard({ ...q(req), bearer: req.bearer, as_of: req.query.as_of ? String(req.query.as_of) : null })), can_connect_google: isAdmin(req), can_mark_reported: isAdmin(req) })));
+    // Cohorts: how long new recurring clients stay, and the clients behind each cell.
+    r.get('/kpi/cohorts', k((req) => kpi.cohorts(q(req))));
+    r.get('/kpi/cohorts/clients', k((req) => {
+      const s = (key) => (req.query[key] != null && req.query[key] !== '' ? String(req.query[key]).slice(0, 20) : null);
+      return kpi.cohortClients({ ...q(req), cell: { segment: s('segment'), table: s('table'), n: s('n'), col: s('col'), month: s('cohort'), k: s('k') } });
+    }));
+    // "As reported": an admin marks the figures as they stood on a date as the ones reported.
+    r.get('/kpi/reported-marks', k((req) => kpi.reportedMarks(q(req))));
+    r.post('/kpi/reported-marks', k(async (req) => {
+      if (!isAdmin(req)) throw Object.assign(new Error('Only an admin can mark figures as reported'), { status: 403 });
+      const out = await kpi.markReported({ brand: req.body?.brand, month: req.body?.month, as_of: req.body?.as_of, label: req.body?.label, user: { id: req.user.id, name: req.user.name, email: req.user.email } });
+      await svc.audit(db, req.user.id, 'kpi.mark_reported', 'kpi', String(out.id), { month: out.month, as_of: out.as_of, label: out.label }).catch(() => {});
+      return out;
+    }));
+    r.delete('/kpi/reported-marks/:id', k(async (req) => {
+      if (!isAdmin(req)) throw Object.assign(new Error('Only an admin can remove a mark'), { status: 403 });
+      const out = await kpi.unmarkReported({ id: req.params.id });
+      await svc.audit(db, req.user.id, 'kpi.unmark_reported', 'kpi', String(out.id), { month: out.month, as_of: out.as_of, label: out.label }).catch(() => {});
+      return out;
+    }));
     r.get('/kpi/drill', k((req) => kpi.drill({ ...q(req), kpi: String(req.query.kpi || '') })));
     r.get('/kpi/churn-compare', k((req) => kpi.churnCompare(q(req))));
     // Cancellation reasons (docs/cancellation-reasons.md): the list, a pick, and Needs a reason.

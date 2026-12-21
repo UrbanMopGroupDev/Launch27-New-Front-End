@@ -26,6 +26,7 @@ Code: `server/src/cancellations/reasons.js` (the lists, checks, the text, readin
 | Did not want recurring (sign-up mismatch) | sign-up mismatch |
 | Non-payment | non-payment |
 | Switched to another provider | switched provider |
+| Switched to one-time | switched to one-time (stopping the plan, still booking one-time cleans) |
 | No longer needs service | paused / no need |
 | Moved to LuxoClean | not churn (LuxoClean transfer) |
 | Entered by mistake / duplicate | not churn (admin error) |

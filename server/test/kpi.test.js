@@ -621,7 +621,7 @@ describe('kpi service', () => {
     assert.notEqual((await kpi.scorecard()).tiles.find((t) => t.kpi === 'reviews').value, 7);
     await db.close();
   });
-  test('new churn rules (KPI_CHURN_MODEL=new): the bridge balances, at risk and reactivations are shown, months are provisional for 90 days', async () => {
+  test('new churn rules (KPI_CHURN_MODEL=new): the bridge balances, at risk and reactivations are shown, months are preliminary for 90 days then locked', async () => {
     const db = await openDb({});
     const kpi = createKpi({ db, config: loadConfig({ APP_ENV: 'development', L27_MODE: 'mock' }), log: quiet, now: () => NOW });
     assert.equal(loadConfig({ APP_ENV: 'development' }).kpiChurnModel, 'new', 'dev and QA preview the new rules');
@@ -631,19 +631,28 @@ describe('kpi service', () => {
     assert.equal(c.churn_compare, true, 'the comparison page stays on');
     const churn = c.tiles.find((t) => t.kpi === 'churn');
     const br = churn.bridge;
-    assert.equal(br.end, br.start + br.new + br.reactivated - br.lost - br.transferred);
+    assert.equal(br.end, br.start + br.new + br.reactivated + br.back_commercial - br.lost - br.transferred - br.to_commercial);
     assert.equal(br.next_month, '2026-10');
     assert.equal(br.next_start, br.end);
     assert.equal(br.ok, true);
     assert.ok(!churn.badges.some((x) => x.tone === 'critical'));
     assert.equal(br.lost, churn.details[0].value.split(' ÷ ')[0] * 1);
-    assert.ok(churn.badges.some((x) => /^Provisional until Dec 29, 2026/.test(x.text)), 'Sep ends Sep 30; final 90 days later');
-    assert.ok(churn.details.some((d) => d.drill === 'at_risk'));
+    assert.ok(churn.badges.some((x) => x.text === 'Preliminary: locks Dec 29, 2026'), 'Sep ends Sep 30; locked 90 days later');
+    assert.deepEqual(churn.lock, { preliminary: true, date: '2026-12-29' });
+    // A month whose 90 days have passed is locked, and says when.
+    const june = (await kpi.scorecard({ month: '2026-06' })).tiles.find((t) => t.kpi === 'churn');
+    assert.ok(june.badges.some((x) => x.text === 'Locked Sep 28, 2026'));
+    assert.equal(june.lock.preliminary, false);
+    // At risk today: on the card with its rule, whatever month is selected.
+    assert.equal(churn.at_risk.label, 'At risk today');
+    assert.match(churn.at_risk.rule, /^Still a client, and no completed clean in 45 days or the last visit was cancelled\./);
+    assert.equal(june.at_risk.n, churn.at_risk.n);
+    assert.equal(churn.cohorts, true);
     assert.ok(churn.calculated_at && churn.calculated_at === c.calculated_at);
     // The last 12 months: the start of the first month to the end of the last.
     const t12 = (await kpi.scorecard({ month: '2026-09', mode: 't12' })).tiles.find((t) => t.kpi === 'churn').bridge;
     assert.equal(t12.end, br.end);
-    assert.equal(t12.end, t12.start + t12.new + t12.reactivated - t12.lost - t12.transferred);
+    assert.equal(t12.end, t12.start + t12.new + t12.reactivated + t12.back_commercial - t12.lost - t12.transferred - t12.to_commercial);
     // Reactivations: its own card, below the main ones.
     const kpis = c.tiles.map((t) => t.kpi);
     assert.ok(kpis.indexOf('reactivations') > kpis.indexOf('reviews'));
@@ -656,20 +665,22 @@ describe('kpi service', () => {
     // At risk: today's call list.
     const risk = await kpi.drill({ kpi: 'at_risk', month: '2026-09' });
     assert.ok(risk.tabs[0].rows.length > 0 && risk.tabs[0].rows.every((r) => r.days_since_clean >= 45 || r.last_visit_cancelled));
+    assert.equal(risk.tabs[0].rows.length, churn.at_risk.n);
     // Since inception: every month from January 2024, only when asked.
     assert.equal(c.trends_all, null);
     const all = await kpi.scorecard({ month: '2026-09', trend: 'all' });
     assert.equal(all.trends_all.churn[0].month, '2024-01');
     assert.equal(all.trends_all.churn.at(-1).month, '2026-09');
     assert.deepEqual(all.trends_all.churn.slice(-12), all.trends.churn);
-    assert.equal(all.trends.churn.at(-1).flag, 'Provisional');
+    assert.equal(all.trends.churn.at(-1).flag, 'Preliminary', 'hollow dot while the month can still change');
+    assert.equal(all.trends.churn[0].flag, null, 'a locked month is a plain point');
     // A drill on a new-rules churn tile lists the lost clients.
     const d = await kpi.drill({ kpi: 'churn', month: '2026-09' });
     assert.equal(d.tabs[0].rows.length, br.lost);
     await db.close();
   });
   test('bridge warning: a month that does not end where the next one starts is flagged', () => {
-    const part = (start, end) => ({ lost: [], bridge: { start, new: 0, reactivated: 0, lost: 0, transferred: 0, end }, by_kind: {}, segments: { prepaid: { num: 0, den: 0 }, payg: { num: 0, den: 0 } }, service: { num: 0 }, reversed: 0, transfers: 0 });
+    const part = (start, end) => ({ lost: [], bridge: { start, new: 0, reactivated: 0, back_commercial: 0, lost: 0, transferred: 0, to_commercial: 0, end }, by_kind: {}, segments: { prepaid: { num: 0, den: 0 }, payg: { num: 0, den: 0 } }, service: { num: 0 }, reversed: 0, transfers: 0 });
     const tile = { badges: [], details: [{}], period: 'x' };
     churnTileV2(tile, { num: 0, den: 10, parts: [part(10, 10), part(12, 12)] }, 'churn', { ix: null, today: '2026-11-19', rules: KPI_RULES_NEW, isRange: true, span: 12, months: ['2026-01', '2026-02'] });
     assert.equal(tile.bridge.ok, false);
@@ -701,11 +712,11 @@ describe('kpi service', () => {
     await kpi.scorecard({ month: '2026-09' });
     await kpi.snapshotsSaved();
     const h = await kpi.drill({ kpi: 'history:churn', month: '2024-06' });
-    assert.match(h.title, /Total churn · Jun 2024 · how it has moved · Final since Sep 28, 2024/);
+    assert.match(h.title, /Total churn · Jun 2024 · how it has moved · Locked Sep 28, 2024/);
     assert.equal(h.tabs[0].rows.length, 2);
     assert.match(h.tabs[0].rows[0].change, /^−1\.0 pp$/);
     assert.equal(h.tabs[0].rows[1].change, 'First copy');
-    assert.match((await kpi.drill({ kpi: 'history:churn', month: '2026-09' })).title, /Provisional until Dec 29, 2026/);
+    assert.match((await kpi.drill({ kpi: 'history:churn', month: '2026-09' })).title, /Preliminary: locks Dec 29, 2026/);
     await assert.rejects(kpi.drill({ kpi: 'history:at_risk', month: '2026-09' }), { status: 400 });
     await db.close();
   });

@@ -16,6 +16,7 @@ import { SchedulingInsightsPage } from './pages/SchedulingInsights';
 import { UtilizationPage } from './pages/Utilization';
 import { KpiScorecardPage } from './pages/KpiScorecard';
 import { KpiChurnComparePage } from './pages/KpiChurnCompare';
+import { KpiCohortsPage } from './pages/KpiCohorts';
 import { CancellationReasonsPage } from './pages/CancellationReasons';
 import { ComplaintsPage } from './pages/Complaints';
 import { ComplaintTrackerPage } from './pages/ComplaintTracker';
@@ -103,6 +104,7 @@ export function App() {
         <Route path="reports/utilization" element={<UtilizationPage />} />
         <Route path="reports/kpi" element={<KpiScorecardPage />} />
         <Route path="reports/kpi/churn-compare" element={<KpiChurnComparePage />} />
+        <Route path="reports/kpi/cohorts" element={<KpiCohortsPage />} />
         <Route path="reports/kpi/cancellation-reasons" element={<CancellationReasonsPage />} />
         <Route path="complaints" element={<ComplaintsPage />} />
         <Route path="complaint-tracking" element={<ComplaintTrackerPage />} />

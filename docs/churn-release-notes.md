@@ -43,3 +43,44 @@ For the 12 months to Nov 2026 (from the comparison in Phase 3):
 
 Every month, old beside new, is on KPI scorecard › "Churn: old rules vs new rules". It has a client
 search and CSV downloads.
+
+# Release notes: churn accuracy, lists, snapshots and cohorts (Dec 2026, second release)
+
+## What changed
+
+- **Moved to Commercial is not churn.** Residential clients whose cleaner is on the commercial team
+  have their visits under Launch27's "Commercial Ottawa" location. The scorecard used to lose sight of
+  them and count them lost. They are now listed under "Moved to Commercial", leave the base on the
+  day of their first commercial visit, and come back as "Back from Commercial" if they return.
+- **Switched to one-time is its own loss.** A client who stops the plan but keeps booking one-time
+  cleans is lost on the day of the first one-time clean, with the reason "Switched to one-time".
+  The reason is also on the cancellation pick-list.
+- **Reason families** on Service churn: Service, Value, Outside our control, and Unknown.
+- **"Reason not filled in"** on the Service churn card: how many lost clients have no usable
+  cancellation reason, with the list and a link to Needs a reason to pick one.
+- **Fixed targets for 2027:** Total 7.5%, Service 7.2%, Prepaid 4.5%, Pay-as-you-go 10%.
+  North star for Total churn: 5–6%. Status is still judged on the last 12 months.
+- **"Preliminary: locks <date>"** replaces "Provisional until <date>". After the 90 days it reads
+  "Locked <date>".
+- **Every number opens its list.** Click any figure on the churn cards, Reactivations or First-visit
+  drop-off to see exactly those clients. New lists: Moved to Commercial, Moved to LuxoClean, Came back
+  within 90 days.
+- **"At risk today"** is on the Total churn card with its rule.
+- **As reported.** Pick "As reported on" a date to see a month's figures as they were stored then,
+  beside today's. An admin can mark a date's figures as the ones reported ("November month-end
+  report"). Copies made before this release read "old rules".
+- **Cohorts page** (from the Total churn card): how long new clients stay, by number of cleans and by
+  start month, by plan and start year. A client whose visits moved to LuxoClean or the commercial
+  team counts as still with us.
+
+## Why the numbers moved
+
+- **Down:** clients who moved to the commercial team are no longer counted lost (June to November 2026).
+- **Earlier, with a reason:** a client who switched to one-time cleans is lost on their first one-time
+  clean instead of 90 days after their last clean with no reason.
+- A copy of every month under the old rules was kept just before the change; "How it moved" shows both.
+
+## After the deploy
+
+Production does one full Launch27 pull by itself (the page says it is waiting until it finishes). The
+moved clients appear once it is done.

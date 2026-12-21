@@ -40,6 +40,7 @@ export const SERVICE_CODES = {
   paused_no_need: 'Paused / no need',
   plan_ended: 'Not renewing (from the reason)',
   switched_provider: 'Switched provider',
+  switched_one_time: 'Switched to one-time',
   unknown: 'Unknown',
 };
 

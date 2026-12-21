@@ -2232,6 +2232,56 @@ a.rep-factor:hover b { text-decoration: underline; }
 .sc-bridge span b { font-size: 14px; }
 .sc-bridge span i { font-style: normal; font-size: 11px; color: var(--muted); }
 .sc-bridge-off { outline: 2px solid var(--danger, #c0392b); }
+/* A number that opens the rows it counts. */
+.sc-numlink { font: inherit; font-weight: inherit; font-feature-settings: 'tnum'; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; padding: 0; min-height: 0 !important; }
+.sc-numlink:hover { text-decoration-style: solid; }
+.sc-item { white-space: nowrap; }
+/* A detail line made of linked numbers: the label above, the numbers wrapping under it. */
+.sc-details div.sc-detail-items { display: flex; flex-direction: column; align-items: stretch; gap: 2px; }
+.sc-details div.sc-detail-items dd { text-align: left; white-space: normal; }
+.sc-ref-note { font-size: 11px !important; font-weight: 400 !important; color: var(--muted); }
+.sc-missing { border-left: 3px solid var(--warn); }
+.sc-atrisk { margin: 0; display: flex; flex-direction: column; gap: 2px; background: var(--bg); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.sc-reported { margin: 0; padding: 6px 10px; border-radius: 8px; border: 1px dashed var(--border-strong); font-size: 13px; font-feature-settings: 'tnum'; }
+.sc-oldrules { margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border-strong); font-size: 11px; color: var(--text-2); }
+.sc-asof { display: flex; flex-direction: column; gap: 8px; }
+.sc-asof p { margin: 0; }
+.sc-mark { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.sc-mark label { display: flex; flex-direction: column; gap: 2px; }
+.sc-mark input { min-width: 260px; }
+.sc-marksbar { margin-bottom: 12px; }
+.sc-marks { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+.sc-markchip { white-space: nowrap; }
+.sc-markx { margin-left: 4px; }
+.sc-families { display: flex; flex-direction: column; gap: 3px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.sc-family { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 8px; align-items: baseline; font-size: 12px; }
+.sc-family i { font-style: normal; }
+.sc-where { margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; background: var(--accent-wash); font-size: 13px; }
+.sc-dot-prelim { fill: var(--panel); stroke: var(--accent); }
+/* Cohorts page */
+.co-page { --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17; }
+.co-headline { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.co-stat { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; }
+.co-stat-value { font-size: 22px; font-weight: 700; font-feature-settings: 'tnum'; }
+.co-card { margin-bottom: 14px; }
+.co-card h2 { margin: 0 0 4px; font-size: 16px; }
+.co-card > p { margin: 0 0 10px; }
+.co-segpick { margin-bottom: 14px; flex-wrap: wrap; }
+.co-table-narrow { max-width: 760px; }
+.co-table { width: 100%; border-collapse: collapse; font-size: 13px; font-feature-settings: 'tnum'; }
+.co-table th, .co-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; font-weight: 400; }
+.co-table thead th { color: var(--muted); font-size: 12px; }
+.co-table .sc-num { text-align: right; }
+.co-table .co-total th, .co-table .co-total td { font-weight: 600; background: var(--bg); }
+.co-mark span { font-size: 11px; }
+.co-chart { max-width: 900px; }
+.co-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.co-end { stroke: var(--panel); stroke-width: 2; }
+.co-endlabel { font-size: 11px; fill: var(--text-2); }
+.co-endvalue { font-weight: 700; fill: var(--text); }
+.co-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+.co-legend span, .co-tip span { display: inline-flex; align-items: center; gap: 6px; }
+.co-legend i, .co-tip i { width: 10px; height: 10px; border-radius: 2px; flex: none; }
 .sc-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; align-items: start; }
 .sc-tile { display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius-lg); border-top: 4px solid var(--border-strong); min-width: 0; }
 .sc-tile.sc-tone-good { border-top-color: var(--ok); }
