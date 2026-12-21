@@ -56,6 +56,8 @@ search and CSV downloads.
   cleans is lost on the day of the first one-time clean, with the reason "Switched to one-time".
   The reason is also on the cancellation pick-list.
 - **Reason families** on Service churn: Service, Value, Outside our control, and Unknown.
+- **"Reason not filled in"** on the Service churn card: how many lost clients have no usable
+  cancellation reason, with the list and a link to Needs a reason to pick one.
 - **Fixed targets for 2027:** Total 7.5%, Service 7.2%, Prepaid 4.5%, Pay-as-you-go 10%.
   North star for Total churn: 5–6%. Status is still judged on the last 12 months.
 - **"Preliminary: locks <date>"** replaces "Provisional until <date>". After the 90 days it reads
@@ -68,7 +70,8 @@ search and CSV downloads.
   beside today's. An admin can mark a date's figures as the ones reported ("November month-end
   report"). Copies made before this release read "old rules".
 - **Cohorts page** (from the Total churn card): how long new clients stay, by number of cleans and by
-  start month, by plan and start year.
+  start month, by plan and start year. A client whose visits moved to LuxoClean or the commercial
+  team counts as still with us.
 
 ## Why the numbers moved
 

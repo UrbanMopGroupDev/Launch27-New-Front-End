@@ -210,6 +210,12 @@ function TileCard({ tile: t, detailed, onDrill, canHistory, asOf }: { tile: Tile
               <span className="small muted">{t.at_risk.rule}</span>
             </p>
           )}
+          {t.missing_reasons && (
+            <p className="sc-atrisk sc-missing">
+              <b>{t.missing_reasons.label}: <Num n={t.missing_reasons.n} link={t.missing_reasons.link} label={t.missing_reasons.label} onOpen={onDrill} /> {t.missing_reasons.summary}</b>
+              <span className="small muted">{t.missing_reasons.text} <Link className="link" to={t.missing_reasons.fix.href}>{t.missing_reasons.fix.label}</Link></span>
+            </p>
+          )}
           {t.badges.map((b) => <p key={b.text} className={`sc-badge sc-status-${b.tone}`}>{TONE_ICON[b.tone]} {b.text}</p>)}
           {more && (
             <div className="sc-more">

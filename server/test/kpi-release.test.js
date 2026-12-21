@@ -32,6 +32,7 @@ function linksOf(tile) {
   for (const [k, l] of Object.entries(tile.bridge?.links || {})) out.push([`${tile.kpi} · bridge · ${k}`, tile.bridge[k], l]);
   for (const row of tile.table?.rows || []) for (const cell of row) if (cell && typeof cell === 'object' && cell.link) out.push([`${tile.kpi} · table · ${row[0]}`, Number(String(cell.text).replace(/,/g, '')), cell.link]);
   if (tile.at_risk) out.push([`${tile.kpi} · at risk`, tile.at_risk.n, tile.at_risk.link]);
+  if (tile.missing_reasons) out.push([`${tile.kpi} · reason not filled in`, tile.missing_reasons.n, tile.missing_reasons.link]);
   return out;
 }
 // The rows a link opens: its tab, narrowed to the rows where each field has the value (as the page does).
@@ -91,6 +92,24 @@ describe('every number on the churn cards opens exactly its rows', () => {
 
 describe('reason families and the sign-up mismatch on two cards', () => {
   const ix = synthetic();
+  test('Reason not filled in: on the Service churn card, every lost client with no usable reason, with its list; never relabelled', () => {
+    const card = scorecard(ix, { brand, month: '2026-10', now: NOW, today: TODAY, rules });
+    const svc = card.tiles.find((t) => t.kpi === 'churn_service');
+    const m = svc.missing_reasons;
+    const lost = churnMonthV2(ix, '2026-10', TODAY, rules).lost;
+    const unknown = lost.filter((l) => l.reason_group === 'unknown');
+    assert.ok(unknown.length > 0);
+    assert.deepEqual([m.n, m.of, m.label], [unknown.length, lost.length, 'Reason not filled in']);
+    const blank = unknown.filter((l) => !l.reason).length;
+    assert.ok(m.text.startsWith(`${[blank ? `${blank} with no reason at all` : '', unknown.length - blank ? `${unknown.length - blank} with a reason too vague to sort` : ''].filter(Boolean).join(', ')}. `), m.text);
+    assert.equal(m.fix.href, '/reports/kpi/cancellation-reasons');
+    const tab = drill(ix, { kpi: m.link.kpi, month: '2026-10', today: TODAY, rules }).tabs.find((t) => t.key === m.link.tab);
+    const rows = tab.rows.filter((r) => Object.entries(m.link.where).every(([k, v]) => r[k] === v));
+    assert.equal(rows.length, m.n);
+    // An Unknown or a Pause with no one-time clean or booking after it is never "Switched to one-time".
+    for (const l of lost.filter((x) => x.reason_group === 'switched_one_time')) assert.ok(l.kind === 'switched_one_time' || l.one_time_after, l.customer);
+    assert.equal(card.tiles.find((t) => t.kpi === 'churn').missing_reasons, undefined);
+  });
   test('Service churn: three subtotals and Unknown, above the reasons; they add up to the losses after a clean', () => {
     const card = scorecard(ix, { brand, month: '2026-10', now: NOW, today: TODAY, rules });
     const svc = card.tiles.find((t) => t.kpi === 'churn_service');
@@ -167,7 +186,7 @@ describe('cohorts', () => {
     ...every14(1, 'Ada Example', '2026-01-05', '2026-02-02'),
     // Ben: still a client.
     ...every14(2, 'Ben Sample', '2026-02-02', '2027-01-18'),
-    // Cy: two cleans, then the visits carry on with the commercial team: moved, not followed after.
+    // Cy: two cleans, then the visits carry on with the commercial team: moved, still with us.
     ...every14(3, 'Cy Placeholder', '2026-03-02', '2026-03-16'),
     ...every14(3, 'Cy Placeholder', '2026-03-30', '2027-01-18', COMM),
     // Dee: started before the cohorts begin.
@@ -177,36 +196,47 @@ describe('cohorts', () => {
     // Fay: one clean, lost, back months later: the first loss is the one that counts.
     bk(6, 'Fay Returns', '2026-01-12'),
     ...every14(6, 'Fay Returns', '2026-08-03', '2027-01-18'),
+    // Gus: two cleans, a spell with the commercial team, back for one residential clean, then gone: lost.
+    ...every14(7, 'Gus Madeup', '2026-01-19', '2026-02-02'),
+    ...every14(7, 'Gus Madeup', '2026-02-16', '2026-03-16', COMM),
+    bk(7, 'Gus Madeup', '2026-04-06'),
   ];
   const data = indexDataset({ brand: 'urbanmop', sources: {}, bookings, complaints: [], reviews: [], ocr: { qbo: [], syft: [] } });
   const r = { ...rules, cohortFrom: '2026-01-01' };
-  test('who is followed: new on or after the start date, until the first loss or the move', () => {
+  test('who is followed: new on or after the start date, until the first loss; a client with another team is still with us', () => {
     const list = cohortClients(data, TODAY, r);
     assert.deepEqual(list.map((c) => [c.customer, c.status, c.cleans, c.end_day]), [
       ['Ada Example', 'left', 3, '2026-05-03'],
       ['Fay Returns', 'left', 1, '2026-04-12'],
+      // With the commercial team for a while is not leaving; gone after coming back is.
+      ['Gus Madeup', 'left', 3, '2026-07-05'],
       ['Ben Sample', 'client', 23, null],
       ['Cy Placeholder', 'moved', 2, '2026-03-30'],
       ['Eli Never', 'left', 0, '2026-06-30'],
     ]);
+    const rows = cohortList(data, { today: TODAY, rules: r, cell: { segment: 'all', table: 'all' } }).rows;
+    assert.equal(rows.find((x) => x.customer === 'Cy Placeholder').status, 'Still with us: moved to Commercial 2026-03-30');
+    assert.equal(rows.find((x) => x.customer === 'Ben Sample').status, 'Still with us');
   });
-  test('by number of cleans: reached, left at the step, share leaving, share still a client', () => {
+  test('by number of cleans: reached, left at the step, % who left, % still with us', () => {
     const all = cohorts(data, { today: TODAY, rules: r }).segments[0];
     assert.deepEqual(all.by_cleans.slice(0, 5).map((x) => [x.n, x.reached, x.left, x.leaving_pct, x.still_pct]), [
-      [0, 5, 1, 20, 80],
-      [1, 4, 1, 25, 60],
-      [2, 3, 0, 0, 60], // Cy moved with two cleans: not followed further, not a loss
-      [3, 2, 1, 50, 30],
-      [4, 1, 0, 0, 30],
+      [0, 6, 1, 16.7, 83.3],
+      [1, 5, 1, 20, 66.7],
+      [2, 4, 0, 0, 66.7], // Cy moved with two residential cleans: never a loss
+      [3, 3, 2, 66.7, 22.2],
+      [4, 1, 0, 0, 22.2],
     ]);
-    assert.deepEqual([all.clients, all.left, all.moved, all.still], [5, 3, 1, 1]);
+    // Still with us = everyone not lost: Ben, and Cy with the commercial team.
+    assert.deepEqual([all.clients, all.left, all.moved, all.still], [6, 4, 1, 2]);
   });
-  test('by start month: share still a client at 1, 3, 6, 12 and 24 months; empty where too young; a moved client is not followed', () => {
+  test('by start month: % still with us at 1, 3, 6, 12 and 24 months; empty where too young; a moved client counts as still with us', () => {
     const all = cohorts(data, { today: TODAY, rules: r }).segments[0];
     const jan = all.by_month.rows.find((x) => x.month === '2026-01');
-    assert.deepEqual(jan.marks.map((m) => m && [m.k, m.still, m.followed]), [[1, 2, 2], [3, 1, 2], [6, 0, 2], null, null]);
+    // Gus is with us at 1 and 3 months (the commercial spell is not leaving), lost by 6.
+    assert.deepEqual(jan.marks.map((m) => m && [m.k, m.still, m.followed]), [[1, 3, 3], [3, 2, 3], [6, 0, 3], null, null]);
     const mar = all.by_month.rows.find((x) => x.month === '2026-03');
-    assert.deepEqual(mar.marks.map((m) => m && [m.still, m.followed]), [[0, 0], [0, 0], [0, 0], null, null], 'Cy moved before the first month was out');
+    assert.deepEqual(mar.marks.map((m) => m && [m.still, m.followed]), [[1, 1], [1, 1], [1, 1], null, null], 'Cy moved in the first month and is still with us');
     assert.equal(all.by_month.rows.some((x) => x.month === '2025-11'), false);
     assert.equal(plusMonths('2026-01-31', 1), '2026-02-28');
   });
@@ -235,7 +265,7 @@ describe('cohorts', () => {
         for (const m of row.marks.filter(Boolean)) {
           const got = list({ segment: seg.key, table: 'months', month: row.month, k: m.k });
           assert.equal(got.count, m.followed, `${seg.key} ${row.month} at ${m.k}`);
-          assert.equal(got.rows.filter((x) => x.at_mark === 'Still a client').length, m.still);
+          assert.equal(got.rows.filter((x) => x.at_mark === 'Still with us').length, m.still);
         }
       }
     }
