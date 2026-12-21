@@ -624,14 +624,16 @@ describe('schedule: short a cleaner', () => {
     assert.equal(cleanersNeeded({ hourly_cleaners: 1, duration: 600 }, rule), null, 'one cleaner for ten hours is what was booked');
     assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 300 }, rule), { needed: 2, why: 'long', hours: 5 });
     assert.equal(cleanersNeeded({ hourly_cleaners: null, duration: 299 }, rule), null);
-    // Three cleaners only over nine hours: nine exactly is still two.
-    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 540 }, rule), { needed: 2, why: 'long', hours: 5 });
+    // Three cleaners from nine hours: nine exactly calls for three, a minute under is still two.
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 539 }, rule), { needed: 2, why: 'long', hours: 5 });
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 540 }, rule), { needed: 3, why: 'long', hours: 9 });
     assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 570 }, rule), { needed: 3, why: 'long', hours: 9 });
     assert.equal(cleanersNeeded({ hourly_cleaners: null, duration: 600 }, { two: 0, three: 0 }), null, '0 turns the length rule off');
     assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 600 }, { two: 5, three: 0 }), { needed: 2, why: 'long', hours: 5 }, 'three off: a long booking still calls for two');
     assert.equal(shortBy({ team_ids: [], hourly_cleaners: 2, duration: 180 }, rule), null, 'no cleaner at all is "Needs a cleaner"');
     assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: 3, duration: 180 }, rule), { needed: 3, why: 'hourly', hours: null, have: 2 });
-    assert.equal(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 540 }, rule), null);
+    assert.equal(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 539 }, rule), null);
+    assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 540 }, rule), { needed: 3, why: 'long', hours: 9, have: 2 }, 'two on a nine-hour booking: short one');
     assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 600 }, rule), { needed: 3, why: 'long', hours: 9, have: 2 }, 'two on a ten-hour booking: short one');
   });
 
@@ -685,9 +687,9 @@ describe('schedule: short a cleaner', () => {
     assert.deepEqual((await theirs()).map((i) => i.visit.date).sort(), ['2026-11-13', '2026-11-16']);
   });
 
-  test('over nine hours calls for three: two cleaners on it is still short one', async () => {
+  test('nine hours or longer calls for three: two cleaners on it is still short one', async () => {
     const { w, s, later } = await setup();
-    w.bookings.push(B(9, '2026-11-11', 8, 'One time', 1, { duration: 600, teams: [{ id: 1, hours: 5 }, { id: 2, hours: 5 }] }));
+    w.bookings.push(B(9, '2026-11-11', 8, 'One time', 1, { duration: 540, teams: [{ id: 1, hours: 5 }, { id: 2, hours: 5 }] }));
     await later();
     const item = (await short(s)).find((i) => i.visit.customer === 'Client 9');
     assert.match(item.title, /Short a cleaner: Client 9 · Wed, Nov 11 8am · 2 of 3/);

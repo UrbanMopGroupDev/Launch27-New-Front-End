@@ -288,7 +288,7 @@ export function loadConfig(env = process.env) {
     // Complaints tracker: days after a visit that its Launch27 rating link still works.
     trackerExtras: truthy(env.TRACKER_EXTRAS), // complaint tracker beyond Kustomer: playbook card, What we did, credits, closing rules
     // Scheduling planner and Dispatch board (docs/short-a-cleaner.md): a booking of `two` hours or longer calls for
-    // two cleaners, and one over `three` hours for three. An hourly service's own "2 Cleaners" always counts.
+    // two cleaners, and one of `three` hours or longer for three. An hourly service's own "2 Cleaners" always counts.
     // 0 turns that step off.
     crewHours: {
       two: env.TWO_CLEANER_HOURS === undefined || env.TWO_CLEANER_HOURS === '' ? 5 : Math.min(24, Math.max(0, Number(env.TWO_CLEANER_HOURS) || 0)),
