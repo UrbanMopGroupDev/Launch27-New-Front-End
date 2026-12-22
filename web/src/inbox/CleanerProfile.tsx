@@ -13,6 +13,7 @@ import { AvailabilityCalendar } from '../schedule/AvailabilityCalendar';
 import type { Contact } from './api';
 import { ConversationHistory } from './Customer360';
 import { CleanerHome } from './CleanerHome';
+import { CleanerTagsEditor } from './CleanerTagsEditor';
 import { displayIdentity } from './util';
 
 type Tracking = { enroute_started_at?: string | null; checkin_at?: string | null; checkout_at?: string | null };
@@ -126,6 +127,7 @@ function InactiveProfile({ tid, contact, onText, onEmail, editContact, report }:
 export function CleanerProfile({ tid, contact, onText, onEmail, editContact }: { tid: number; contact?: Contact; onText?: () => void; onEmail?: () => void; editContact?: ReactNode }) {
   const { profile, report, trackingFor } = useCleanerData(tid);
   const [editing, setEditing] = useState(false);
+  const [editingTags, setEditingTags] = useState(false);
   const p = profile.data;
   const r = report.data;
   if (profile.isError) return <InactiveProfile tid={tid} contact={contact} onText={onText} onEmail={onEmail} editContact={editContact} report={r} />;
@@ -152,6 +154,7 @@ export function CleanerProfile({ tid, contact, onText, onEmail, editContact }: {
                 {c.hours_type && <span className="cp-tag">{c.hours_type === 'PT' ? 'Part-time' : 'Full-time'}</span>}
                 {c.is_new && <span className="cp-tag">New hire</span>}
                 {tags.map((t) => <span key={t.text} className={t.warn ? 'cp-tag warn' : 'cp-tag'}>{t.text}</span>)}
+                <button type="button" className="link small" onClick={() => setEditingTags(!editingTags)} aria-expanded={editingTags}>Edit tags</button>
               </div>
               <span className="muted small">{[phone && displayIdentity(phone), email, r?.cleaner.first_seen ? `working with us since at least ${monthYear(r.cleaner.first_seen)}` : null].filter(Boolean).join(' · ')}</span>
             </div>
@@ -165,6 +168,7 @@ export function CleanerProfile({ tid, contact, onText, onEmail, editContact }: {
             {editContact && <button className="secondary" onClick={() => setEditing(!editing)} aria-expanded={editing}>Edit contact</button>}
           </div>
         </div>
+        {editingTags && <div className="cp-edit"><CleanerTagsEditor key={c.id} cleanerId={c.id} onClose={() => setEditingTags(false)} /></div>}
         {editing && editContact && <div className="cp-edit">{editContact}</div>}
         <div className="cp-sum">
           <div><span className="eyebrow">This week</span><b>{p.week.booked_h}h <span className="muted small">of {p.week.capacity_h}h</span></b><span className="small">{Math.max(Math.round((p.week.capacity_h - p.week.booked_h) * 10) / 10, 0)}h open</span></div>

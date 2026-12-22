@@ -46,8 +46,8 @@ Tags like "Good with pets" or "Loves dogs" are not rules and are ignored.
 answer to check against; the placement API was not changed. Once the booking exists, every screen
 above applies.
 
-Nothing is written to Launch27. To change a rule, change the tag (or the booking's Any Pets?
-answer) in Launch27. The planner reads cleaner tags and bookings on its next refresh (hourly, or
+These rules write nothing to Launch27. To change one, change the tag ([cleaner-tags.md](cleaner-tags.md))
+or the booking's Any Pets? answer. The planner reads cleaner tags and bookings on its next refresh (hourly, or
 "Refresh now"); a client's profile tags are read live in Find a Slot; the Dispatch board reads
 everything straight away.
 
