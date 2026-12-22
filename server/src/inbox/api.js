@@ -26,6 +26,7 @@ import { lastTouch } from './held.js';
 import { scorecard } from './scorecard.js';
 import { routingHealth } from './routing-health.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
+import { checkTagChange } from '../schedule/cleaner-tags.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
 
@@ -1821,6 +1822,23 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
         res.json({ excluded: on });
       }));
       r.get('/schedule/cleaner/:id/availability/history', sched(async (req, res) => res.json({ changes: await availHistory.list(req.params.id) })));
+    }
+    // ---------- a cleaner's tags, changed in Launch27 with the person's own login (docs/cleaner-tags.md) ----------
+    if (db && schedule.saveCleanerTags) {
+      r.get('/schedule/cleaner/:id/tags', sched(async (req, res) => {
+        const c = await plannerCleaner(req.params.id);
+        const out = await schedule.cleanerTags(c.id, req.bearer);
+        res.json({ ...out, writes: !!config.allowWrites, l27_url: `${config.l27BaseUrl}/admin/teams/${c.id}/edit` });
+      }));
+      r.put('/schedule/cleaner/:id/tags', sched(async (req, res) => {
+        const c = await plannerCleaner(req.params.id);
+        const change = checkTagChange(req.body);
+        const out = await schedule.saveCleanerTags(c.id, change, req.bearer, req.user.email || null);
+        const names = (list) => list.map((t) => t.name);
+        if (out.added.length || out.removed.length) await svc.audit(db, req.user.id, 'schedule.cleaner.tags', 'cleaner', c.id, { added: names(out.added), removed: names(out.removed), before: names(out.before) });
+        if (out.error) return res.status(502).json({ error: out.error });
+        res.json({ tags: out.tags });
+      }));
     }
     r.get('/schedule/plan/:id', sched(async (req, res) => res.json(await schedule.plan(req.params.id))));
     r.get('/schedule/cleaner/:id/profile', sched(async (req, res) => res.json(await schedule.cleanerProfile(req.params.id))));

@@ -207,6 +207,9 @@ const FORMER_TEAMS = [
 
 function buildTeams() {
   const r = rng(42);
+  // One tag per name, shared by the cleaners who have it, as in Launch27.
+  const tagNames = [...new Set([...TEAM_TAGS.flat(), 'Best for homemaking/recurring clients'])];
+  const tagId = (name) => 700 + tagNames.indexOf(name);
   return Array.from({ length: 17 }, (_, i) => {
     const first = FIRST[(i * 3) % FIRST.length];
     const last = LAST[(i * 7) % LAST.length];
@@ -233,7 +236,7 @@ function buildTeams() {
       confirmed: true,
       share: i === 2 ? 25 : [20, 21, 22, 22, 22, 23, 24][i % 7],
       created_at: iso(new Date(Date.UTC(2026, 10, 12) - TEAM_STARTED_DAYS_AGO[i] * 86_400_000)),
-      tags_info: (TEAM_TAGS[i] || ['Own Equipment', 'Vehicle', 'Female', 'Best for homemaking/recurring clients']).map((name, k) => ({ id: 700 + i * 10 + k, name })),
+      tags_info: (TEAM_TAGS[i] || ['Own Equipment', 'Vehicle', 'Female', 'Best for homemaking/recurring clients']).map((name) => ({ id: tagId(name), name })),
             // 0-9 Residential Ottawa; 10 works both (shared); 11-12 Commercial Ottawa; 13 Cornwall.
       locations: (i < 10 ? [LOCATIONS[0]] : i === 10 ? [LOCATIONS[0], LOCATIONS[1]] : i < 13 || i > 13 ? [LOCATIONS[1]] : [LOCATIONS[4]]).map(({ id, name }) => ({ id, name, active: true, default: id === 1 })),
     };
@@ -529,6 +532,7 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
   const availSaved = new Map();
   const weeklySaved = new Map(); // team id -> weekly rows saved through the API
   const excludedSaved = new Map(); // team id -> excluded from schedule
+  const tagsSaved = new Map(); // team id -> tags_info, once changed
   let nextAvailId = 500_000;
 
   function bookingsForDay(date) {
@@ -840,8 +844,32 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
     // ?filter=active as Launch27 does: the QA copy holds every cleaner ever, most no longer active.
     // The unfiltered list also carries cleaners who are no longer active (generated data only).
     const teamList = () => (q.get('filter') === 'active' ? teams.filter((t) => t.active !== false) : snap ? teams : [...teams, ...FORMER_TEAMS]);
-    const withExcluded = (t) => (excludedSaved.has(t.id) ? { ...t, options: { ...(t.options || {}), excluded_from_spots: excludedSaved.get(t.id) } } : t);
-    if (path === '/v1/staff/teams') return [200, page(teamList().map(withExcluded), q)];
+    const withSaved = (t) => ({
+      ...t,
+      ...(excludedSaved.has(t.id) ? { options: { ...(t.options || {}), excluded_from_spots: excludedSaved.get(t.id) } } : {}),
+      ...(tagsSaved.has(t.id) ? { tags_info: tagsSaved.get(t.id) } : {}),
+    });
+    // One list of tags for the account: the cleaners' tags, one entry per name (the first id seen).
+    const tagCatalog = () => {
+      const byName = new Map();
+      for (const t of teams) for (const g of t.tags_info || []) if (!byName.has(g.name)) byName.set(g.name, { type: 'regular', color: null, ordering: byName.size + 1, ...g });
+      return [...byName.values()];
+    };
+    if (path === '/v1/staff/tags') return [200, page(tagCatalog(), q)];
+    if (path === '/v1/staff/tags/count') return [200, { count: tagCatalog().length }];
+    // As Launch27's team page: POST { id } adds one tag, DELETE …/tags/:tag_id removes one; both answer the list.
+    if ((m = path.match(/^\/v1\/staff\/teams\/(\d+)\/tags(?:\/(\d+))?$/))) {
+      const t = teams.find((x) => x.id === Number(m[1]));
+      if (!t) return [404, { error: 'Not found' }];
+      const current = withSaved(t).tags_info || [];
+      if (method === 'POST') {
+        const tag = tagCatalog().find((g) => g.id === body?.id);
+        if (!tag) return [422, { error: 'tag: not found' }];
+        if (!current.some((g) => g.id === tag.id)) tagsSaved.set(t.id, [...current, tag]);
+      } else if (method === 'DELETE' && m[2]) tagsSaved.set(t.id, current.filter((g) => g.id !== Number(m[2])));
+      return [200, withSaved(t).tags_info || []];
+    }
+    if (path === '/v1/staff/teams') return [200, page(teamList().map(withSaved), q)];
     if (path === '/v1/staff/teams/count') return [200, { count: teamList().length }];
     // Time-off notes: one made-up note for some cleaners, so the calendar shows how they look.
     if ((m = path.match(/^\/v1\/staff\/teams\/(\d+)\/availability\/notes$/)) && method === 'GET') {
@@ -899,7 +927,7 @@ export function createMockLaunch27({ password = 'demo', now = () => Date.now(), 
       if (!t) return [404, { error: 'Not found' }];
       // Exclude from Schedule (options.excluded_from_spots). Not yet recorded from Launch27 itself.
       if (method === 'PUT' && body?.options && 'excluded_from_spots' in body.options) excludedSaved.set(t.id, !!body.options.excluded_from_spots);
-      return [200, withExcluded(t)];
+      return [200, withSaved(t)];
     }
 
     // Customers

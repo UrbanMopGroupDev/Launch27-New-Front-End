@@ -13,6 +13,7 @@ import {
   weekday, weeklyHours, workingWindow, travelMinutes,
 } from './rules.js';
 import { clashes, pairsOut, resolvePairs } from './pairs.js';
+import { applyTagChange, sameTags, tagList, tagRequests } from './cleaner-tags.js';
 import { hourlyCleaners, shortBy } from './crew.js';
 
 const PAST_DAYS = 91;
@@ -1408,7 +1409,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     }
     let res;
     try {
-      res = await fetchImpl(`${config.l27BaseUrl}${path}`, { method, headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+      res = await fetchImpl(`${config.l27BaseUrl}${path}`, { method, headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
     } catch (err) {
       await logWrite({ outcome: 'failed', body, error: err.message });
       throw Object.assign(new Error(`Launch27 didn't answer: ${err.message}`), { status: 502 });
@@ -1460,6 +1461,62 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
   /** Whether a cleaner is excluded from the schedule, as last read from Launch27. */
   async function isExcluded(cleanerId) {
     return !!(await need()).byId.get(Number(cleanerId))?.excluded;
+  }
+
+  // ---------- one cleaner's tags, read and changed in Launch27 (docs/cleaner-tags.md) ----------
+  const readTags = async (cleanerId, bearer) => {
+    const rows = await get(bearer, `/v1/staff/teams/${Number(cleanerId)}/tags`);
+    // null is Launch27's empty list; anything else unexpected must not read as "no tags".
+    if (rows != null && (!Array.isArray(rows) || rows.some((t) => !t?.id || !t.name))) throw new Error("Launch27's answer couldn't be read");
+    return tagList(rows);
+  };
+
+  /** The cleaner's tags right now, and every tag Launch27 has for people and bookings. */
+  async function cleanerTags(cleanerId, bearer) {
+    const [tags, all] = await Promise.all([readTags(cleanerId, bearer), pullAll(bearer, '/v1/staff/tags', { type: 'regular' }, 20)])
+      .catch((err) => { throw Object.assign(new Error(`Couldn't read the tags from Launch27${err.l27Status ? ` (${err.l27Status})` : ''}.`), { status: 502 }); });
+    return { tags, all: tagList(all).sort((a, b) => a.name.localeCompare(b.name)) };
+  }
+
+  /**
+   * Add and remove tags on a cleaner in Launch27, one request each, then read them back. Returns what
+   * really changed: { tags, before, added, removed, error }; error is set when some of it didn't go
+   * through. The planner's copy (rules, do-not-pair) takes what Launch27 holds at once.
+   */
+  async function saveCleanerTags(cleanerId, change, bearer, email = null) {
+    const { tags: before, all } = await cleanerTags(cleanerId, bearer);
+    const next = applyTagChange(before, all, change);
+    if (!next.added.length && !next.removed.length) return { ...next, before, error: null };
+    let failed = null;
+    let done = 0;
+    for (const request of tagRequests(cleanerId, next)) {
+      try {
+        await l27Write(request, bearer, email, 'cleaner tags');
+        done++;
+      } catch (err) {
+        failed = err;
+        break;
+      }
+    }
+    // Refused outright (writes off, no permission): nothing changed, so nothing to read back.
+    if (failed && !done && failed.status === 403) throw failed;
+    let held;
+    try {
+      held = await readTags(cleanerId, bearer);
+    } catch {
+      throw failed || Object.assign(new Error("Launch27 took the change, but the tags couldn't be read back. Check them in Launch27."), { status: 502 });
+    }
+    const s = await load();
+    const c = s?.byId.get(Number(cleanerId));
+    if (c) {
+      const fresh = parseCleaner({ id: c.id, title: c.title, tags_info: held });
+      Object.assign(c, { tags: fresh.tags, rules: fresh.rules, gender: fresh.gender });
+      s.pairs = resolvePairs(s.cleaners);
+    }
+    const has = (list, t) => list.some((x) => x.id === t.id);
+    const now = `Tags in Launch27 now: ${held.map((t) => t.name).join(', ') || 'none'}.`;
+    const error = failed ? `${failed.message} ${now}` : sameTags(held, next.tags) ? null : `Launch27 doesn't hold exactly what was asked. ${now}`;
+    return { tags: held, before, added: next.added.filter((t) => has(held, t)), removed: next.removed.filter((t) => !has(held, t)), error };
   }
 
   // Everything the cleaner profile needs from the planner's stored schedule.
@@ -1648,6 +1705,6 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     return out;
   }
 
-  return { utilizationSource, teamAvailability, cleanerBrief, readAvailability, weeklyAffected, saveWeekly, setExcluded, isExcluded, availabilityDays, saveAvailability, recommendFor, recordedDays, firstRecordedDay, reset, dataChanged, cleanerProfile, cleanerForBooking, clientWishes: clientWishesOut, sync, start, soon, maybeRun, status, overview, plan, gapOptions, unassigned, continuity, changes, resolveChange, findSlots, checkSlot, assign, markUnavailable, cleaners, isRunning: () => !!running, _load: load, _window: windowFor };
+  return { utilizationSource, teamAvailability, cleanerTags, saveCleanerTags, cleanerBrief, readAvailability, weeklyAffected, saveWeekly, setExcluded, isExcluded, availabilityDays, saveAvailability, recommendFor, recordedDays, firstRecordedDay, reset, dataChanged, cleanerProfile, cleanerForBooking, clientWishes: clientWishesOut, sync, start, soon, maybeRun, status, overview, plan, gapOptions, unassigned, continuity, changes, resolveChange, findSlots, checkSlot, assign, markUnavailable, cleaners, isRunning: () => !!running, _load: load, _window: windowFor };
 }
 
