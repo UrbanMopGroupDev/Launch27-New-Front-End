@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ContactConversation, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, optionsAZ, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { l27 } from '../api';
 import type { Booking } from '../types';
@@ -16,6 +16,8 @@ import { emailDetails } from './fullEmail';
 import { isFirstText, textOpener } from './opener';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 import { HeldMessage } from './HeldMessage';
+import { MentionText, useMentionPicker, useMentionTeam } from './MentionPicker';
+import { NoticeCaller } from './NumberPeople';
 import { UNSENT_EVENT, isHeld, noteServerTime } from './heldSend';
 
 export interface ComposerHandle {
@@ -94,6 +96,8 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
                 : <> · <SubjectField subject={c.subject} busy={act.isPending} onSave={(subject) => act.mutate(() => inbox.patch(c.id, { subject }))} /></>}
             </div>
           )}
+          {/* A phone system notice ("New Call from … (613) 555-0142"): who that number is, when someone is saved under it. */}
+          {!min && <NoticeCaller conversation={c} />}
         </div>
         {!min && (
           <div className="conv-state">
@@ -299,7 +303,7 @@ function deliveryLabel(state: string | null) {
 
 // A long message starts as a preview (about 8 lines, faded) that the agent can open.
 // Measured, so short messages look exactly as before and only real overflow gets the button.
-function LongText({ text, className = 'pre' }: { text: string; className?: string }) {
+function LongText({ text, className = 'pre', children }: { text: string; className?: string; children?: React.ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
@@ -309,7 +313,7 @@ function LongText({ text, className = 'pre' }: { text: string; className?: strin
   }, [text, open]);
   return (
     <>
-      <div ref={box} className={`${className}${open ? '' : ' clamp'}${long && !open ? ' faded' : ''}`}>{text}</div>
+      <div ref={box} className={`${className}${open ? '' : ' clamp'}${long && !open ? ' faded' : ''}`}>{children ?? text}</div>
       {(long || open) && (
         <button type="button" className="link small show-more" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'Show less' : 'Show more'}
@@ -438,6 +442,10 @@ function NoteMessage({ m }: { m: Message }) {
   const [error, setError] = useState<string | null>(null);
   const [photo, setPhoto] = useState<NoteImage | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const editArea = useRef<HTMLTextAreaElement>(null);
+  // @ offers the team while editing; only people newly tagged are told (the server's rule).
+  const mention = useMentionPicker({ on: editing, text, setText, area: editArea, before: m.body || '' });
+  const team = useMentionTeam();
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['inbox', 'conversation', m.conversation_id] });
     queryClient.invalidateQueries({ queryKey: ['inbox', 'history'] });
@@ -510,21 +518,27 @@ function NoteMessage({ m }: { m: Message }) {
       {editing ? (
         <div className="note-editor">
           <textarea
+            ref={editArea}
             className="full"
             rows={Math.min(12, Math.max(3, text.split('\n').length + 1))}
             value={text}
             autoFocus
             aria-label="Edit internal note"
-            onChange={(e) => setText(e.target.value)}
+            placeholder="Only your team sees this. Type @ to tag a teammate."
+            {...mention.box}
+            onChange={(e) => { setText(e.target.value); mention.track(e.target); }}
             onPaste={(e) => {
               const pasted = [...(e.clipboardData?.files || [])];
               if (pasted.length) { e.preventDefault(); addImages(pasted); }
             }}
             onKeyDown={(e) => {
+              if (mention.onKeyDown(e)) return;
               if (e.key === 'Escape') cancel();
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && changed && !save.isPending) save.mutate();
             }}
           />
+          {mention.popup}
+          {mention.telling}
           {(images.length > 0 || adding.length > 0) && (
             <div className="file-grid note-images-edit">
               {images.map((img) => (
@@ -555,7 +569,8 @@ function NoteMessage({ m }: { m: Message }) {
         </div>
       ) : (
         <>
-          {m.body && <LongText text={m.body} />}
+          {/* Tags that reached a teammate are highlighted (not on notes brought over from Kustomer: nobody was told here). */}
+          {m.body && <LongText text={m.body}>{m.meta?.source === 'kustomer' ? undefined : <MentionText text={m.body} find={team.find} />}</LongText>}
           {images.length > 0 && (
             <div className="tl-media note-images">
               {images.map((img) => (
@@ -1042,6 +1057,8 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   const opener = textOpener(meta.data?.sms_opener, { contactFirstName: firstName(detail.contact), agentName: me.data?.name });
   const openerDue = !!opener && mode === 'reply' && channel === 'sms' && isFirstText(detail.messages, c.id);
   const [typed, setTyped] = useState(() => !!text);
+  // Internal note: typing @ offers the team, and the box says who will be told.
+  const mention = useMentionPicker({ on: mode === 'note', text, area, setText: (next) => { sendKey.current = null; setTyped(true); setText(next); } });
   // Only the opener, nothing written yet: counts as an empty box (no draft kept, nothing to send).
   const onlyOpener = !!opener && text.trim() === opener.trim();
   useEffect(() => {
@@ -1309,11 +1326,13 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           ref={area}
           rows={4}
           value={text}
-          placeholder={mode === 'note' ? 'Only your team sees this. @name to notify someone.' : 'Write a reply…'}
+          placeholder={mode === 'note' ? 'Only your team sees this. Type @ to tag a teammate.' : 'Write a reply…'}
+          {...mention.box}
           onChange={(e) => {
             sendKey.current = null; // edited: a new message
             setTyped(true);
             setText(e.target.value);
+            mention.track(e.target);
           }}
           onPaste={(e) => {
             // A pasted screenshot or copied file becomes an attachment; pasted text stays text.
@@ -1322,6 +1341,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
             if (pasted.length && !attachLocked && mode === 'reply') { e.preventDefault(); addFiles(pasted.map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ')}.png`, { type: f.type }) : f))); }
           }}
           onKeyDown={(e) => {
+            if (mention.onKeyDown(e)) return;
             if (canFormat && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'i')) { e.preventDefault(); format(e.key === 'b' ? 'bold' : 'italic'); return; }
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (text.trim() || (mode === 'note' && noteImages.length)) && !(mode === 'reply' && onlyOpener) && !busy && !optedOut && !emailLocked && !cantFill.length) send();
           }}
@@ -1336,6 +1356,8 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           </div>
         )}
       </div>
+      {mention.popup}
+      {mention.telling}
       {error && <div className="error small">{error}</div>}
       {optedOut && <div className="error small">This number replied STOP. Texts are blocked until they text START.</div>}
       {willFill.length > 0 && !cantFill.length && <div className="muted small composer-vars">{willFill.map((v) => <span key={v.written}><code>{v.written}</code> will be sent as <b>{v.value || '(nothing)'}</b></span>)}</div>}
@@ -1452,7 +1474,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
 // person), never with what was picked on another ticket. The one exception is a run of the same
 // kind of close, such as cleaner availability changes: the last who / reason / outcome are filled
 // in and say so. Otherwise "Same as your last" fills them in on request. Notes and cancellation
-// reasons always start empty.
+// reasons always start empty. Reason and Outcome are listed A to Z, "Other" last; Who keeps its order.
 export function DonePanel({ roles, meta, busy, onCancel, onSave }: { roles: string[]; meta: { audience: string[]; reason: string[]; outcome: string[]; cancellationReasons: string[] }; busy: boolean; onCancel: () => void; onSave: (d: Disposition) => void }) {
   const me = useInboxMe();
   const userId = me.data?.id;
@@ -1483,8 +1505,8 @@ export function DonePanel({ roles, meta, busy, onCancel, onSave }: { roles: stri
       )}
       <div className="grid-3">
         <label>Who<select value={d.audience || ''} onChange={set('audience')}><option value="">Pick…</option>{meta.audience.map((x) => <option key={x}>{x}</option>)}</select></label>
-        <label>Reason<select value={d.reason || ''} onChange={set('reason')}><option value="">Pick…</option>{meta.reason.map((x) => <option key={x}>{x}</option>)}</select></label>
-        <label>Outcome<select value={d.outcome || ''} onChange={set('outcome')}><option value="">Pick…</option>{meta.outcome.map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Reason<select value={d.reason || ''} onChange={set('reason')}><option value="">Pick…</option>{optionsAZ(meta.reason).map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Outcome<select value={d.outcome || ''} onChange={set('outcome')}><option value="">Pick…</option>{optionsAZ(meta.outcome).map((x) => <option key={x}>{x}</option>)}</select></label>
       </div>
       {d.reason === 'Cancellation' && (
         <label>Cancellation reason (required)<select required value={d.cancellation_reason || ''} onChange={set('cancellation_reason')}><option value="">Pick…</option>{meta.cancellationReasons.map((x) => <option key={x}>{x}</option>)}</select></label>

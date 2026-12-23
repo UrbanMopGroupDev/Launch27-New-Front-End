@@ -161,7 +161,7 @@ export function explain(c: Change): { headline: string; why: string } {
     case 'short_team': {
       const needed = d.needed || 2;
       const have = d.have || 1;
-      const reason = d.why !== 'long' ? `It is booked for ${needed} cleaners in Launch27.` : needed >= 3 ? `It is ${d.visit_hours ?? ''} hours long, and a booking over ${d.long_hours ?? ''} hours calls for three cleaners.` : `It is ${d.visit_hours ?? ''} hours long, and a booking of ${d.long_hours ?? ''} hours or more calls for two cleaners.`;
+      const reason = d.why !== 'long' ? `It is booked for ${needed} cleaners in Launch27.` : needed >= 3 ? `It is ${d.visit_hours ?? ''} hours long, and a booking of ${d.long_hours ?? ''} hours or more calls for three cleaners.` : `It is ${d.visit_hours ?? ''} hours long, and a booking of ${d.long_hours ?? ''} hours or more calls for two cleaners.`;
       return { headline: `${client}'s clean has ${have} of ${needed} cleaners`, why: `${reason} If ${have === 1 ? 'one cleaner is' : `${have} cleaners are`} right for ${d.repeats ? 'this client' : 'this visit'}, click Dismiss and ${d.repeats ? 'their repeat visits' : 'it'} won't be flagged again.` };
     }
     case 'cleaner_unavailable':

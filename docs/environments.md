@@ -146,6 +146,11 @@ its own `SESSION_SECRET`; never copy one between environments.
   **Caused a re-clean** counts against every cleaner on the client's last clean before the re-clean
   (within 30 days; a later clean in between takes it instead), not whoever went back.
   **Did re-cleans** counts the cleaners who went back, for anyone's clean, and is not a mark against them.
+- Cleaner reports 2.0 lists **Active** cleaners by default; **Inactive** (former cleaners) and **All** are a
+  click away, for rehire decisions. Former cleaners come from the report's own visits plus Launch27's full
+  cleaner list (read only), so one with no visits in the dates picked is still listed and opens on the last
+  12 months. Reports go back 12 months: a cleaner with no visits in that time has no report, and the page
+  says so. If Launch27's full list can't be read, the page says that too and shows who it can.
 - Production needs the same `L27_SYNC_EMAIL` / `L27_SYNC_PASSWORD` for the nightly build.
 
 ## Local development
