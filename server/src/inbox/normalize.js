@@ -19,6 +19,19 @@ export function normalizePhone(value, defaultCountry = '1') {
   return digits.length >= 8 ? `+${digits}` : null;
 }
 
+/**
+ * Searching by phone: the digits to look for when the text is a phone number in any format
+ * ("(613) 555-0142", "613.555.0142", "+1 613 555 0142": 6135550142), or part of one (7 digits or
+ * more). Null for anything else, so names, booking numbers and dates are searched as text only.
+ */
+export function phoneSearchDigits(text) {
+  const t = String(text ?? '').trim();
+  if (!t || !/^[\d\s().+-]+$/.test(t)) return null;
+  const digits = t.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return null;
+  return digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
+}
+
 export function normalizeIdentity(kind, value) {
   return kind === 'email' ? normalizeEmail(value) : normalizePhone(value);
 }

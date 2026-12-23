@@ -1,11 +1,14 @@
 import { useBrand } from '../brands/useBrand';
 import { brandLabel } from '../brands/ui';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { reportsApi, money, pct, type AdjustmentsInfo, type CleanerReport2, type CleanerRow2, type RecleanEvent, type ChurnClient, type Factor, type Grade, type Period, type RaiseReview, type Verdict } from '../reports/api';
 import { Kpi, NotBuilt, PeriodPicker, ReportStatusLine, Spark, monthYear, weekLabel } from '../reports/ui';
 import { daysText, noticeText } from '../lib/timeOff';
+import { l27All } from '../api';
+import { useActiveTeams } from '../hooks';
+import { CLEANER_VIEWS, cleanersForView, type CleanerView, type ListedTeam } from '../reports/formerCleaners';
 
 // Cleaner reports 2.0: Leslie's Cleaner reports plus engagement, churn, margin, re-cleans and
 // reliability. Leslie's page (/reports/cleaners) is unchanged.
@@ -270,6 +273,9 @@ function SheetStatus({ a, admin }: { a: AdjustmentsInfo; admin: boolean }) {
 export function CleanerReports2Page() {
   const [period, setPeriod] = useState<Period>('13w');
   const [scope, setScope] = useState<'active' | 'new' | 'flagged' | 'all'>('active');
+  // Which cleaners are listed: Active (the report as it always was), Inactive (former cleaners, for
+  // rehire decisions) or All. Not kept anywhere: the page always opens on Active.
+  const [who, setWho] = useState<CleanerView>('active');
   const [area, setArea] = useState<string>('');
   const [sort, setSort] = useState<SortKey>('visits');
   const [dir, setDir] = useState(-1);
@@ -278,16 +284,30 @@ export function CleanerReports2Page() {
   const brand = useBrand();
   const q = useQuery({ queryKey: ['reports', 'cleaners2', period, brand.locationIds], queryFn: () => reportsApi.cleaners2(period, brand.locationIds), retry: false, placeholderData: (p) => p });
   const r = q.data;
+  // Launch27's active list and full list, read only for the Inactive and All views. Inactive = on
+  // the full list (or in the report's visits) and not on the active one, as on the Dispatch board.
+  const activeQ = useActiveTeams();
+  const everyoneQ = useQuery({ queryKey: ['teams', 'everyone'], queryFn: () => l27All<ListedTeam>('/v1/staff/teams'), enabled: who !== 'active', staleTime: 10 * 60_000, retry: false });
+  const listsLoading = who !== 'active' && (everyoneQ.isLoading || activeQ.isLoading);
+  const listsError = who !== 'active' ? ((everyoneQ.error || activeQ.error) as Error | null) : null;
+  const former = useMemo(
+    () => cleanersForView({ view: who, rows: r?.rows || [], active: activeQ.data as ListedTeam[] | undefined, everyone: everyoneQ.data, inBrand: (t) => brand.showCleaner(t.locations?.map((l) => l.id)) }),
+    [who, r, activeQ.data, everyoneQ.data, brand],
+  );
+  // Former cleaners with no visits in these dates have no area in the report: listed when no area is picked.
+  const noVisits = who === 'active' || area ? [] : former.noVisits;
   const areas = useMemo(() => [...new Set((r?.rows || []).map((x) => x.area).filter(Boolean) as string[])].sort(), [r]);
   const rows = useMemo(() => {
-    const list = (r?.rows || []).filter((x) => (scope === 'all' ? true : scope === 'new' ? x.is_new : scope === 'flagged' ? x.flags.length > 0 && x.assignable : x.assignable) && (!area || x.area === area));
+    const list = (who === 'active'
+      ? (r?.rows || []).filter((x) => (scope === 'all' ? true : scope === 'new' ? x.is_new : scope === 'flagged' ? x.flags.length > 0 && x.assignable : x.assignable))
+      : [...former.rows]).filter((x) => !area || x.area === area);
     return list.sort((a, b) => {
       const av = sortValue(a, sort);
       const bv = sortValue(b, sort);
       if (typeof av === 'string' || typeof bv === 'string') return String(av).localeCompare(String(bv)) * dir;
       return ((av ?? -1) - (bv ?? -1)) * dir;
     });
-  }, [r, scope, area, sort, dir]);
+  }, [r, who, former, scope, area, sort, dir]);
   const flagged = (r?.rows || []).filter((x) => x.assignable && x.flags.length).slice(0, 9);
   const cols = COLS.filter(([k]) => !ADMIN_COLS.includes(k) || r?.admin).flatMap((c) => (c[0] === 'reliability' && relOpen ? [c, ...REL_PARTS] : [c]));
   const scopes = [['active', 'Taking bookings'], ['new', 'New hires'], ['flagged', 'Has a flag'], ['all', 'Everyone with visits']] as const;
@@ -333,18 +353,33 @@ export function CleanerReports2Page() {
           )}
 
           <div className="sch-bar">
-            <div className="seg-filter">
-              {scopes.map(([k, l]) => (
-                <button key={k} className={scope === k ? 'chip-btn active' : 'chip-btn'} onClick={() => setScope(k)}>{l}</button>
+            <span className="seg rep-who" role="group" aria-label="Which cleaners are listed">
+              {CLEANER_VIEWS.map(([k, label, hint]) => (
+                <button key={k} type="button" className={`seg-btn ${who === k ? 'active' : ''}`} aria-pressed={who === k} title={hint} onClick={() => setWho(k)}>{label}</button>
               ))}
-            </div>
+            </span>
+            {who === 'active' && (
+              <div className="seg-filter">
+                {scopes.map(([k, l]) => (
+                  <button key={k} className={scope === k ? 'chip-btn active' : 'chip-btn'} onClick={() => setScope(k)}>{l}</button>
+                ))}
+              </div>
+            )}
             <label className="rep-area"><span className="sr-only">Area</span>
               <select value={area} onChange={(e) => setArea(e.target.value)}><option value="">All areas</option>{areas.map((a) => <option key={a} value={a}>{a}</option>)}</select>
             </label>
           </div>
 
+          {who !== 'active' && (
+            <div className="rep-note small" role="status">
+              {who === 'inactive' ? 'Former cleaners: no longer active in Launch27.' : 'Every cleaner, active or not.'} Their numbers cover the dates picked above{period !== '12m' && <>; a cleaner who left a while ago may have none. <button type="button" className="link small" onClick={() => setPeriod('12m')}>Show the last 12 months</button></>}. Reports go back 12 months.
+              {listsLoading && <> Reading Launch27's cleaner list…</>}
+              {listsError && <div className="error small">Launch27's full cleaner list couldn't be read ({listsError.message}), so former cleaners with no visits in these dates can't be listed. The ones below come from the report's own visits. Try again in a minute.</div>}
+            </div>
+          )}
+
           <section className="card flush">
-            <div className="seg-table-head"><h2>Scorecard</h2><span className="muted small">{rows.length} cleaners · click a column to sort, a name for their report</span></div>
+            <div className="seg-table-head"><h2>Scorecard</h2><span className="muted small">{rows.length} cleaner{rows.length === 1 ? '' : 's'}{noVisits.length ? ` · ${noVisits.length} more with no visits in these dates` : ''} · click a column to sort, a name for their report</span></div>
             <div className="rep-scroll" tabIndex={0} aria-label="Scorecard (scrolls sideways)">
               <table className="seg-table rep-score rep-score2">
                 <thead>
@@ -367,6 +402,24 @@ export function CleanerReports2Page() {
                       {cols.map(([k]) => <Cell key={k} k={k} c={c} admin={!!r.admin} onDrill={(row, kind) => setDrill({ id: row.id, kind })} />)}
                     </tr>
                   ))}
+                  {/* Former cleaners Launch27 lists who have no visits in the dates picked: named, with their report one click away. */}
+                  {noVisits.map((c) => (
+                    <tr key={`n${c.id}`} className="rep-novisits">
+                      <td className="rep-stick">
+                        <div className="sch-who">
+                          <span className="sch-dot" style={{ background: '#94A3B8' }} aria-hidden="true" />
+                          <div>
+                            <Link to={`${BASE}/${c.id}?period=12m`} className="seg-name">{c.name}</Link>
+                            <div className="muted small">Not active in Launch27</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td colSpan={cols.length - 1} className="muted small">No visits in these dates. Open their report for the last 12 months.</td>
+                    </tr>
+                  ))}
+                  {who !== 'active' && !rows.length && !noVisits.length && !listsLoading && (
+                    <tr><td colSpan={cols.length} className="muted small">{listsError ? 'No former cleaners in the report for these dates.' : who === 'inactive' ? 'No former cleaners found.' : 'No cleaners found.'}</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -618,10 +671,13 @@ function ChurnCard({ r }: { r: CleanerReport }) {
 
 export function CleanerReport2Page() {
   const { id } = useParams();
-  const [period, setPeriod] = useState<Period>('13w');
+  // ?period=12m: how a former cleaner's report is opened from the Inactive list.
+  const [params] = useSearchParams();
+  const asked = params.get('period');
+  const [period, setPeriod] = useState<Period>(asked === '4w' || asked === '12m' ? asked : '13w');
   const q = useQuery({ queryKey: ['reports', 'cleaner2', id, period], queryFn: () => reportsApi.cleaner2(Number(id), period), retry: false, placeholderData: (p) => p });
   const r = q.data;
-  if (q.isError) return <NotBuilt message={(q.error as Error).message} />;
+  if (q.isError) return <><nav className="small muted"><Link to={BASE}>Cleaner reports 2.0</Link></nav><NotBuilt message={(q.error as Error).message} /></>;
   if (!r) return <p className="muted">Loading…</p>;
   const s = r.stats;
   const c = r.cleaner;

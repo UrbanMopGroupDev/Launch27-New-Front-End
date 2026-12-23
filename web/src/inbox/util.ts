@@ -330,6 +330,14 @@ export function startingDisposition(roles: string[], last: LastDisposition | nul
   if (fits) return { audience: last!.audience || guess, reason: last!.reason, outcome: last!.outcome, carried: true };
   return { audience: guess, carried: false };
 }
+/**
+ * The Done pop-up's Reason and Outcome lists, A to Z whatever order they arrive in (the server
+ * keeps Kustomer's order), with "Other" kept last. Returns a new list; the one given is untouched.
+ */
+export function optionsAZ(list: readonly string[] | null | undefined): string[] {
+  const isOther = (x: string) => /^other\b/i.test(x.trim());
+  return [...(list || [])].sort((a, b) => Number(isOther(a)) - Number(isOther(b)) || a.localeCompare(b, 'en', { sensitivity: 'base' }));
+}
 
 
 // Email formatting in the reply box. The box stays plain text; the toolbar writes the marks the

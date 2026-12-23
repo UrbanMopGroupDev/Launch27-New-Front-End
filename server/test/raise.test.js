@@ -270,6 +270,33 @@ describe('raise: pay rate and helpers', () => {
   });
 });
 
+describe('cleaner reports 2.0: former cleaners', () => {
+  test('a former cleaner with no visits in the dates picked still has a report; nobody at all is a clear "no report"', async () => {
+    const db = await openDb();
+    const config = loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' });
+    const fetchImpl = createMockLaunch27({ password: 'demo' });
+    const schedule = createSchedule({ db, config, fetchImpl, log: quiet });
+    const first = createReports({ db, config, fetchImpl, schedule, log: quiet });
+    await schedule.sync();
+    await first.sync();
+    // Put one old visit (the oldest the reports hold) under a cleaner who is on nobody's list.
+    const row = (await db.query("SELECT id, data FROM report_snapshots WHERE status = 'done' ORDER BY id DESC LIMIT 1")).rows[0];
+    const oldest = [...row.data.visits].sort((a, b) => (a.date < b.date ? -1 : 1))[0];
+    const former = { ...oldest, key: 'former-1', booking_id: 990001, teams: [{ ...oldest.teams[0], id: 990001, name: 'Ada Example' }] };
+    await db.query('UPDATE report_snapshots SET data = $1::jsonb WHERE id = $2', [JSON.stringify({ ...row.data, visits: [...row.data.visits, former] }), row.id]);
+    const reports = createReports({ db, config, fetchImpl, schedule, log: quiet });
+
+    const recent = await reports.cleaner2(990001, '4w', { admin: false });
+    assert.equal(recent.cleaner.name, 'Ada Example');
+    assert.equal(recent.cleaner.status_label, 'Not in the active list');
+    assert.equal(recent.stats.visits, 0);
+    assert.ok(former.date < recent.from, 'the old visit is before the dates picked');
+    const year = await reports.cleaner2(990001, '12m', { admin: false });
+    assert.equal(year.stats.visits, 1);
+    await assert.rejects(() => reports.cleaner2(990002, '4w', { admin: false }), (err) => err.status === 404 && /no visits in the last 12 months/.test(err.message));
+  });
+});
+
 describe('raise: service on the sample Launch27', () => {
   test('raise verdicts and pay are admin-only; drops and reviews feed the report', async () => {
     const db = await openDb();

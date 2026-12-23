@@ -252,6 +252,14 @@ describe('inbox service', () => {
     assert.equal(n.length, 1);
   });
 
+  test('a tag at the end of a sentence still notifies: "@sam." is @sam', async () => {
+    assert.deepEqual([...svc.mentionHandles('Thanks @Sam. Also @alex.agent, and info@example.com- @.')], ['sam', 'alex.agent', 'example.com']);
+    const r = await ingest({ channel: 'email', from: 'mention-stop@example.com', to: UM.info, subject: 'M2', body: 'x', at: t0 });
+    await db.tx((q) => svc.addNote(q, agent, r.conversationId, 'Covered this one while you were away @sam.'));
+    const n = (await db.query("SELECT * FROM notifications WHERE user_id = $1 AND kind = 'mention' AND conversation_id = $2", [agent2.id, r.conversationId])).rows;
+    assert.equal(n.length, 1);
+  });
+
   test('the worker warns, then marks a breach; snoozing pauses the clock', async () => {
     const r = await ingest({ channel: 'sms', from: '613-555-0166', to: UM.smsOttawa, body: 'hello', at: t0 }, { lookup: { name: 'Cleaner Two', roles: ['cleaner'], identities: [] } });
     const due = new Date((await conv(r.conversationId)).sla_due_at);

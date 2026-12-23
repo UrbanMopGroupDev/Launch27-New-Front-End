@@ -35,7 +35,10 @@ Everyone signed in can see and work complaints, as in Kustomer.
 and the saved searches with their filters. Kustomer's field-definition API was not readable with
 that key, so a picklist option nobody has ever used would be missing: add it in `fields.js`.
 
-**Record.** Title, Open / Snoozed / Done, snooze, mark done, "Assign to me", assigned user, then
+**Record.** Title, Open / Snoozed / Done, snooze, mark done, "Assign to me", assigned user, a
+**Summary** box (who, booking and service date, cleaner(s), what went wrong in a few lines, what
+was offered, status: read from the fields below, display only, long notes cut with **Show all**;
+`web/src/tracker/summary.ts`), then
 four panels (Complaint Information, Resolution Information, Approval, Complaint Category) and an
 internal comments thread. Typing `@name` in a comment notifies that person (the bell opens the
 complaint). Each field saves when you leave it. It links to its inbox conversation, its contact,

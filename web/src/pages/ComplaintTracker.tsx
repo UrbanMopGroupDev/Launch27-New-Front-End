@@ -9,6 +9,7 @@ import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
 import { DeleteDialog, DeletedBanner } from '../tracker/DeleteComplaint';
+import { ComplaintSummaryBox } from '../tracker/ComplaintSummaryBox';
 import { tracker, cleanersOf, type ComplaintCleaner, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
@@ -863,6 +864,8 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {r.l27_booking_id ? <> · <Link to={`/bookings/${r.l27_booking_id}`}>Booking #{r.l27_booking_id}</Link></> : null}
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
+      {/* Read this first: the whole complaint in one box, from the fields below. */}
+      <ComplaintSummaryBox record={r} />
       {!deleted && <CustomerCard id={id} record={r} />}
       {meta.playbook && !deleted && <WorkedBefore id={id} record={r} />}
       {meta.extras && !deleted && <LogDecision id={id} users={meta.users} />}
