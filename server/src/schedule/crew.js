@@ -1,6 +1,7 @@
 // How many cleaners a booking calls for (docs/short-a-cleaner.md). Launch27 has no field for it, so:
 //   1. an hourly service says it ("2 Cleaners x 3.00 Hours": hourly.quantity), and that is final;
-//   2. otherwise its length decides: over rule.three hours calls for three, rule.two hours or longer for two.
+//   2. otherwise its length decides: rule.three hours or longer calls for three, rule.two hours or longer for two
+//      (the Residential team's rule: 5 hours and above needs two, 9 hours and above needs three).
 // rule: { two, three } in hours (config.crewHours); 0 turns that step off.
 // The web copy of this rule is web/src/lib/crew.ts; keep the two the same.
 
@@ -20,7 +21,7 @@ export function cleanersNeeded(visit, rule = {}) {
   const minutes = Number(visit?.duration);
   const two = Number(rule?.two) || 0;
   const three = Number(rule?.three) || 0;
-  if (three > 0 && minutes > three * 60) return { needed: 3, why: 'long', hours: three };
+  if (three > 0 && minutes >= three * 60) return { needed: 3, why: 'long', hours: three };
   if (two > 0 && minutes >= two * 60) return { needed: 2, why: 'long', hours: two };
   return null;
 }

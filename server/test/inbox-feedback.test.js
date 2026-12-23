@@ -6,6 +6,7 @@ import { openDb } from '../src/db/index.js';
 import { seed, UM } from '../src/inbox/seed.js';
 import * as svc from '../src/inbox/service.js';
 import { fillTemplate, templateKey, templateVars } from '../src/inbox/templates.js';
+import { phoneSearchDigits } from '../src/inbox/normalize.js';
 import { createApp } from '../src/app.js';
 
 describe('personalization variables', () => {
@@ -246,6 +247,25 @@ describe('Ops Portal feedback: /api', () => {
     const no = await api(`/api/conversations/${email}`, { subject: 'Something else' }, 'PATCH');
     assert.equal(no.status, 400);
     assert.match(no.body.error, /subject line of its email/);
+  });
+
+  test('search by phone number in any format: the texts with that number and the notices that name it', async () => {
+    assert.equal(phoneSearchDigits('(613) 555-0377'), '6135550377');
+    assert.equal(phoneSearchDigits('+1 613.555.0377'), '6135550377');
+    assert.equal(phoneSearchDigits('555-0377'), '5550377');
+    for (const no of ['', '0377', 'Ada 613-555-0377', '255101', 'Key pickup']) assert.equal(phoneSearchDigits(no), null, no);
+    const text = await sim({ channel: 'sms', from: '613-555-0377', to: UM.smsOttawa, body: 'On my way' });
+    const notice = await sim({ channel: 'email', from: 'notify@ringcentral.com', to: UM.info, subject: 'New Call from UM-Ops - OTTAWAHULL ON (613) 555-0377', body: 'You have a missed call.', thread_key: 'api-rc-1' });
+    const other = await sim({ channel: 'email', from: 'notify@ringcentral.com', to: UM.info, subject: 'New Call from UM-Ops - OTTAWAHULL ON (613) 555-0378', body: 'You have a missed call.', thread_key: 'api-rc-2' });
+    const found = async (q) => (await api(`/api/conversations?view=all&status=all&q=${encodeURIComponent(q)}`)).body.map((c) => Number(c.id)).filter((id) => [text, notice, other].map(Number).includes(id)).sort((x, y) => x - y);
+    const both = [Number(text), Number(notice)].sort((x, y) => x - y);
+    for (const q of ['(613) 555-0377', '613-555-0377', '6135550377', '+1 613 555 0377', '1 (613) 555-0377', '555-0377']) assert.deepEqual(await found(q), both, q);
+    // Text that is not a number is searched as before.
+    assert.deepEqual(await found('OTTAWAHULL'), [Number(notice), Number(other)].sort((x, y) => x - y));
+    // The person saved under the number is what the search box shows above the conversations (the screen pop's lookup).
+    const who = (await api('/api/lookup?kind=phone&value=' + encodeURIComponent('(613) 555-0377'))).body;
+    assert.equal(who.contacts.length, 1);
+    assert.equal(Number(who.contacts[0].id), Number((await api(`/api/conversations/${text}`)).body.contact.id));
   });
 
   test("a client's name can be corrected from the conversation", async () => {

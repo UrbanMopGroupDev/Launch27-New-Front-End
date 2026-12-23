@@ -3147,3 +3147,36 @@ body.ws-resizing iframe { pointer-events: none; }
 .sc-change.worse { color: var(--danger); }
 .sc-table tr.sc-me td { background: var(--accent-soft, #eef6f5); }
 .sc-note { margin-top: 10px; }
+
+/* @ in an internal note: the picker, who will be told, and the tag in the saved note. */
+.mention-pop { display: flex; flex-direction: column; max-height: 216px; overflow-y: auto; margin: 4px 14px; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.08); }
+.note-editor .mention-pop { margin: 4px 0; }
+.mention-item { display: block; flex: none; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; color: var(--text); padding: 6px 8px; cursor: pointer; font-weight: 400; }
+.mention-item.active { background: #e8f0fe; }
+.mention-telling { color: #92400e; padding: 2px 14px 0; }
+.note-editor .mention-telling { padding: 4px 0 0; }
+.mention { background: #fde68a; color: #78350f; border-radius: 4px; padding: 0 3px; font-weight: 600; }
+
+/* Inbox search by phone number: the saved person above the conversations; the caller's name on a phone notice. */
+.ws-number { margin: 8px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #f1f5fd; display: flex; flex-direction: column; gap: 4px; }
+.ws-number-title { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); font-weight: 600; }
+.ws-number-person { display: flex; align-items: baseline; gap: 4px; color: var(--text); text-decoration: none; padding: 2px 0; }
+.ws-number-person:hover b { text-decoration: underline; }
+.ws-number-open { margin-left: auto; font-size: 12px; color: var(--accent, #0b6b83); white-space: nowrap; }
+.notice-caller { margin-top: 2px; }
+
+/* Complaint page: the summary box above the panels. */
+.ct-summary { margin-bottom: 14px; background: #f8fafc; border-left: 4px solid var(--accent, #0b6b83); }
+.ct-summary h2 { margin: 0 0 8px; }
+.ct-summary dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 6px 14px; margin: 0; }
+.ct-summary dt { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; padding-top: 2px; }
+.ct-summary dd { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.ct-summary-full { white-space: pre-wrap; }
+@media (max-width: 640px) { .ct-summary dl { grid-template-columns: 1fr; gap: 2px; } .ct-summary dd { margin-bottom: 8px; } }
+
+/* Teams search: a cleaner found outside this business (Commercial), listed last. */
+tr.other-brand td { background: #f6f7fd; }
+
+/* Cleaner reports 2.0: Active / Inactive / All, and former cleaners with no visits in the dates picked. */
+.rep-who .seg-btn { padding: 6px 12px; font-size: 13px; }
+tr.rep-novisits td { background: #fafafa; }
