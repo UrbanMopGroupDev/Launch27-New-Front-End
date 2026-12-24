@@ -597,7 +597,8 @@ export interface GoogleReviewStatus {
   id: number;
   customer_id: number | null;
   contact_id: number | null;
-  status: ReviewStatus;
+  /** null: not asked yet, with a note. */
+  status: ReviewStatus | null;
   label: string;
   note: string | null;
   source: 'platform' | 'kustomer' | 'google';
@@ -876,6 +877,8 @@ export const inbox = {
   kustomerReviewRollback: (id: number) => call<KustomerReviewRun>('POST', `/admin/kustomer/google-reviews/${id}/rollback`),
   reviewStatus: (who: ReviewOwner) => call<{ status: GoogleReviewStatus | null }>('GET', `/google-review-status${qs(who)}`),
   setReviewStatus: (who: ReviewOwner, status: ReviewStatus | null, note?: string) => call<{ status: GoogleReviewStatus | null }>('PUT', '/google-review-status', { ...who, status, ...(note !== undefined ? { note } : {}) }),
+  /** Only the note (empty removes it); the status stays as it is. */
+  setReviewNote: (who: ReviewOwner, note: string) => call<{ status: GoogleReviewStatus | null }>('PUT', '/google-review-status', { ...who, note }),
   reviewsToAsk: (params: { days?: number; show?: string }) => call<GoogleReviewList>('GET', `/google-review-status/to-ask${qs(params)}`),
   kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[]; keep_days: number | null }) => call<KustomerCutoverCheck | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/check', body),
   kustomerCutoverJob: () => call<{ job: KustomerCutoverJob | null; result: KustomerCutoverCheck | KustomerCutoverRun | null }>('GET', '/admin/kustomer/cutover/job'),

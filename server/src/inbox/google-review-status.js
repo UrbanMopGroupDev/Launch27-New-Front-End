@@ -3,10 +3,13 @@
 // went. Shown and changed on the Customer 360. The Google reviews page lists everyone who rated
 // a clean "IT WAS GREAT" (Launch27's ratings, plus the Google Reviews queue) and hasn't reviewed
 // or opted out yet: the list of who to call.
+// A note can be kept with or without a status ("No answer, try Friday" on someone not asked
+// yet): a row with a note and no status is a note only, and that person stays on To ask.
 // Kept in the platform only: nothing here goes to Launch27, Google or the customer.
 //
 //   GET  /api/google-review-status?customer=|contact=      one person's status (or null)
 //   PUT  /api/google-review-status                          set or clear it { customer|contact, status|null, note }
+//                                                           (note without status: only the note changes)
 //   POST /api/google-review-status/bulk                     supervisors and admins: many at once
 //   GET  /api/google-review-status/to-ask?days=&show=       the Google reviews list (show: open | asked | received | do_not_contact | all)
 import { audit } from './service.js';
@@ -33,8 +36,8 @@ const out = (r) =>
     id: Number(r.id),
     customer_id: r.l27_customer_id == null ? null : Number(r.l27_customer_id),
     contact_id: r.contact_id == null ? null : Number(r.contact_id),
-    status: r.status,
-    label: STATUS_LABEL[r.status],
+    status: r.status || null,
+    label: STATUS_LABEL[r.status] || 'Not asked yet',
     note: r.note || null,
     source: r.source,
     // From Kustomer: when Kustomer last changed that customer (the status date is not kept there).
@@ -68,28 +71,40 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
     return { status: out(await find(q, await person(q, who))) };
   }
 
-  /** Set (or clear, with status null) one person's status. Whoever sets it owns it: imports leave it alone. */
+  /**
+   * Set (or clear, with status null) one person's status, their note, or both. Left out, the
+   * status or the note stays as it is; a note stays when the status changes or is cleared, so
+   * "Not asked yet" can carry a note. Whoever sets it owns it: imports leave it alone.
+   */
   async function set(user, { status, note, ...who } = {}, { source = 'platform', q: outer = null } = {}) {
-    if (status === undefined) throw fail(400, 'Say which status (or null to clear it)');
-    if (status !== null && !STATUSES.includes(status)) throw fail(400, `Status must be one of ${STATUSES.join(', ')}, or empty`);
     const text = note === undefined ? undefined : clean(note) || null;
+    if (status === undefined && text === undefined) throw fail(400, 'Say which status (or null to clear it), or give a note');
+    if (status != null && !STATUSES.includes(status)) throw fail(400, `Status must be one of ${STATUSES.join(', ')}, or empty`);
     if (text && text.length > NOTE_MAX) throw fail(400, `Keep the note under ${NOTE_MAX} characters`);
     const work = async (q) => {
       const p = await person(q, who);
       const cur = await find(q, p, true);
-      if (status === null) {
+      const subject = p.customer || `contact:${p.contact}`;
+      const was = cur?.status || null;
+      const next = status === undefined ? was : status;
+      const nextNote = text === undefined ? cur?.note || null : text;
+      if (!next && !nextNote) {
         if (!cur) return { status: null };
         await q.query('DELETE FROM google_review_status WHERE id = $1', [cur.id]);
-        await audit(q, user?.id, 'google_review_status.cleared', 'customer', p.customer || `contact:${p.contact}`, { from: cur.status });
+        if (was) await audit(q, user?.id, 'google_review_status.cleared', 'customer', subject, { from: was });
+        else await audit(q, user?.id, 'google_review_status.note', 'customer', subject, { note: 'removed' });
         return { status: null };
       }
-      if (cur && cur.status === status && (text === undefined || text === (cur.note || null))) return { status: out(cur) };
+      if (cur && was === next && (cur.note || null) === nextNote) return { status: out(cur) };
       if (cur) {
-        await q.query('UPDATE google_review_status SET status = $2, note = $3, source = $4, updated_by = $5, updated_at = now() WHERE id = $1', [cur.id, status, text === undefined ? cur.note : text, source, user?.id ?? null]);
+        await q.query('UPDATE google_review_status SET status = $2, note = $3, source = $4, updated_by = $5, updated_at = now() WHERE id = $1', [cur.id, next, nextNote, source, user?.id ?? null]);
       } else {
-        await q.query('INSERT INTO google_review_status (l27_customer_id, contact_id, status, note, source, updated_by) VALUES ($1,$2,$3,$4,$5,$6)', [p.customer, p.contact, status, text ?? null, source, user?.id ?? null]);
+        await q.query('INSERT INTO google_review_status (l27_customer_id, contact_id, status, note, source, updated_by) VALUES ($1,$2,$3,$4,$5,$6)', [p.customer, p.contact, next, nextNote, source, user?.id ?? null]);
       }
-      await audit(q, user?.id, 'google_review_status.set', 'customer', p.customer || `contact:${p.contact}`, { from: cur?.status || null, to: status, source });
+      // The log says what changed, never the note's words.
+      if (was !== next && next) await audit(q, user?.id, 'google_review_status.set', 'customer', subject, { from: was, to: next, source });
+      else if (was !== next) await audit(q, user?.id, 'google_review_status.cleared', 'customer', subject, { from: was });
+      else await audit(q, user?.id, 'google_review_status.note', 'customer', subject, { note: nextNote ? (cur?.note ? 'changed' : 'added') : 'removed' });
       return { status: out(await find(q, p)) };
     };
     return outer ? work(outer) : db.tx(work);
@@ -113,11 +128,11 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
             result.skipped_do_not_contact++;
             continue;
           }
-          if (cur && only_if_empty) {
+          if (cur?.status && only_if_empty) {
             result.skipped_has_status++;
             continue;
           }
-          if (cur?.status === r.status) {
+          if (cur?.status && cur.status === r.status) {
             result.unchanged++;
             continue;
           }
@@ -177,7 +192,8 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
    *   - conversations in the Google Reviews queue (the rating email), for a rating newer than
    *     last night's copy of Launch27 or from someone Launch27 doesn't know.
    * show: 'open' (not asked yet: the default, who to call), 'asked' (emailed or promised: asked
-   * once, not asked again), 'all', or one status.
+   * once, not asked again), 'all', or one status. Someone with a note and no status is not
+   * asked yet: on 'open', with their note.
    */
   async function toAsk({ days = 120, show = 'open', limit = 500 } = {}) {
     const d = Math.min(730, Math.max(1, Number(days) || 120));
@@ -236,7 +252,7 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
     for (const [key, p] of people) {
       const st = statusOf.get(key) || null;
       counts[st?.status || 'none']++;
-      const wanted = show === 'all' ? true : show === 'asked' ? ASKED.includes(st?.status) : STATUSES.includes(show) ? st?.status === show : !st;
+      const wanted = show === 'all' ? true : show === 'asked' ? ASKED.includes(st?.status) : STATUSES.includes(show) ? st?.status === show : !st?.status;
       if (!wanted) continue;
       const c = p.customer_id ? l27Of.get(p.customer_id) : null;
       rows.push({
@@ -256,7 +272,7 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
         subject: p.subject,
         conversation_status: p.conversation_status,
         status: st?.status || null,
-        label: st ? STATUS_LABEL[st.status] : 'Not asked yet',
+        label: st?.status ? STATUS_LABEL[st.status] : 'Not asked yet',
         note: st?.note || null,
         source: st?.source || null,
         status_updated_at: st?.updated_at || null,
@@ -265,7 +281,7 @@ export function createGoogleReviewStatus({ db, reports = null, now = () => Date.
     }
     rows.sort((a, b) => (a.rated_at < b.rated_at ? 1 : a.rated_at > b.rated_at ? -1 : 0));
     // Counts only (no names): shows in the logs whether the list is being fed.
-    if (show === 'open') log?.('info', 'google reviews list', { days: d, from_ratings: ratings.byCustomer.size, from_emails: emails.length, ratings_as_of: ratings.asOf, ...counts, with_phone: rows.filter((r) => r.phone).length, to_ask: rows.length });
+    if (show === 'open') log?.('info', 'google reviews list', { days: d, from_ratings: ratings.byCustomer.size, from_emails: emails.length, ratings_as_of: ratings.asOf, ...counts, with_phone: rows.filter((r) => r.phone).length, with_note: rows.filter((r) => r.note).length, to_ask: rows.length });
     return { days: d, show, counts, total: rows.length, ratings_as_of: ratings.asOf, people: rows.slice(0, max) };
   }
 
