@@ -167,6 +167,23 @@ describe("Kustomer's Google review statuses: check, import, run again, roll back
     assert.equal((await rows(db)).length, 1);
   });
 
+  test("someone with only a note here gets Kustomer's status and keeps the note; a roll-back leaves the note", async () => {
+    await db.query('DELETE FROM google_review_status');
+    await statuses.set(user, { customer_id: 1, note: 'No answer, try Friday' }); // Ada: not asked yet, with a note
+    const check = await migration.reviewStatusCheck();
+    assert.equal(check.to_set, 4);
+    assert.equal(check.kept, 0);
+    const run = await migration.reviewStatusImport(user);
+    assert.equal(run.counts.set, 4);
+    const ada = (await statuses.get({ customer_id: 1 })).status;
+    assert.deepEqual([ada.status, ada.note, ada.source], ['received', 'No answer, try Friday', 'kustomer']);
+    assert.equal((await migration.reviewStatusCheck()).unchanged, 4);
+    await migration.reviewStatusRollback(user, Number(run.id));
+    const back = (await statuses.get({ customer_id: 1 })).status;
+    assert.deepEqual([back.status, back.note, back.source, back.updated_by_name], [null, 'No answer, try Friday', 'platform', 'Kim Example']);
+    assert.equal((await rows(db)).length, 1, 'the rest of the run is gone');
+  });
+
   test('a key that may not search gets a clear answer', async () => {
     const refusing = createSyntheticKustomer(k.data, { hooks: { beforeSearch: () => { throw Object.assign(new Error('Kustomer returned 403'), { status: 403 }); } } });
     const m = createKustomerMigration({ db, config: { production: false, kustomerExportKey: KEY }, l27Directory, ourDomains: [], sourceOverride: { kind: 'synthetic', source: createKustomerSource(refusing, { rpm: 100_000 }) } });
@@ -202,10 +219,41 @@ describe('Google review status on a customer, and the Google reviews list', () =
     assert.equal((await s.get({ contact_id: linked.id })).status.note, 'Left a voicemail too', 'a status change keeps the note');
     await assert.rejects(s.set(user, { customer_id: 501, status: 'maybe' }), { status: 400 });
     await assert.rejects(s.set(user, { customer_id: 501 }), { status: 400 });
-    await s.set(user, { customer_id: 501, status: null });
+    // Back to "Not asked yet": the note stays; taking the note away too leaves nothing.
+    const cleared = (await s.set(user, { customer_id: 501, status: null })).status;
+    assert.deepEqual([cleared.status, cleared.label, cleared.note], [null, 'Not asked yet', 'Left a voicemail too']);
+    assert.equal((await s.set(user, { customer_id: 501, note: '' })).status, null);
     assert.equal((await s.get({ customer_id: 501 })).status, null);
+    assert.deepEqual(await rows(db), []);
     const log = (await db.query("SELECT action FROM audit_log WHERE action LIKE 'google_review_status.%' ORDER BY id")).rows.map((r) => r.action);
-    assert.deepEqual(log, ['google_review_status.set', 'google_review_status.set', 'google_review_status.cleared']);
+    assert.deepEqual(log, ['google_review_status.set', 'google_review_status.set', 'google_review_status.cleared', 'google_review_status.note']);
+  });
+
+  test('a note on someone not asked yet: kept on its own, and through a status', async () => {
+    await assert.rejects(s.set(user, { customer_id: 551 }), { status: 400 });
+    await assert.rejects(s.set(user, { customer_id: 551, note: 'x'.repeat(1001) }), { status: 400 });
+    assert.equal((await s.set(user, { customer_id: 551, note: '   ' })).status, null, 'an empty note on nobody makes nothing');
+    const noted = (await s.set(user, { customer_id: 551, note: ' No answer, try Friday ' })).status;
+    assert.deepEqual([noted.status, noted.label, noted.note, noted.updated_by_name], [null, 'Not asked yet', 'No answer, try Friday', 'Kim Example']);
+    // Only the note: a status someone else has set in the meantime is left as it is.
+    await s.set(user, { customer_id: 551, status: 'promised' });
+    const both = (await s.set(user, { customer_id: 551, note: 'Reached on the second call' })).status;
+    assert.deepEqual([both.status, both.note], ['promised', 'Reached on the second call']);
+    assert.equal((await s.set(user, { customer_id: 551, note: '' })).status.status, 'promised', 'removing the note keeps the status');
+    assert.equal((await s.get({ customer_id: 551 })).status.note, null);
+    // Bulk "only if empty" treats a note alone as no status yet, and keeps the note.
+    await s.set(user, { customer_id: 552, note: 'Asked to call back in January' });
+    const r = await s.bulk(user, { rows: [{ customer: 552, status: 'received' }], only_if_empty: true, source: 'google' });
+    assert.deepEqual([r.set, r.skipped_has_status], [1, 0]);
+    const after = (await s.get({ customer_id: 552 })).status;
+    assert.deepEqual([after.status, after.note], ['received', 'Asked to call back in January']);
+    // The log says a note changed, never what it says.
+    const notes = (await db.query("SELECT detail FROM audit_log WHERE action = 'google_review_status.note' ORDER BY id")).rows;
+    assert.ok(notes.length >= 3);
+    assert.ok(!JSON.stringify(notes).includes('Friday'));
+    await s.set(user, { customer_id: 551, status: null });
+    await s.set(user, { customer_id: 552, status: null });
+    await s.set(user, { customer_id: 552, note: null });
   });
 
   test('bulk never replaces "do not contact", and can leave existing statuses alone', async () => {
@@ -239,6 +287,16 @@ describe('Google review status on a customer, and the Google reviews list', () =
     assert.deepEqual(open.counts, { none: 1, emailed: 1, promised: 0, received: 1, do_not_contact: 0 });
     assert.deepEqual((await s.toAsk({ show: 'received' })).people.map((p) => p.name), ['Already Reviewed']);
     assert.equal((await s.toAsk({ show: 'all', days: 730 })).people.length, 4);
+    // A note alone: still to ask, with the note and who wrote it; a status then takes them off.
+    await s.set(user, { customer_id: 501, note: 'No answer, try Friday' });
+    const noted = await s.toAsk({});
+    assert.deepEqual(noted.people.map((p) => [p.name, p.status, p.label, p.note, p.updated_by_name]), [['Ada Example', null, 'Not asked yet', 'No answer, try Friday', 'Kim Example']]);
+    assert.ok(noted.people[0].status_updated_at);
+    assert.deepEqual(noted.counts, open.counts);
+    await s.set(user, { customer_id: 501, status: 'promised' });
+    assert.deepEqual((await s.toAsk({})).people, []);
+    assert.equal((await s.toAsk({ show: 'asked' })).people.find((p) => p.name === 'Ada Example').note, 'No answer, try Friday');
+    await s.set(user, { customer_id: 501, status: null, note: null });
   });
 
   test("the list comes from Launch27's happy ratings: phone, clean and cleaner, one row per customer", async () => {
@@ -335,7 +393,12 @@ describe('/api/google-review-status', () => {
     const put = await call(agent, 'PUT', '/google-review-status', { customer: 7, status: 'promised' });
     assert.equal(put.status, 200);
     assert.equal(put.body.status.status, 'promised');
-    assert.equal((await call(agent, 'PUT', '/google-review-status', { customer: 7, note: 'only a note' })).status, 400, 'no status given: nothing is cleared by accident');
+    assert.equal((await call(agent, 'PUT', '/google-review-status', { customer: 7 })).status, 400, 'neither a status nor a note: nothing is cleared by accident');
+    const noted = await call(agent, 'PUT', '/google-review-status', { customer: 7, note: 'only a note' });
+    assert.deepEqual([noted.status, noted.body.status.status, noted.body.status.note], [200, 'promised', 'only a note'], 'a note without a status changes the note only');
+    const alone = await call(agent, 'PUT', '/google-review-status', { customer: 9, note: 'No answer, try Friday' });
+    assert.deepEqual([alone.status, alone.body.status.status, alone.body.status.label], [200, null, 'Not asked yet']);
+    assert.ok((await call(agent, 'PUT', '/google-review-status', { customer: 9, note: '' })).body.status === null);
     assert.equal((await call(boss, 'GET', '/google-review-status?customer=7')).body.status.label, 'Promised a review');
     assert.equal((await call(agent, 'POST', '/google-review-status/bulk', { rows: [{ customer: 8, status: 'received' }] })).status, 403);
     assert.equal((await call(boss, 'POST', '/google-review-status/bulk', { rows: [{ customer: 8, status: 'received' }], source: 'google' })).body.set, 1);

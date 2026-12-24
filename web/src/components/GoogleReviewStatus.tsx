@@ -7,6 +7,7 @@ import { inbox, REVIEW_STATUS_LABEL, type GoogleReviewStatus as Status, type Rev
 // platform only: nothing here goes to Launch27, Google or the customer.
 //   GET/PUT /api/google-review-status
 const ORDER: ReviewStatus[] = ['emailed', 'promised', 'received', 'do_not_contact'];
+// A note can be kept without a status (not asked yet, e.g. "No answer, try Friday").
 const TONE: Record<ReviewStatus, string> = { emailed: 'chip', promised: 'chip warn', received: 'chip ok', do_not_contact: 'chip neg' };
 
 export function reviewByline(s: Status): string {
@@ -33,7 +34,8 @@ export function GoogleReviewStatus({ customerId, contactId, compact }: { custome
     setBusy(true);
     setError(null);
     try {
-      await inbox.setReviewStatus(owner, status, text);
+      if (text === undefined) await inbox.setReviewStatus(owner, status);
+      else await inbox.setReviewNote(owner, text);
       setNoting(false);
       await qc.invalidateQueries({ queryKey: ['review-status'] });
       await qc.invalidateQueries({ queryKey: ['reviews-to-ask'] });
@@ -48,7 +50,7 @@ export function GoogleReviewStatus({ customerId, contactId, compact }: { custome
     <div className={compact ? 'grs compact' : 'grs'} aria-label="Google review">
       <div className="grs-head">
         <span className="eyebrow">⭐ Google review</span>
-        {cur && <span className={TONE[cur.status]}>{cur.label}</span>}
+        {cur?.status && <span className={TONE[cur.status]}>{cur.label}</span>}
       </div>
       {q.isError && <div className="warn small">Couldn't load the Google review status.</div>}
       <div className="grs-row">
@@ -59,23 +61,23 @@ export function GoogleReviewStatus({ customerId, contactId, compact }: { custome
             <option key={s} value={s}>{REVIEW_STATUS_LABEL[s]}</option>
           ))}
         </select>
-        {cur && !noting && (
+        {!noting && !q.isLoading && !q.isError && (
           <button type="button" className="link small" disabled={busy} onClick={() => {
-              setNote(cur.note || '');
+              setNote(cur?.note || '');
               setNoting(true);
             }}>
-            {cur.note ? 'Edit note' : 'Add note'}
+            {cur?.note ? 'Edit note' : 'Add note'}
           </button>
         )}
       </div>
       {cur?.status === 'do_not_contact' && <div className="warn small">They asked not to be contacted about a review again.</div>}
       {cur?.note && !noting && <p className="grs-note small">{cur.note}</p>}
-      {noting && cur && (
+      {noting && (
         <form
           className="grs-form"
           onSubmit={(e) => {
             e.preventDefault();
-            save(cur.status, note);
+            save(cur?.status ?? null, note);
           }}
         >
           <label className="sr-only" htmlFor={`grs-note-${key[1]}`}>Note</label>
