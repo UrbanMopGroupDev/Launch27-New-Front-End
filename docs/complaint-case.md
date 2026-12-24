@@ -129,5 +129,5 @@ booking. Credits are not applied in Launch27.
 
 `server/src/tracker/case.js` (rules, clocks, detection, auto-close), `margin.js`, `business-days.js`,
 routes in `server/src/tracker/api.js` (`/api/tracker/case/*`, `/api/tracker/complaints/:id/resolution`,
-`/escalation`, `/photos`), migration `0072_complaint_case_v2.sql`. Tests: `case-v2.test.js`,
+`/escalation`, `/photos`), migration `0078_complaint_case_v2.sql`. Tests: `case-v2.test.js`,
 `case-v2-api.test.js`, `case-margin.test.js`.

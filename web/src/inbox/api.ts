@@ -19,6 +19,8 @@ export interface User {
   brand?: string | null;
   /** On the Residential team (active, home business Residential or both): can be given conversations. */
   assignable?: boolean;
+  /** When their profile photo was uploaded (none: initials). */
+  photo_at?: string | null;
   status?: (AgentStatus & { status_since: string | null }) | null;
   statuses?: AgentStatus[];
 }
@@ -80,6 +82,11 @@ export interface WorkspaceSettings {
   sms_opener: string;
   /** Unassigned stall alert: how many waiting, over how many minutes, repeated at most every N minutes (0 = off). */
   stall_alert_count: number;
+  held_alert_minutes: number;
+  team_signature: string;
+  scorecard_shared: boolean;
+  scorecard_ranking: boolean;
+  held_escalate_minutes: number;
   stall_alert_minutes: number;
   stall_alert_every_minutes: number;
 }
@@ -182,6 +189,48 @@ export interface Complaint {
   status?: 'open' | 'resolved';
 }
 
+/** One person's week on the team scorecard (server/src/inbox/scorecard.js). */
+export interface WeekNumbers {
+  done: number;
+  replies: number;
+  reply_minutes: number | null;
+  done_hours: number | null;
+  nudges: number;
+}
+export interface ScorecardPerson extends WeekNumbers {
+  id: number;
+  name: string;
+  photo_at: string | null;
+  rank: number | null;
+  before: WeekNumbers;
+  open_now: number | null;
+  oldest_open_at: string | null;
+}
+export interface Scorecard {
+  week: { start: string; end: string };
+  before: { start: string; end: string };
+  shared: boolean;
+  ranking: boolean;
+  timezone: string;
+  people: ScorecardPerson[];
+  me: number;
+}
+
+export interface SignatureDetails {
+  title: string;
+  direct_phone: string;
+}
+/** team: everyone's emails end with the team signature (body, filled in with this person's details). */
+export interface MySignatureInfo {
+  body: string;
+  team: boolean;
+  custom: boolean;
+  fallback: string;
+  details: SignatureDetails;
+  /** With the team signature: which of the person's own details it uses (only those are asked for). */
+  uses?: { title: boolean; direct_phone: boolean };
+}
+
 export interface ConversationRow {
   id: number;
   channel: Channel;
@@ -201,6 +250,7 @@ export interface ConversationRow {
   queue_name: string | null;
   owner_id: number | null;
   owner_name: string | null;
+  owner_photo_at?: string | null;
   contact_id: number | null;
   contact_name: string | null;
   contact_roles: Role[] | null;
@@ -341,7 +391,9 @@ export interface ConversationDetail {
   contact: Contact | null;
   others: { id: number; channel: Channel; status: Status; subject: string | null; last_preview: string | null; last_message_at: string; l27_booking_id: number | null }[];
   queue: Queue | null;
-  owner: { id: number; name: string | null; email: string; presence: Presence } | null;
+  owner: { id: number; name: string | null; email: string; presence: Presence; photo_at?: string | null } | null;
+  /** "Still on it?": when the owner last touched it, and after how many minutes the box asks. */
+  untouched?: { since: string; alert_minutes: number } | null;
   sla_policy: SlaPolicy | null;
   // The linked booking's cleaner, when the conversation has no Cleaner set yet.
   cleaner_from_booking?: { id: number; name: string } | null;
@@ -547,7 +599,8 @@ export interface GoogleReviewStatus {
   id: number;
   customer_id: number | null;
   contact_id: number | null;
-  status: ReviewStatus;
+  /** null: not asked yet, with a note. */
+  status: ReviewStatus | null;
   label: string;
   note: string | null;
   source: 'platform' | 'kustomer' | 'google';
@@ -681,8 +734,20 @@ export interface ChannelStatus {
   sms: { state: ChannelState; provider: string | null; providers: SmsProviderStatus[]; problems?: { provider: 'twilio' | null; problem: string }[] };
 }
 
+/** What a forward is asked to do: addresses as typed (comma separated), and a note on top. */
+export interface ForwardAsk {
+  to: string;
+  cc?: string;
+  bcc?: string;
+  note?: string;
+}
+
 export interface ForwardPreview {
   to: string[];
+  cc: string[];
+  /** Blind copies: each one is a separate email to that address, with bcc_note on top. */
+  bcc: string[];
+  bcc_note: string | null;
   from: string | null;
   subject: string;
   body: string;
@@ -771,13 +836,17 @@ export const inbox = {
   me: () => call<User>('GET', '/me'),
   setPresence: (presence: Presence) => call<{ presence: Presence; requeued: number }>('PUT', '/me/presence', { presence }),
   rename: (name: string) => call<User>('PATCH', '/me', { name }),
+  setPhoto: (type: string, data: string) => call<{ id: number; photo_at: string }>('PUT', '/me/photo', { type, data }),
+  removePhoto: () => call<void>('DELETE', '/me/photo'),
+  stillOnIt: (id: number) => call<unknown>('POST', `/conversations/${id}/still-on-it`),
   users: () => call<User[]>('GET', '/users'),
   updateUser: (id: number, patch: { role?: string; queue_ids?: number[]; name?: string; team_ids?: number[]; capacity?: Capacity; active?: boolean }) => call<User>('PATCH', `/users/${id}`, patch),
   setStatus: (status_id: number) => call<{ status_id: number; status: string; presence: Presence; requeued: number }>('PUT', '/me/status', { status_id }),
   setUserStatus: (userId: number, status_id: number) => call<{ requeued: number }>('PUT', `/users/${userId}/status`, { status_id }),
   workforce: () => call<Workforce>('GET', '/admin/workforce'),
-  signature: () => call<{ body: string; custom: boolean; fallback: string }>('GET', '/me/signature'),
-  saveSignature: (body: string) => call<{ body: string; custom: boolean; fallback: string }>('PUT', '/me/signature', { body }),
+  signature: () => call<MySignatureInfo>('GET', '/me/signature'),
+  saveSignature: (body: string) => call<MySignatureInfo>('PUT', '/me/signature', { body }),
+  saveSignatureDetails: (details: SignatureDetails) => call<MySignatureInfo>('PUT', '/me/signature-details', details),
   saveSettings: (patch: Partial<WorkspaceSettings>) => call<WorkspaceSettings>('PUT', '/admin/settings', patch),
   saveStatuses: (statuses: Partial<AgentStatus>[]) => call<AgentStatus[]>('PUT', '/admin/statuses', { statuses }),
   saveTeams: (teams: Team[]) => call<void>('PUT', '/admin/teams', { teams }),
@@ -813,6 +882,8 @@ export const inbox = {
   kustomerReviewRollback: (id: number) => call<KustomerReviewRun>('POST', `/admin/kustomer/google-reviews/${id}/rollback`),
   reviewStatus: (who: ReviewOwner) => call<{ status: GoogleReviewStatus | null }>('GET', `/google-review-status${qs(who)}`),
   setReviewStatus: (who: ReviewOwner, status: ReviewStatus | null, note?: string) => call<{ status: GoogleReviewStatus | null }>('PUT', '/google-review-status', { ...who, status, ...(note !== undefined ? { note } : {}) }),
+  /** Only the note (empty removes it); the status stays as it is. */
+  setReviewNote: (who: ReviewOwner, note: string) => call<{ status: GoogleReviewStatus | null }>('PUT', '/google-review-status', { ...who, note }),
   reviewsToAsk: (params: { days?: number; show?: string }) => call<GoogleReviewList>('GET', `/google-review-status/to-ask${qs(params)}`),
   kustomerCutoverCheck: (body: { cutoff_at: string | null; exclude: number[]; keep_days: number | null }) => call<KustomerCutoverCheck | KustomerCutoverPending>('POST', '/admin/kustomer/cutover/check', body),
   kustomerCutoverJob: () => call<{ job: KustomerCutoverJob | null; result: KustomerCutoverCheck | KustomerCutoverRun | null }>('GET', '/admin/kustomer/cutover/job'),
@@ -837,8 +908,9 @@ export const inbox = {
   saveDraft: (id: number, text: string) => call<{ ok: true }>('PUT', `/conversations/${id}/draft`, { text }),
   bulkDone: (ids: number[], disposition?: Disposition) => call<{ done: number[]; failed: { id: number; error: string }[] }>('POST', '/conversations/bulk/done', { ids, disposition }),
   /** Forward one email to other addresses: the preview is exactly what would be sent. */
-  forwardPreview: (messageId: number, to: string, note?: string) => call<ForwardPreview>('POST', `/messages/${messageId}/forward/preview`, { to, note }),
-  forward: (messageId: number, body: { to: string; note?: string; idempotency_key?: string }) => call<{ event: Message; forward: { to: string[]; state: string; files_sent: string[]; files_left: string[] } }>('POST', `/messages/${messageId}/forward`, body),
+  forwardPreview: (messageId: number, body: ForwardAsk) => call<ForwardPreview>('POST', `/messages/${messageId}/forward/preview`, body),
+  forward: (messageId: number, body: ForwardAsk & { idempotency_key?: string }) =>
+    call<{ event: Message; forward: { to: string[]; cc: string[]; bcc: string[]; bcc_failed: { to: string; note: string }[]; state: string; files_sent: string[]; files_left: string[] } }>('POST', `/messages/${messageId}/forward`, body),
   personHistory: (id: number) => call<{ messages: Message[]; conversations: number }>('GET', `/conversations/${id}/history`),
   suggested: () => call<{ recent: SuggestedContact[]; frequent: SuggestedContact[] }>('GET', '/contacts/suggested'),
   addEvent: (id: number, text: string, meta: Record<string, unknown> = {}) => call<Message>('POST', `/conversations/${id}/events`, { text, meta }),
@@ -871,6 +943,7 @@ export const inbox = {
   readNotifications: () => call<void>('POST', '/notifications/read'),
   /** Why each waiting conversation isn't assigned, and who works which queue (supervisors and admins). */
   routingCheck: () => call<RoutingCheck>('GET', '/supervisor/routing'),
+  scorecard: (weeksAgo = 0) => call<Scorecard>('GET', `/scorecard?weeks_ago=${weeksAgo}`),
   supervisor: () => call<{ queues: { id: number; name: string; slug: string; open: number; unassigned: number; breached: number; oldest_waiting: string | null; done_today: number }[]; agents: { id: number; name: string | null; email: string; presence: Presence; role: string; open: number; breached: number; done_today: number; status_id: number | null; status: string | null; status_kind: StatusKind | null; status_color: string | null; status_max: number | null; status_since: string | null; away_minutes_today: number }[]; first_response: { median_minutes: number | null; n: number } }>('GET', '/supervisor'),
   rules: () => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('GET', '/admin/rules'),
   saveRules: (rules: Rule[]) => call<{ rules: Rule[]; warnings: { ruleId: number; message: string }[] }>('PUT', '/admin/rules', { rules }),

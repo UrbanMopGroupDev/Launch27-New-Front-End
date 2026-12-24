@@ -10,10 +10,25 @@ const many = async (q, sql, p) => (await q.query(sql, p)).rows;
 
 export const CHANNELS = ['email', 'sms', 'chat', 'voice'];
 
+// The team signature everyone starts with: the person's name, the team's title, the main line and
+// the shared inbox, then the refer-a-friend offer.
+export const TEAM_SIGNATURE = [
+  '**{{name}}**',
+  'Customer Service Rep',
+  'Phone: [613-691-9880](tel:+16136919880)',
+  '[info@urbanmop.ca](mailto:info@urbanmop.ca)',
+  '',
+  'Refer a friend and you both receive a $25 Amazon Gift card. [Get It Now](https://share.urbanmop.ca/email-signature)',
+].join('\n');
+
 export const DEFAULT_SETTINGS = {
   // Most open conversations one person holds at once, all channels together (an email, a
   // text, a chat and a call each count one), unless the agent has their own (capacity.total).
   default_limit: 7,
+  // "Still on it?": nudge the owner of an open conversation nothing has happened on for this
+  // many minutes (held.js; 0 = off), and tell supervisors past held_escalate_minutes (0 = off).
+  held_alert_minutes: 60,
+  held_escalate_minutes: 180,
   // Older per-channel limits. Kept so saved values still read; routing no longer uses them.
   default_capacity: { email: 10, sms: 6, chat: 3, voice: 1 },
   // Going offline hands open and snoozed work back to the queues (Kustomer's behaviour).
@@ -40,6 +55,14 @@ export const DEFAULT_SETTINGS = {
   // The name customers see on our emails ("UrbanMop Residential <info@…>"). Empty: the
   // EMAIL_FROM_NAME setting on the server (else "UrbanMop").
   email_from_name: '',
+  // One signature for the whole team (Support settings -> My email signature). {{name}}, {{title}},
+  // {{email}} and {{direct_phone}} are each person's own; a line whose detail is empty is left out.
+  // Empty: everyone uses their own signature as before.
+  team_signature: TEAM_SIGNATURE,
+  // Team scorecard (/scorecard): everyone sees the whole team (off: agents see only their own
+  // numbers), and the team is ranked by conversations done (off: no ranks).
+  scorecard_shared: true,
+  scorecard_ranking: true,
   // How the first text we send in a conversation starts: filled into the reply box for the
   // agent to carry on from (they can change or delete it). {{first_name}} is the person's
   // first name, {{my_first_name}} the agent's. Empty: no opener.
@@ -151,6 +174,11 @@ export function validateSettings(patch) {
       const name = String(v ?? '').replace(/[\r\n<>"]/g, ' ').replace(/\s+/g, ' ').trim();
       if (name.length > 60) throw new Error('The sender name can be up to 60 characters');
       out[k] = name;
+    } else if (k === 'team_signature') {
+      // null: back to the signature everyone started with.
+      const text = (v === null ? TEAM_SIGNATURE : String(v ?? '')).replace(/\r\n/g, '\n').trim();
+      if (text.length > 2000) throw new Error('The team signature can be up to 2000 characters');
+      out[k] = text;
     } else if (k === 'sms_opener') {
       // One line, kept short: it is the start of a text message. A trailing space stays so
       // the agent types straight on.
@@ -213,7 +241,16 @@ export async function setStatus(q, user, statusId, { by = 'self', requeue, pullW
   return { status, presence: presenceFor(status.kind), requeued };
 }
 
+// A conversation an agent started (New conversation; Message cleaner or Update customer on the
+// Customer card) is work only once something is in it: a message, a note, a call or a saved
+// draft. Until then it is left out of the work lists and counts, out of everyone's limit and out
+// of routing, so opening the composer and leaving needs no "Done" and uses up no place.
+// SQL for conversations aliased c. Written so it is never NULL: a conversation with no routed_by
+// (not started by an agent) is work, whatever else is true of it.
+export const HAS_CONTENT = "(c.routed_by IS DISTINCT FROM 'Started by agent' OR c.draft IS NOT NULL OR EXISTS (SELECT 1 FROM messages mm WHERE mm.conversation_id = c.id AND mm.kind IN ('message', 'note', 'call'))) AND c.merged_into_id IS NULL";
+
 // People who could take a conversation from this queue right now, best first.
+// load: their open work, as the Inbox counts it (HAS_CONTENT).
 export async function eligibleAgents(q, conv) {
   const queue = await one(q, 'SELECT * FROM queues WHERE id = $1', [conv.queue_id]);
   if (!queue || queue.routing_mode === 'manual') return [];
@@ -221,7 +258,7 @@ export async function eligibleAgents(q, conv) {
   const rows = await many(
     q,
     `SELECT DISTINCT u.id, u.name, u.email, u.capacity, u.presence_at, u.last_assigned_at,
-            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS load
+            (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open' AND ${HAS_CONTENT}) AS load
      FROM users u JOIN queue_agents a ON a.user_id = u.id
      WHERE a.queue_id = $1 AND u.presence = 'available' AND u.active`,
     [conv.queue_id],

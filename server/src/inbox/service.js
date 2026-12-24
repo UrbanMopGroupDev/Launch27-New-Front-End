@@ -6,12 +6,13 @@ import { addBusinessMinutes, URBANMOP_HOURS } from './hours.js';
 import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel, isStopWord, isStartWord } from './normalize.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, sendOutbound } from './channels.js';
 import { attachmentName } from './email/mime.js';
-import { signatureHtml, signatureText } from './email/signature.js';
+import { fillTeamSignature, signatureHtml, signatureText } from './email/signature.js';
 import { formatEmailBody } from './email/format.js';
 import { fillTemplate, templateVars } from './templates.js';
-import { eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
+import { HAS_CONTENT, eligibleAgents, getSettings, setStatus as setAgentStatus, workforceTick } from './workforce.js';
 import { holdOutbound } from './outbox.js';
 import { checkStall } from './routing-health.js';
+import { checkHeld } from './held.js';
 
 const DAY = 24 * 3600_000;
 export const REOPEN_WINDOW = { email: 14 * DAY, sms: 2 * DAY, voice: 2 * DAY, chat: 2 * DAY };
@@ -417,6 +418,9 @@ export async function removeIdentity(q, actor, identityId) {
 // Push routing: give the conversation to the available queue member with the least open work.
 export async function autoAssign(q, conv, { skip = null } = {}) {
   if (!conv.queue_id || conv.owner_id || conv.status !== 'open') return conv;
+  // An empty conversation an agent started isn't work (HAS_CONTENT): nobody is handed it, e.g.
+  // when its starter goes Offline and their work goes back to the queue.
+  if (conv.routed_by === 'Started by agent' && !(await one(q, `SELECT 1 FROM conversations c WHERE c.id = $1 AND ${HAS_CONTENT}`, [conv.id]))) return conv;
   // Queue routing mode (least busy / round robin / manual), agent status and their limit
   // (open conversations of every channel together).
   // skip: the person it was just taken from, so "Unassigned" doesn't hand it straight back.
@@ -443,7 +447,7 @@ export async function assignWaiting(q, { limit = 100 } = {}) {
                   FROM messages m WHERE m.conversation_id = c.id AND m.kind = 'event' AND m.meta->>'type' = 'assigned'
                   ORDER BY m.id DESC LIMIT 1) AS returned_by
      FROM conversations c JOIN queues qu ON qu.id = c.queue_id
-     WHERE c.owner_id IS NULL AND c.status = 'open' AND qu.routing_mode <> 'manual'
+     WHERE c.owner_id IS NULL AND c.status = 'open' AND qu.routing_mode <> 'manual' AND ${HAS_CONTENT}
      ORDER BY c.priority DESC, c.sla_due_at ASC NULLS LAST, c.created_at ASC LIMIT $1`,
     [limit],
   );
@@ -811,13 +815,24 @@ export function readAttachments(list, channel) {
   return files;
 }
 
-// The agent's email signature: their own (Support settings -> My email signature), else their
-// name and the business's sender name.
+// The agent's email signature. With a team signature (Support settings -> My email signature, on
+// by default) everyone in the Residential inbox uses it, filled in with their own name, title,
+// email and direct phone; their own signature is kept but not used. Commercial staff, and
+// everyone when the team signature is empty, use their own, else their name and the business.
 export async function signatureFor(q, user) {
+  const me = (await one(q, 'SELECT id, name, email, brand, job_title, direct_phone FROM users WHERE id = $1', [user.id])) || user;
   const own = await one(q, 'SELECT body FROM user_signatures WHERE user_id = $1', [user.id]);
   const settings = await getSettings(q);
-  const fallback = [user.name || '', settings.email_from_name || 'UrbanMop'].filter(Boolean).join('\n');
-  return { body: own?.body ?? fallback, custom: !!own, fallback };
+  const fallback = [me.name || '', settings.email_from_name || 'UrbanMop'].filter(Boolean).join('\n');
+  const details = { title: me.job_title || '', direct_phone: me.direct_phone || '' };
+  const template = String(settings.team_signature || '').trim();
+  if (template && me.brand !== 'commercial') {
+    const body = fillTeamSignature(template, { name: me.name, email: me.email, ...details });
+    // Which of the person's own details the team signature uses: only those are asked for.
+    const uses = { title: /\{\{\s*title\s*\}\}/.test(template), direct_phone: /\{\{\s*direct_phone\s*\}\}/.test(template) };
+    return { body, team: true, custom: false, fallback, details, uses };
+  }
+  return { body: own?.body ?? fallback, team: false, custom: !!own, fallback, details };
 }
 
 // cc (email): more addresses to copy, each checked.
@@ -955,7 +970,9 @@ export async function afterReplySent(q, msg, result, { clearDraft = true } = {})
 }
 
 // @mentions: @jane matches jane@urbanmop.ca or a user named Jane; @operations notifies a queue's members.
-const mentionHandles = (body) => new Set([...String(body || '').matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase()));
+// A tag at the end of a sentence ("thanks @jane.") is still @jane: a full stop or dash after it is dropped.
+// The Inbox note box matches the same way to offer the team and say who will be told (web/src/inbox/mentions.ts).
+export const mentionHandles = (body) => new Set([...String(body || '').matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase().replace(/[.-]+$/, '')).filter(Boolean));
 async function notifyMentions(q, user, convId, handles) {
   for (const h of handles) {
     const users = await many(q, `SELECT id FROM users WHERE lower(split_part(email,'@',1)) = $1 OR lower(replace(coalesce(name,''),' ','')) = $1 OR lower(split_part(coalesce(name,''),' ',1)) = $1`, [h]);
@@ -1305,7 +1322,7 @@ async function requeueWork(q, user, why) {
 
 // Pick up waiting work in my queues, most urgent first.
 async function pullWaiting(q, user) {
-  const waiting = await many(q, "SELECT DISTINCT c.* FROM conversations c JOIN queue_agents m ON m.queue_id = c.queue_id WHERE m.user_id = $1 AND c.owner_id IS NULL AND c.status = 'open' ORDER BY c.priority DESC, c.sla_due_at ASC NULLS LAST, c.created_at ASC LIMIT 50", [user.id]);
+  const waiting = await many(q, `SELECT DISTINCT c.* FROM conversations c JOIN queue_agents m ON m.queue_id = c.queue_id WHERE m.user_id = $1 AND c.owner_id IS NULL AND c.status = 'open' AND ${HAS_CONTENT} ORDER BY c.priority DESC, c.sla_due_at ASC NULLS LAST, c.created_at ASC LIMIT 50`, [user.id]);
   for (const c of waiting) await autoAssign(q, c);
 }
 
@@ -1378,5 +1395,7 @@ export async function tick(q, now = new Date(), { log = null } = {}) {
   const wf = await workforceTick(q, { now, notify, event, autoAssign, requeue: requeueWork, supervisors, assignWaiting });
   const stall = await checkStall(q, { now, supervisors, log, lastAlertAt: lastStallAlertAt });
   if (stall) lastStallAlertAt = now;
-  return { woke: woke.length, warned: warn.length, breached: breached.length, queueless: queueless.length, stalled: !!stall, ...wf };
+  // "Still on it?": owners of conversations untouched for an hour (held.js).
+  const held = await checkHeld(q, { now, settings: await getSettings(q), supervisors: await supervisors(q), notify });
+  return { woke: woke.length, warned: warn.length, breached: breached.length, queueless: queueless.length, stalled: !!stall, nudged: held.nudged.length, held_long: held.escalated.length, ...wf };
 }

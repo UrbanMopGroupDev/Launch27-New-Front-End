@@ -33,11 +33,19 @@ Every email (and text) waits **60 seconds** before it goes, with a countdown and
   sends that one email on (its full text and its files, re-read from Gmail) to up to 5
   addresses, with an optional note on top, from the conversation's own UrbanMop address.
   **Sales** (`sales@urbanmop.ca`) is a one-click address (`FORWARD_SHORTCUTS` in
-  `server/src/inbox/forward.js`). The dialog shows exactly what will go before anything is
-  sent. A forward is a line on the conversation's timeline ("… forwarded the email … to …"),
-  not a message in the customer's thread: the conversation keeps its status and owner, and the
-  customer is not told. A reply to the forward goes to the address it was sent from and
-  arrives as its own conversation. In development and QA it is recorded, not sent.
+  `server/src/inbox/forward.js`). **Add Cc or Bcc** opens two more lines, up to 5 addresses
+  each. Cc is on the email everyone gets. Bcc is kept private by construction: each Bcc
+  address gets a separate copy addressed only to them, with a line on top saying it is a blind
+  copy and who the forward went to. No Bcc address is ever in the email the To and Cc people
+  receive, and Bcc people don't see each other. The To/Cc email goes first; if a blind copy
+  then fails, the dialog and the timeline line name it. An address typed on two lines is kept
+  on the first only. The original email's own Bcc is never quoted in a forward. The dialog
+  shows exactly what will go (blind copies included) before anything is sent. A forward is a
+  line on the conversation's timeline ("… forwarded the email … to … (Cc: …; Bcc: …)", seen
+  only by the team), not a message in the customer's thread: the conversation keeps its
+  status and owner, and the customer is not told. A reply to the forward goes to the address
+  it was sent from and arrives as its own conversation. In development and QA it is recorded,
+  not sent.
 - **Sending needs Google's permission**: reading and sending sign in separately
   (`gmail.readonly` and `gmail.send`). Until `gmail.send` is allowed in Google Workspace
   (setup step 3), replies show **not sent** with Google's reason, and reading keeps working.
@@ -170,3 +178,22 @@ Agents can only pick "from" addresses that are in `GMAIL_MAILBOXES`.
   it is skipped at once and the mail after it is read in the same pass. A message that fails
   for another reason is tried three times, then given up on ("gave up on an email" in the log)
   without holding up the rest of the mailbox.
+
+## Team signature
+
+Every email from the Residential inbox ends with one team signature (Support settings → My email
+signature; `team_signature` in the workspace settings, `server/src/inbox/email/signature.js`
+`fillTeamSignature`). The default (since migration 0074, which cleared the earlier saved one so
+everyone got it) is the person's name, "Customer Service Rep", "Phone: 613-691-9880",
+info@urbanmop.ca and the refer-a-friend offer ("Refer a friend and you both receive a $25 Amazon
+Gift card. Get It Now", linking to share.urbanmop.ca/email-signature).
+
+- If the team signature uses `{{title}}` or `{{direct_phone}}`, each person adds their **job title** and
+  **direct phone** (the default uses neither, so nobody is asked)
+  (`PUT /api/me/signature-details`; `users.job_title`, `users.direct_phone`, migration 0073).
+  Name and email come from their login. A line whose detail is empty is left out.
+- Whoever can change Support settings edits the team signature (`{{name}}`, `{{title}}`,
+  `{{email}}`, `{{direct_phone}}`), restores the default, or empties it to go back to personal
+  signatures. Agents can't change it, so the offer stays on every email.
+- Personal signatures (`user_signatures`) are kept but not used while the team signature is on.
+  Commercial staff (`users.brand = 'commercial'`) keep their own.

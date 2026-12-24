@@ -4,10 +4,12 @@ import { Link, NavLink, useNavigate, useParams, useSearchParams } from 'react-ro
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type ConversationDetail } from '../inbox/api';
 import { AssigneePicker, ConversationView, DonePanel, type ComposerHandle } from '../inbox/ConversationView';
-import { Avatar, Customer360 } from '../inbox/Customer360';
+import { Avatar, Customer360, photoUrl } from '../inbox/Customer360';
 import { Cleaner360 } from '../inbox/Cleaner360';
 import { NewConversation } from '../inbox/NewConversation';
 import { searchGroups, searchName } from '../inbox/searches';
+import { NumberMatches } from '../inbox/NumberPeople';
+import { phoneInSearch } from '../inbox/phoneSearch';
 import { PANES, fitPane, type PaneSide, type PaneWidths } from '../inbox/panes';
 import { ROLE_LABEL, ago, dayBucket, displayIdentity, prefs, rowLines, rowTime, sinceISO, slaText, useCounts, useInboxMe, useMeta, type Since } from '../inbox/util';
 import { Icon } from '../components/Icon';
@@ -371,7 +373,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
         )}
       </div>
       <div className="ws-filters">
-        <input type="search" placeholder="Search name, number, message" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input type="search" placeholder="Search name, number, message" title="A phone number in any format also shows the person saved under it" value={q} onChange={(e) => setQ(e.target.value)} />
         <select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
           {(Object.keys(SORT_LABEL) as Sort[]).map((k) => <option key={k} value={k}>{SORT_LABEL[k]}</option>)}
         </select>
@@ -449,6 +451,8 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
       )}
       {bulkMsg && <div className="notice small ws-bulk-msg" role="status">{bulkMsg}</div>}
       <div className="ws-list">
+        {/* A phone number in the search box: the saved person first, then the conversations. */}
+        {phoneInSearch(q) && <NumberMatches phone={phoneInSearch(q)!} />}
         {list.isLoading && <div className="muted small pad">Loading…</div>}
         {list.data?.length === 0 && (
           <div className="muted small pad">
@@ -491,7 +495,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                     {c.has_complaint && <span className="chip neg">Complaint</span>}
                     {!c.has_complaint && c.complaint_flag && <span className={`chip ${c.complaint_flag === 'red' ? 'neg case-flag-chip' : 'warn'}`} title="Looks like a complaint with no case yet">{c.complaint_flag === 'red' ? 'Unlogged complaint' : 'Possible complaint'}</span>}
                     {c.l27_booking_id && <span className="chip">#{c.l27_booking_id}</span>}
-                    {view !== 'mine' && <span className="muted small ws-owner">{c.owner_name || 'Unassigned'}</span>}
+                    {view !== 'mine' && (c.owner_name ? <span className="muted small ws-owner" title={`Assigned to ${c.owner_name}`}><Avatar name={c.owner_name} size={18} photo={photoUrl(c.owner_id, c.owner_photo_at)} />{c.owner_name}</span> : <span className="muted small ws-owner">Unassigned</span>)}
                   </div>
                 </div>
               </NavLink>

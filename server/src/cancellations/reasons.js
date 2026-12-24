@@ -20,6 +20,7 @@ export const PLAN_REASONS = [
   { code: 'signup_mismatch', label: 'Did not want recurring (sign-up mismatch)', help: 'Meant to book one clean, not a plan.', rule: 'signup_mismatch' },
   { code: 'nonpayment', label: 'Non-payment', help: 'Stopped by us: unpaid or declined payments.', rule: 'nonpayment_blacklist' },
   { code: 'switched_provider', label: 'Switched to another provider', help: 'Going with another company or cleaner.', rule: 'switched_provider' },
+  { code: 'switched_one_time', label: 'Switched to one-time', help: 'Stopping the plan but still booking one-time cleans.', rule: 'switched_one_time' },
   { code: 'no_longer_needed', label: 'No longer needs service', help: 'No need any more (cleaning themselves, family help) and not planning to come back.', rule: 'paused_no_need' },
   { code: 'luxoclean_transfer', label: 'Moved to LuxoClean', help: 'Now served by LuxoClean. Not churn.', rule: null },
   { code: 'entered_by_mistake', label: 'Entered by mistake / duplicate', help: 'Not a real cancellation. Not churn.', rule: null },

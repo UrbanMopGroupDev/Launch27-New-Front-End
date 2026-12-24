@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { ago, canEditNote, fillTemplate, filledVariables, slaText, displayIdentity, firstName, dayBucket, rowTime, rowLines, exactTime, sinceISO, templateKey, templateVars, unfilledVariables } from './util';
+import { ago, canEditNote, optionsAZ, fillTemplate, filledVariables, slaText, displayIdentity, firstName, dayBucket, rowTime, rowLines, exactTime, sinceISO, templateKey, templateVars, unfilledVariables } from './util';
 
 describe('workspace helpers', () => {
   const now = new Date('2026-11-02T15:00:00Z').getTime();
@@ -106,5 +106,18 @@ describe('personalization variables', () => {
     expect(unfilledVariables('No variables here', vars)).toEqual([]);
     // The sender has no name yet (signed in by email only): their own name can't be filled.
     expect(unfilledVariables('From {{my_first_name}}', templateVars({ contactName: 'Ada', userName: 'grace@example.com' }))).toEqual(['{{my_first_name}}']);
+  });
+});
+
+describe('Mark done: Reason and Outcome A to Z', () => {
+  test('sorted whatever order they arrive in, "Other" kept last', () => {
+    expect(optionsAZ(['Reschedule', 'Other', 'Booking inquiry', 'cleaner pay', 'Cancellation'])).toEqual(['Booking inquiry', 'Cancellation', 'cleaner pay', 'Reschedule', 'Other']);
+    expect(optionsAZ(['Resolved', 'No answer', 'Awaiting customer'])).toEqual(['Awaiting customer', 'No answer', 'Resolved']);
+  });
+  test('the list given is left as it was; nothing is fine', () => {
+    const given = ['b', 'a'];
+    expect(optionsAZ(given)).toEqual(['a', 'b']);
+    expect(given).toEqual(['b', 'a']);
+    expect(optionsAZ(undefined)).toEqual([]);
   });
 });

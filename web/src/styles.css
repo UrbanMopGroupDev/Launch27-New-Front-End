@@ -541,6 +541,11 @@ input.qty { width: 64px; padding: 3px 6px; }
 .grs-form input { flex: 1; min-width: 0; }
 .grs-note { margin: 0; white-space: pre-wrap; }
 .grs-chip { margin-left: 6px; }
+/* Google reviews list: the note on each row, written in place. */
+.gr-note { min-width: 180px; max-width: 280px; }
+.gr-note-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 2px; }
+.gr-note textarea { width: 100%; min-width: 170px; }
+.gr-note-actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
 .pn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .pn-note { border-left: 3px solid var(--border-strong); background: var(--bg); border-radius: 6px; padding: 8px 10px; }
@@ -1844,6 +1849,12 @@ a.rep-factor:hover b { text-decoration: underline; }
 .cp-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .cp-tag { font-size: 12px; font-weight: 600; background: #f1f5f9; color: #334155; border-radius: 6px; padding: 3px 8px; }
 .cp-tag.warn { background: #fdecc8; color: #8a3b05; }
+.cp-tag.new { background: #dcfce7; color: #166534; }
+.cp-tag.gone { text-decoration: line-through; opacity: 0.7; }
+.cp-tag button { all: unset; cursor: pointer; margin-left: 6px; padding: 0 2px; }
+.cp-tag button:focus-visible { outline: 2px solid currentColor; border-radius: 3px; }
+.cp-tags-edit { display: grid; gap: 10px; }
+.cp-tags-found { max-height: 190px; overflow-y: auto; }
 .cp-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .cp-actions > button, .cp-actions > .button { min-height: 40px; display: inline-flex; align-items: center; gap: 6px; }
 .cp-edit { border-top: 1px solid var(--border); padding-top: 14px; }
@@ -2235,6 +2246,56 @@ a.rep-factor:hover b { text-decoration: underline; }
 .sc-bridge span b { font-size: 14px; }
 .sc-bridge span i { font-style: normal; font-size: 11px; color: var(--muted); }
 .sc-bridge-off { outline: 2px solid var(--danger, #c0392b); }
+/* A number that opens the rows it counts. */
+.sc-numlink { font: inherit; font-weight: inherit; font-feature-settings: 'tnum'; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; padding: 0; min-height: 0 !important; }
+.sc-numlink:hover { text-decoration-style: solid; }
+.sc-item { white-space: nowrap; }
+/* A detail line made of linked numbers: the label above, the numbers wrapping under it. */
+.sc-details div.sc-detail-items { display: flex; flex-direction: column; align-items: stretch; gap: 2px; }
+.sc-details div.sc-detail-items dd { text-align: left; white-space: normal; }
+.sc-ref-note { font-size: 11px !important; font-weight: 400 !important; color: var(--muted); }
+.sc-missing { border-left: 3px solid var(--warn); }
+.sc-atrisk { margin: 0; display: flex; flex-direction: column; gap: 2px; background: var(--bg); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.sc-reported { margin: 0; padding: 6px 10px; border-radius: 8px; border: 1px dashed var(--border-strong); font-size: 13px; font-feature-settings: 'tnum'; }
+.sc-oldrules { margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border-strong); font-size: 11px; color: var(--text-2); }
+.sc-asof { display: flex; flex-direction: column; gap: 8px; }
+.sc-asof p { margin: 0; }
+.sc-mark { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.sc-mark label { display: flex; flex-direction: column; gap: 2px; }
+.sc-mark input { min-width: 260px; }
+.sc-marksbar { margin-bottom: 12px; }
+.sc-marks { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+.sc-markchip { white-space: nowrap; }
+.sc-markx { margin-left: 4px; }
+.sc-families { display: flex; flex-direction: column; gap: 3px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.sc-family { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 8px; align-items: baseline; font-size: 12px; }
+.sc-family i { font-style: normal; }
+.sc-where { margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; background: var(--accent-wash); font-size: 13px; }
+.sc-dot-prelim { fill: var(--panel); stroke: var(--accent); }
+/* Cohorts page */
+.co-page { --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17; }
+.co-headline { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.co-stat { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; }
+.co-stat-value { font-size: 22px; font-weight: 700; font-feature-settings: 'tnum'; }
+.co-card { margin-bottom: 14px; }
+.co-card h2 { margin: 0 0 4px; font-size: 16px; }
+.co-card > p { margin: 0 0 10px; }
+.co-segpick { margin-bottom: 14px; flex-wrap: wrap; }
+.co-table-narrow { max-width: 760px; }
+.co-table { width: 100%; border-collapse: collapse; font-size: 13px; font-feature-settings: 'tnum'; }
+.co-table th, .co-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; font-weight: 400; }
+.co-table thead th { color: var(--muted); font-size: 12px; }
+.co-table .sc-num { text-align: right; }
+.co-table .co-total th, .co-table .co-total td { font-weight: 600; background: var(--bg); }
+.co-mark span { font-size: 11px; }
+.co-chart { max-width: 900px; }
+.co-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.co-end { stroke: var(--panel); stroke-width: 2; }
+.co-endlabel { font-size: 11px; fill: var(--text-2); }
+.co-endvalue { font-weight: 700; fill: var(--text); }
+.co-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+.co-legend span, .co-tip span { display: inline-flex; align-items: center; gap: 6px; }
+.co-legend i, .co-tip i { width: 10px; height: 10px; border-radius: 2px; flex: none; }
 .sc-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; align-items: start; }
 .sc-tile { display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius-lg); border-top: 4px solid var(--border-strong); min-width: 0; }
 .sc-tile.sc-tone-good { border-top-color: var(--ok); }
@@ -2928,6 +2989,9 @@ fieldset.ct-panels { border: 0; margin: 0; padding: 0; min-width: 0; }
 .forward-shortcuts button { min-height: 0; padding: 4px 10px; font-size: 12.5px; }
 .forward-preview { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: #fafbfc; }
 .forward-preview .pre { max-height: 260px; overflow-y: auto; }
+.forward-hint { font-weight: 400; }
+.forward-add-copies { align-self: flex-start; }
+.forward-bcc { border-top: 1px dashed var(--border); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
 .tl-full + .tl-full { margin-left: 10px; }
 .person-name { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--text); display: inline-flex; align-items: baseline; gap: 8px; }
 .person-name-input { font-weight: 600; padding: 3px 6px; min-height: 0; width: min(240px, 100%); }
@@ -3191,3 +3255,58 @@ body.ws-resizing iframe { pointer-events: none; }
 .case-start-type select { max-width: 360px; }
 .case-start-booking > span, .case-start-type > span { font-weight: 600; }
 .case-req { color: var(--danger); margin-left: 3px; }
+
+/* Team photos beside whoever owns a conversation (initials until they add one). */
+.avatar-photo { object-fit: cover; border-radius: 50%; flex: none; display: inline-block; background: var(--border); }
+.ws-owner { display: inline-flex; align-items: center; gap: 5px; }
+.conv-owner { display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; }
+.my-photo { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+
+/* "Still on it?" on a conversation that is yours and untouched for an hour. */
+.still-on-it { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 24px 0; padding: 10px 14px; border: 1px solid #f3d58a; background: #fff8e6; border-radius: 10px; font-size: 13px; }
+.still-on-it .actions { display: flex; gap: 6px; flex: none; }
+
+/* My email signature: the two details each person adds to the team signature. */
+.sig-fields { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
+.sig-fields label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 220px; }
+
+/* Team scorecard */
+.sc-h { font-size: 15px; margin: 14px 0 8px; }
+.sc-change { font-size: 11px; margin-left: 4px; }
+.sc-change.better { color: var(--ok); }
+.sc-change.worse { color: var(--danger); }
+.sc-table tr.sc-me td { background: var(--accent-soft, #eef6f5); }
+.sc-note { margin-top: 10px; }
+
+/* @ in an internal note: the picker, who will be told, and the tag in the saved note. */
+.mention-pop { display: flex; flex-direction: column; max-height: 216px; overflow-y: auto; margin: 4px 14px; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.08); }
+.note-editor .mention-pop { margin: 4px 0; }
+.mention-item { display: block; flex: none; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; color: var(--text); padding: 6px 8px; cursor: pointer; font-weight: 400; }
+.mention-item.active { background: #e8f0fe; }
+.mention-telling { color: #92400e; padding: 2px 14px 0; }
+.note-editor .mention-telling { padding: 4px 0 0; }
+.mention { background: #fde68a; color: #78350f; border-radius: 4px; padding: 0 3px; font-weight: 600; }
+
+/* Inbox search by phone number: the saved person above the conversations; the caller's name on a phone notice. */
+.ws-number { margin: 8px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #f1f5fd; display: flex; flex-direction: column; gap: 4px; }
+.ws-number-title { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); font-weight: 600; }
+.ws-number-person { display: flex; align-items: baseline; gap: 4px; color: var(--text); text-decoration: none; padding: 2px 0; }
+.ws-number-person:hover b { text-decoration: underline; }
+.ws-number-open { margin-left: auto; font-size: 12px; color: var(--accent, #0b6b83); white-space: nowrap; }
+.notice-caller { margin-top: 2px; }
+
+/* Complaint page: the summary box above the panels. */
+.ct-summary { margin-bottom: 14px; background: #f8fafc; border-left: 4px solid var(--accent, #0b6b83); }
+.ct-summary h2 { margin: 0 0 8px; }
+.ct-summary dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 6px 14px; margin: 0; }
+.ct-summary dt { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .03em; padding-top: 2px; }
+.ct-summary dd { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.ct-summary-full { white-space: pre-wrap; }
+@media (max-width: 640px) { .ct-summary dl { grid-template-columns: 1fr; gap: 2px; } .ct-summary dd { margin-bottom: 8px; } }
+
+/* Teams search: a cleaner found outside this business (Commercial), listed last. */
+tr.other-brand td { background: #f6f7fd; }
+
+/* Cleaner reports 2.0: Active / Inactive / All, and former cleaners with no visits in the dates picked. */
+.rep-who .seg-btn { padding: 6px 12px; font-size: 13px; }
+tr.rep-novisits td { background: #fafafa; }

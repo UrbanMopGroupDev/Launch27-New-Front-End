@@ -88,11 +88,21 @@ describe('conversation view: work list, drafts, whole history, bulk done', () =>
     assert.equal(conv.our_identity, TWILIO); // from a number Twilio can send from, not the old RingCentral line
     const listed = async () => (await api('/api/conversations?view=all')).body.some((c) => Number(c.id) === Number(conv.id));
     const counted = async () => (await api('/api/counts')).body.mine;
+    // The open count beside each person (Assign, Supervisor) is the one their limit is checked against.
+    const meId = Number((await api('/api/me')).body.id);
+    const openCount = async () => (await api('/api/users')).body.find((u) => Number(u.id) === meId).open_count;
+    const supervisorOpen = async () => (await api('/api/supervisor')).body.agents.find((u) => Number(u.id) === meId).open;
     const before = await counted();
+    const beforeOpen = await openCount();
+    const beforeSup = await supervisorOpen();
     assert.equal(await listed(), false); // empty: not work yet
+    assert.equal(await openCount(), beforeOpen, 'an empty start takes no place in their limit');
+    assert.equal(await supervisorOpen(), beforeSup);
     assert.equal((await api(`/api/conversations/${conv.id}/draft`, { text: 'Hi Drew, about Thursday' }, 'PUT')).status, 200);
     assert.equal(await listed(), true);
     assert.equal(await counted(), before + 1);
+    assert.equal(await openCount(), beforeOpen + 1);
+    assert.equal(await supervisorOpen(), beforeSup + 1);
     assert.equal((await api(`/api/conversations/${conv.id}`)).body.conversation.draft, 'Hi Drew, about Thursday');
     await api(`/api/conversations/${conv.id}/draft`, { text: '   ' }, 'PUT'); // blank clears it
     assert.equal(await listed(), false);

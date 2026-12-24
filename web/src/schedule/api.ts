@@ -267,3 +267,9 @@ export async function saveWeekly(id: number, week: WeekDayInput[], confirm = fal
   }
 }
 export const setExcluded = (id: number, excluded: boolean) => call<{ excluded: boolean }>('PUT', `/cleaner/${id}/excluded`, { excluded });
+
+// ---------- a cleaner's tags: read from Launch27 now, and changed there (docs/cleaner-tags.md) ----------
+export interface CleanerTag { id: number; name: string }
+export interface CleanerTags { tags: CleanerTag[]; all: CleanerTag[]; writes: boolean; l27_url: string }
+export const cleanerTags = (id: number) => call<CleanerTags>('GET', `/cleaner/${id}/tags`);
+export const saveCleanerTags = (id: number, change: { add: number[]; remove: number[] }) => call<{ tags: CleanerTag[] }>('PUT', `/cleaner/${id}/tags`, change);

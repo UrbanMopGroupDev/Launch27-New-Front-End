@@ -104,7 +104,8 @@ Defined in the admin app, same pattern (see `docs/API.md` for the read side):
 | Cleaner usual weekly hours (Default availability) | `POST /v1/staff/teams/:id/availability` with weekly rows (`date: null`). **Guarded**: refused against the live Launch27 until checked against a recording; see below |
 | Exclude a cleaner from the schedule / put back | `PUT /v1/staff/teams/:id` `{ options: { excluded_from_spots } }`. **Guarded**, same rule |
 | Cleaner time-off notes | `POST/PUT/DELETE /v1/staff/teams/:team_id/availability/notes/:id` |
-| Cleaner profile, tags | `PUT /v1/staff/teams/:id`, `POST /v1/staff/teams/:id/tags` |
+| Cleaner profile | `PUT /v1/staff/teams/:id` |
+| Cleaner tags | `POST /v1/staff/teams/:id/tags` `{ id }` adds one, `DELETE …/tags/:tag_id` removes one. From Launch27's own code; read back after each save ([cleaner-tags.md](cleaner-tags.md)) |
 | Customer phones, addresses, tags | `/v1/staff/customers/:id/phones`, `/addresses/:id`, `/tags` |
 | Slot setup per location | `PUT /v1/staff/locations/setup`, `PUT /v1/staff/locations/:id` |
 | Settings | `PUT /v1/staff/{services,frequencies,discounts,sales_taxes,tags,checklists,wage_methods,tasks,staff}/:id` |

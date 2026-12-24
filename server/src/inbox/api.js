@@ -16,13 +16,17 @@ import { lintRules, route } from './routing.js';
 import { DISPOSITIONS, OUR_IDENTITIES, UM } from './seed.js';
 import * as handoff from './handoff.js';
 import { EMAIL_READ_ONLY_MESSAGE, EMAIL_SENDING_ENABLED, connectedChannels, sendableIdentities } from './channels.js';
-import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel } from './normalize.js';
+import { formatPhone, normalizeEmail, normalizeIdentity, normalizePhone, kindForChannel, phoneSearchDigits } from './normalize.js';
 import * as svc from './service.js';
 import { FORWARD_SHORTCUTS, buildForward, forwardEmail } from './forward.js';
 import { SEND_HOLD_MS, unsend as unsendHeld } from './outbox.js';
-import { CHANNELS, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
+import { CHANNELS, HAS_CONTENT, canEditSettings, getSettings, normalizeCapacity, validateSettings } from './workforce.js';
+import { cleanPhone } from './email/signature.js';
+import { lastTouch } from './held.js';
+import { scorecard } from './scorecard.js';
 import { routingHealth } from './routing-health.js';
 import { checkChanges, checkWeekly, createAvailabilityHistory, dateRange, toRows, visitsAffected, VERIFIED } from '../schedule/availability.js';
+import { checkTagChange } from '../schedule/cleaner-tags.js';
 
 const one = async (q, sql, p) => (await q.query(sql, p)).rows[0] || null;
 
@@ -143,6 +147,34 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     res.json(await db.tx((q) => svc.setPresence(q, req.user, req.body?.presence)));
   }));
 
+  // Profile photo: each person their own. Sent as a small picture the browser has already cut
+  // to a square (base64); shown beside whoever owns a conversation.
+  const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+  r.put('/me/photo', wrap(async (req, res) => {
+    const type = String(req.body?.type || '');
+    const data = Buffer.from(String(req.body?.data || ''), 'base64');
+    if (!PHOTO_TYPES.includes(type)) throw new svc.InboxError(400, 'Use a JPG, PNG or WebP picture');
+    if (!data.length || data.length > 300_000) throw new svc.InboxError(400, 'That picture is too big: use one under 300 KB');
+    await db.tx(async (q) => {
+      await q.query('INSERT INTO user_photos (user_id, content_type, data) VALUES ($1,$2,$3) ON CONFLICT (user_id) DO UPDATE SET content_type = EXCLUDED.content_type, data = EXCLUDED.data, updated_at = now()', [req.user.id, type, data]);
+      await q.query('UPDATE users SET photo_at = now() WHERE id = $1', [req.user.id]);
+      await svc.audit(q, req.user.id, 'user.photo_set', 'user', req.user.id, { bytes: data.length });
+    });
+    res.json(await one(db, 'SELECT id, photo_at FROM users WHERE id = $1', [req.user.id]));
+  }));
+  r.delete('/me/photo', wrap(async (req, res) => {
+    await db.query('DELETE FROM user_photos WHERE user_id = $1', [req.user.id]);
+    await db.query('UPDATE users SET photo_at = NULL WHERE id = $1', [req.user.id]);
+    res.status(204).end();
+  }));
+  r.get('/users/:id/photo', wrap(async (req, res) => {
+    const p = await one(db, 'SELECT content_type, data FROM user_photos WHERE user_id = $1', [Number(req.params.id) || 0]);
+    if (!p) return res.status(404).end();
+    // The address carries the upload time (?v=), so it can be kept for a long time.
+    // Postgres drivers hand bytea back as a Buffer or a Uint8Array; send it as bytes either way.
+    res.set('Cache-Control', 'private, max-age=604800').set('Content-Type', p.content_type).send(Buffer.from(p.data));
+  }));
+
   r.patch('/me', wrap(async (req, res) => {
     const name = String(req.body?.name || '').trim();
     if (!name) throw new svc.InboxError(400, 'Name is required');
@@ -150,8 +182,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   }));
 
   r.get('/users', wrap(async (req, res) => {
-    res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at, u.active, u.brand, (${svc.ASSIGNABLE_SQL}) AS assignable,
-      (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open') AS open_count,
+    res.json(await many(db, `SELECT u.id, u.email, u.name, u.role, u.presence, u.last_seen_at, u.active, u.brand, u.photo_at, (${svc.ASSIGNABLE_SQL}) AS assignable,
+      (SELECT count(*)::int FROM conversations c WHERE c.owner_id = u.id AND c.status = 'open' AND ${HAS_CONTENT}) AS open_count,
       COALESCE((SELECT json_agg(m.queue_id) FROM queue_members m WHERE m.user_id = u.id), '[]') AS queue_ids
       FROM users u ORDER BY u.name`));
   }));
@@ -261,10 +293,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     due: '(c.sla_due_at IS NULL), c.sla_due_at ASC, c.priority DESC, c.last_message_at DESC',
   };
 
-  // A conversation an agent started ("New conversation") is work only once something is in
-  // it: a message, a note, a call or a saved draft. Until then it is left out of the work
-  // lists and counts, so opening the composer and leaving needs no "Done".
-  const HAS_CONTENT = "NOT (c.routed_by = 'Started by agent' AND c.draft IS NULL AND NOT EXISTS (SELECT 1 FROM messages mm WHERE mm.conversation_id = c.id AND mm.kind IN ('message', 'note', 'call'))) AND c.merged_into_id IS NULL";
+  // A conversation an agent started is work only once something is in it (HAS_CONTENT in
+  // workforce.js): the lists, counts, limits and routing all use that one rule.
 
   r.get('/conversations', wrap(async (req, res) => {
     const { view = 'mine', status = 'open', channel, role, q: text, contact_id, booking_id, limit = 100, sort = 'newest', since } = req.query;
@@ -294,7 +324,16 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     if (text) {
       params.push(`%${text}%`);
       const n = `$${params.length}`;
-      where.push(`(co.name ILIKE ${n} OR c.their_identity ILIKE ${n} OR c.subject ILIKE ${n} OR c.last_preview ILIKE ${n})`);
+      // A phone number in any format also finds the texts and calls with that number (kept as
+      // +1613…) and the notices that name it in the subject ("New Call from … (613) 555-0142").
+      const digits = phoneSearchDigits(text);
+      let byNumber = '';
+      if (digits) {
+        params.push(`%${digits}%`);
+        const d = `$${params.length}`;
+        byNumber = ` OR c.their_identity LIKE ${d} OR regexp_replace(COALESCE(c.subject, ''), '\\D', '', 'g') LIKE ${d}`;
+      }
+      where.push(`(co.name ILIKE ${n} OR c.their_identity ILIKE ${n} OR c.subject ILIKE ${n} OR c.last_preview ILIKE ${n}${byNumber})`);
     }
     // A flagged conversation with no case after this long turns red and goes to the top of every list.
     params.push(Math.round(tracker?.kase?.on ? (await tracker.kase.settings()).unlogged_hours : 24));
@@ -304,7 +343,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       db,
       `SELECT c.id, c.channel, c.status, c.subject, c.last_preview, c.last_message_at, c.priority, c.sla_due_at, c.sla_breached_at,
               c.awaiting_reply_since, c.l27_booking_id, c.their_identity, c.our_identity, c.snooze_until,
-              c.queue_id, qu.name AS queue_name, c.owner_id, u.name AS owner_name, c.contact_id, co.name AS contact_name, co.roles AS contact_roles,
+              c.queue_id, qu.name AS queue_name, c.owner_id, u.name AS owner_name, u.photo_at AS owner_photo_at, c.contact_id, co.name AS contact_name, co.roles AS contact_roles,
               c.complaint IS NOT NULL AS has_complaint,
               CASE WHEN cf.conversation_id IS NULL THEN NULL WHEN ${redFlag} THEN 'red' ELSE 'yellow' END AS complaint_flag,
               -- Open here, snoozed in Kustomer at the move (until its snooze there has passed).
@@ -366,12 +405,16 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       // Their other conversations, only the ones this user may see.
       conv.contact_id ? many(db, 'SELECT id, channel, status, subject, last_preview, last_message_at, l27_booking_id FROM conversations WHERE contact_id = $1 AND id <> $2 AND merged_into_id IS NULL AND (queue_id IS NULL OR queue_id = ANY($3::bigint[]) OR owner_id = $4) ORDER BY last_message_at DESC LIMIT 30', [conv.contact_id, conv.id, visible, req.user.id]) : [],
       conv.queue_id ? one(db, 'SELECT * FROM queues WHERE id = $1', [conv.queue_id]) : null,
-      conv.owner_id ? one(db, 'SELECT id, name, email, presence FROM users WHERE id = $1', [conv.owner_id]) : null,
+      conv.owner_id ? one(db, 'SELECT id, name, email, presence, photo_at FROM users WHERE id = $1', [conv.owner_id]) : null,
       conv.sla_policy_id ? one(db, 'SELECT * FROM sla_policies WHERE id = $1', [conv.sla_policy_id]) : null,
     ]);
     await db.query("UPDATE notifications SET read_at = now() WHERE user_id = $1 AND conversation_id = $2 AND read_at IS NULL", [req.user.id, conv.id]);
     const cleaner_from_booking = !conv.cleaner_id && conv.l27_booking_id ? await cleanerForBooking(conv.l27_booking_id) : null;
-    res.json({ server_time: new Date().toISOString(), conversation: conv, messages, contact: contact && { ...contact, identities }, others, queue, owner, sla_policy: policy, cleaner_from_booking });
+    // "Still on it?": when the owner last touched it, and after how long the reply box asks (held.js).
+    const settings = await getSettings(db);
+    const touched = conv.owner_id && conv.status === 'open' ? await lastTouch(db, conv.id) : null;
+    const untouched = touched && Number(settings.held_alert_minutes) > 0 ? { since: touched, alert_minutes: Number(settings.held_alert_minutes) } : null;
+    res.json({ server_time: new Date().toISOString(), conversation: conv, messages, contact: contact && { ...contact, identities }, others, queue, owner, sla_policy: policy, cleaner_from_booking, untouched });
   }));
 
   // Everything said with the person behind a conversation, across texts, calls and email,
@@ -431,7 +474,7 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   r.post('/messages/:id/forward/preview', wrap(async (req, res) => {
     const m = await emailToForward(req);
     const mail = await buildForward(db, req.user, m.id, req.body || {}, { connectors });
-    res.json({ to: mail.to, from: mail.from, subject: mail.subject, body: mail.body, files: mail.files });
+    res.json({ to: mail.to, cc: mail.cc, bcc: mail.bcc, bcc_note: mail.bcc_note, from: mail.from, subject: mail.subject, body: mail.body, files: mail.files });
   }));
   r.post('/messages/:id/forward', wrap(async (req, res) => {
     const m = await emailToForward(req);
@@ -545,6 +588,15 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
     const body = String(req.body?.body ?? '').replace(/\r\n/g, '\n').slice(0, 2000).trim();
     if (body) await db.query('INSERT INTO user_signatures (user_id, body) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET body = EXCLUDED.body, updated_at = now()', [req.user.id, body]);
     else await db.query('DELETE FROM user_signatures WHERE user_id = $1', [req.user.id]);
+    res.json(await svc.signatureFor(db, req.user));
+  }));
+  // The two details each person adds to the team signature: job title and direct phone (both optional).
+  r.put('/me/signature-details', wrap(async (req, res) => {
+    const title = String(req.body?.title ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (title.length > 80) throw new svc.InboxError(400, 'The job title can be up to 80 characters');
+    const phone = cleanPhone(req.body?.direct_phone);
+    if (phone === null) throw new svc.InboxError(400, "That direct phone doesn't look like a phone number");
+    await db.query('UPDATE users SET job_title = $2, direct_phone = $3 WHERE id = $1', [req.user.id, title || null, phone || null]);
     res.json(await svc.signatureFor(db, req.user));
   }));
 
@@ -674,6 +726,14 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   r.post('/conversations/:id/claim', wrap(async (req, res) => {
     await loadConversation(req, req.params.id);
     res.json(await db.tx((q) => svc.claim(q, req.user, req.params.id)));
+  }));
+
+  // "Still on it": the owner says they are working on it; the hour starts again (held.js).
+  r.post('/conversations/:id/still-on-it', wrap(async (req, res) => {
+    const conv = await loadConversation(req, req.params.id);
+    if (Number(conv.owner_id) !== Number(req.user.id)) throw new svc.InboxError(403, 'Only the person it is assigned to can say they are still on it');
+    if (conv.status !== 'open') throw new svc.InboxError(409, 'This conversation is not open');
+    res.json(await db.tx((q) => svc.addEvent(q, req.user, conv.id, `${req.user.name || req.user.email} is still working on it`, { type: 'still_on_it' })));
   }));
 
   r.post('/conversations/:id/assign', wrap(async (req, res) => {
@@ -1107,10 +1167,10 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
 
   r.get('/supervisor', needRole('supervisor', 'admin'), wrap(async (req, res) => {
     const queues = await many(db, `SELECT q.id, q.name, q.slug,
-        count(c.id) FILTER (WHERE c.status = 'open')::int AS open,
-        count(c.id) FILTER (WHERE c.status = 'open' AND c.owner_id IS NULL)::int AS unassigned,
-        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL)::int AS breached,
-        min(c.awaiting_reply_since) FILTER (WHERE c.status = 'open') AS oldest_waiting,
+        count(c.id) FILTER (WHERE c.status = 'open' AND ${HAS_CONTENT})::int AS open,
+        count(c.id) FILTER (WHERE c.status = 'open' AND c.owner_id IS NULL AND ${HAS_CONTENT})::int AS unassigned,
+        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL AND ${HAS_CONTENT})::int AS breached,
+        min(c.awaiting_reply_since) FILTER (WHERE c.status = 'open' AND ${HAS_CONTENT}) AS oldest_waiting,
         count(c.id) FILTER (WHERE c.done_at >= date_trunc('day', now()))::int AS done_today
       FROM queues q LEFT JOIN conversations c ON c.queue_id = q.id GROUP BY q.id ORDER BY q.position`);
     const agents = await many(db, `SELECT u.id, u.name, u.email, u.presence, u.role, u.status_since,
@@ -1118,14 +1178,21 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
         (SELECT COALESCE(sum(extract(epoch FROM COALESCE(l.ended_at, now()) - GREATEST(l.started_at, date_trunc('day', now())))) / 60, 0)::int
            FROM agent_status_log l JOIN agent_statuses ls ON ls.id = l.status_id
           WHERE l.user_id = u.id AND ls.kind = 'away' AND COALESCE(l.ended_at, now()) >= date_trunc('day', now())) AS away_minutes_today,
-        count(c.id) FILTER (WHERE c.status = 'open')::int AS open,
-        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL)::int AS breached,
+        count(c.id) FILTER (WHERE c.status = 'open' AND ${HAS_CONTENT})::int AS open,
+        count(c.id) FILTER (WHERE c.status = 'open' AND c.sla_breached_at IS NOT NULL AND ${HAS_CONTENT})::int AS breached,
         (SELECT count(*)::int FROM conversations d WHERE d.owner_id = u.id AND d.done_at >= date_trunc('day', now())) AS done_today
       FROM users u LEFT JOIN agent_statuses s ON s.id = u.status_id LEFT JOIN conversations c ON c.owner_id = u.id
       WHERE u.active GROUP BY u.id, s.id ORDER BY s.position NULLS LAST, u.name`);
     const frt = await one(db, `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_response_at - created_at)/60) AS median_minutes, count(*)::int AS n
       FROM conversations WHERE first_response_at IS NOT NULL AND created_at >= now() - interval '7 days'`);
     res.json({ queues, agents, first_response: frt });
+  }));
+
+  // Team scorecard: everyone's week (docs/scorecard.md). Shared with the whole team unless an admin
+  // turned that off; then agents see only their own row.
+  r.get('/scorecard', wrap(async (req, res) => {
+    const weeksAgo = Math.min(Math.max(Number(req.query.weeks_ago) || 0, 0), 12);
+    res.json(await scorecard(db, req.user, { weeksAgo }));
   }));
 
   // Routing check: why each waiting conversation isn't assigned, and who works which queue.
@@ -1801,6 +1868,23 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       }));
       r.get('/schedule/cleaner/:id/availability/history', sched(async (req, res) => res.json({ changes: await availHistory.list(req.params.id) })));
     }
+    // ---------- a cleaner's tags, changed in Launch27 with the person's own login (docs/cleaner-tags.md) ----------
+    if (db && schedule.saveCleanerTags) {
+      r.get('/schedule/cleaner/:id/tags', sched(async (req, res) => {
+        const c = await plannerCleaner(req.params.id);
+        const out = await schedule.cleanerTags(c.id, req.bearer);
+        res.json({ ...out, writes: !!config.allowWrites, l27_url: `${config.l27BaseUrl}/admin/teams/${c.id}/edit` });
+      }));
+      r.put('/schedule/cleaner/:id/tags', sched(async (req, res) => {
+        const c = await plannerCleaner(req.params.id);
+        const change = checkTagChange(req.body);
+        const out = await schedule.saveCleanerTags(c.id, change, req.bearer, req.user.email || null);
+        const names = (list) => list.map((t) => t.name);
+        if (out.added.length || out.removed.length) await svc.audit(db, req.user.id, 'schedule.cleaner.tags', 'cleaner', c.id, { added: names(out.added), removed: names(out.removed), before: names(out.before) });
+        if (out.error) return res.status(502).json({ error: out.error });
+        res.json({ tags: out.tags });
+      }));
+    }
     r.get('/schedule/plan/:id', sched(async (req, res) => res.json(await schedule.plan(req.params.id))));
     r.get('/schedule/cleaner/:id/profile', sched(async (req, res) => res.json(await schedule.cleanerProfile(req.params.id))));
     r.get('/schedule/gap', sched(async (req, res) => res.json(await schedule.gapOptions(req.query.cleaner, String(req.query.date), Number(req.query.start), Number(req.query.end)))));
@@ -1942,7 +2026,28 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       }
     });
     const q = (req) => ({ brand: req.query.brand ? String(req.query.brand) : null, month: req.query.month ? String(req.query.month) : null, mode: String(req.query.mode || 'month'), outage: req.query.outage ? String(req.query.outage) : null, from: req.query.from ? String(req.query.from) : null, to: req.query.to ? String(req.query.to) : null, trend: req.query.trend === 'all' ? 'all' : null });
-    r.get('/kpi/scorecard', k(async (req) => ({ ...(await kpi.scorecard({ ...q(req), bearer: req.bearer })), can_connect_google: req.user.role === 'admin' })));
+    const isAdmin = (req) => req.user.role === 'admin';
+    r.get('/kpi/scorecard', k(async (req) => ({ ...(await kpi.scorecard({ ...q(req), bearer: req.bearer, as_of: req.query.as_of ? String(req.query.as_of) : null })), can_connect_google: isAdmin(req), can_mark_reported: isAdmin(req) })));
+    // Cohorts: how long new recurring clients stay, and the clients behind each cell.
+    r.get('/kpi/cohorts', k((req) => kpi.cohorts(q(req))));
+    r.get('/kpi/cohorts/clients', k((req) => {
+      const s = (key) => (req.query[key] != null && req.query[key] !== '' ? String(req.query[key]).slice(0, 20) : null);
+      return kpi.cohortClients({ ...q(req), cell: { segment: s('segment'), table: s('table'), n: s('n'), col: s('col'), month: s('cohort'), k: s('k') } });
+    }));
+    // "As reported": an admin marks the figures as they stood on a date as the ones reported.
+    r.get('/kpi/reported-marks', k((req) => kpi.reportedMarks(q(req))));
+    r.post('/kpi/reported-marks', k(async (req) => {
+      if (!isAdmin(req)) throw Object.assign(new Error('Only an admin can mark figures as reported'), { status: 403 });
+      const out = await kpi.markReported({ brand: req.body?.brand, month: req.body?.month, as_of: req.body?.as_of, label: req.body?.label, user: { id: req.user.id, name: req.user.name, email: req.user.email } });
+      await svc.audit(db, req.user.id, 'kpi.mark_reported', 'kpi', String(out.id), { month: out.month, as_of: out.as_of, label: out.label }).catch(() => {});
+      return out;
+    }));
+    r.delete('/kpi/reported-marks/:id', k(async (req) => {
+      if (!isAdmin(req)) throw Object.assign(new Error('Only an admin can remove a mark'), { status: 403 });
+      const out = await kpi.unmarkReported({ id: req.params.id });
+      await svc.audit(db, req.user.id, 'kpi.unmark_reported', 'kpi', String(out.id), { month: out.month, as_of: out.as_of, label: out.label }).catch(() => {});
+      return out;
+    }));
     r.get('/kpi/drill', k((req) => kpi.drill({ ...q(req), kpi: String(req.query.kpi || '') })));
     r.get('/kpi/churn-compare', k((req) => kpi.churnCompare(q(req))));
     // Cancellation reasons (docs/cancellation-reasons.md): the list, a pick, and Needs a reason.

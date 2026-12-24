@@ -42,8 +42,8 @@ above 50% needs the owner's approval, so a full refund is never a one-click send
 
 Each reply that can be sent has its email written: the client's first name and the visit's date
 are filled in ("Hi there" and "recently" when the complaint has neither). The agent can change the
-wording before sending ("Put the wording back" undoes it); the agent's Inbox signature is added at
-the end. **The wording is a first draft for Derek to edit**, in `SCENARIOS`.
+wording before sending ("Put the wording back" undoes it); the Inbox's signature is added at
+the end (the team signature with the agent's name, as on any reply; docs/email.md). **The wording is a first draft for Derek to edit**, in `SCENARIOS`.
 
 Where it goes:
 

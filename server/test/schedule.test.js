@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { nameMatches, nameIs, resolvePrefs, windowBlocks, openMinutes, parseCleaner, customerPrefs, cycleWeek, cycleWeeks, frequencyKind, fitsDay, rankCleaners, workingWindow, openGaps, mainCleaner, seriesDates } from '../src/schedule/rules.js';
-import { createSchedule } from '../src/schedule/service.js';
+import { createSchedule, tipChanges, tipOf } from '../src/schedule/service.js';
 import { cleanersNeeded, hourlyCleaners, shortBy } from '../src/schedule/crew.js';
 import { createWriteLog } from '../src/writes.js';
 import { openDb } from '../src/db/index.js';
@@ -624,14 +624,16 @@ describe('schedule: short a cleaner', () => {
     assert.equal(cleanersNeeded({ hourly_cleaners: 1, duration: 600 }, rule), null, 'one cleaner for ten hours is what was booked');
     assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 300 }, rule), { needed: 2, why: 'long', hours: 5 });
     assert.equal(cleanersNeeded({ hourly_cleaners: null, duration: 299 }, rule), null);
-    // Three cleaners only over nine hours: nine exactly is still two.
-    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 540 }, rule), { needed: 2, why: 'long', hours: 5 });
+    // Three cleaners from nine hours: nine exactly calls for three, a minute under is still two.
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 539 }, rule), { needed: 2, why: 'long', hours: 5 });
+    assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 540 }, rule), { needed: 3, why: 'long', hours: 9 });
     assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 570 }, rule), { needed: 3, why: 'long', hours: 9 });
     assert.equal(cleanersNeeded({ hourly_cleaners: null, duration: 600 }, { two: 0, three: 0 }), null, '0 turns the length rule off');
     assert.deepEqual(cleanersNeeded({ hourly_cleaners: null, duration: 600 }, { two: 5, three: 0 }), { needed: 2, why: 'long', hours: 5 }, 'three off: a long booking still calls for two');
     assert.equal(shortBy({ team_ids: [], hourly_cleaners: 2, duration: 180 }, rule), null, 'no cleaner at all is "Needs a cleaner"');
     assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: 3, duration: 180 }, rule), { needed: 3, why: 'hourly', hours: null, have: 2 });
-    assert.equal(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 540 }, rule), null);
+    assert.equal(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 539 }, rule), null);
+    assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 540 }, rule), { needed: 3, why: 'long', hours: 9, have: 2 }, 'two on a nine-hour booking: short one');
     assert.deepEqual(shortBy({ team_ids: [7, 8], hourly_cleaners: null, duration: 600 }, rule), { needed: 3, why: 'long', hours: 9, have: 2 }, 'two on a ten-hour booking: short one');
   });
 
@@ -685,9 +687,9 @@ describe('schedule: short a cleaner', () => {
     assert.deepEqual((await theirs()).map((i) => i.visit.date).sort(), ['2026-11-13', '2026-11-16']);
   });
 
-  test('over nine hours calls for three: two cleaners on it is still short one', async () => {
+  test('nine hours or longer calls for three: two cleaners on it is still short one', async () => {
     const { w, s, later } = await setup();
-    w.bookings.push(B(9, '2026-11-11', 8, 'One time', 1, { duration: 600, teams: [{ id: 1, hours: 5 }, { id: 2, hours: 5 }] }));
+    w.bookings.push(B(9, '2026-11-11', 8, 'One time', 1, { duration: 540, teams: [{ id: 1, hours: 5 }, { id: 2, hours: 5 }] }));
     await later();
     const item = (await short(s)).find((i) => i.visit.customer === 'Client 9');
     assert.match(item.title, /Short a cleaner: Client 9 · Wed, Nov 11 8am · 2 of 3/);
@@ -707,5 +709,65 @@ describe('schedule: short a cleaner', () => {
     assert.deepEqual((await short((await setup({ TWO_CLEANER_HOURS: '0' })).s)).map((i) => i.visit.customer), ['Client 4']);
     assert.deepEqual((await short((await setup({ TWO_CLEANER_HOURS: '7' })).s)).map((i) => i.visit.customer), ['Client 4']);
     assert.equal((await short((await setup({ TWO_CLEANER_HOURS: '3' })).s)).length > 2, true, 'every 3-hour booking with one cleaner');
+  });
+});
+
+// A client tips online in Launch27 (usually after the visit): the planner's next read notices the
+// tip on the booking changed, for the booking's Changes tab (booking_tip_changes).
+describe('schedule: tips changed in Launch27', () => {
+  test('a tip is read from the booking; only a tip both reads carried is compared', () => {
+    assert.equal(tipOf({ summary: { tip: 12.5 } }), 12.5);
+    assert.equal(tipOf({ summary: { tip: '20.0' } }), 20);
+    assert.equal(tipOf({ summary: { tip: 0 } }), 0);
+    assert.equal(tipOf({ summary: {} }), null);
+    assert.equal(tipOf({}), null);
+    const v = (key, tip, extra = {}) => ({ key, id: Number(key), date: '2026-10-20', tip, ...extra });
+    const prev = { taken_at: '2026-11-02T13:00:00.000Z', visits: [v('1', 0), v('2', 10), v('3', null), v('4', 5), v('5', 0)] };
+    const next = { taken_at: '2026-11-02T14:00:00.000Z', visits: [v('1', 20), v('2', 10), v('3', 15), v('4', 0), v('6', 30), { key: 'f9-2026-11-20', id: null, date: '2026-11-20', tip: 5 }] };
+    assert.deepEqual(tipChanges(prev, next), [
+      { booking_id: 1, from: 0, to: 20, visit_date: '2026-10-20', prev_read_at: '2026-11-02T13:00:00.000Z' },
+      { booking_id: 4, from: 5, to: 0, visit_date: '2026-10-20', prev_read_at: '2026-11-02T13:00:00.000Z' },
+    ]);
+  });
+
+  test("a tip added on a past visit is noticed on the next read; the first read with tips reports nothing", async () => {
+    const w = world();
+    const db = await openDb();
+    let clock = NOW;
+    const s = createSchedule({ db, config: loadConfig({ APP_ENV: 'development', L27_MODE: 'mock', MOCK_PASSWORD: 'demo' }), fetchImpl: w.fetchImpl, log: quiet, now: () => clock });
+    const tips = async () => (await db.query('SELECT booking_id, tip_from, tip_to, visit_date, prev_read_at, seen_at FROM booking_tip_changes ORDER BY id')).rows;
+    // A read from before tips were kept: Launch27's rows had no summary.
+    await s.sync();
+    const past = w.bookings.find((b) => b.user.id === 1 && b.service_date.startsWith('2026-10-20'));
+    for (const b of w.bookings) b.summary = { tip: 0, total: 150 };
+    past.summary = { tip: 10, total: 160 };
+    clock += 61 * 60_000;
+    await s.sync();
+    assert.deepEqual(await tips(), [], 'nothing to compare with: no line for every tip already there');
+
+    // The client tips $25 on that visit (it was $10).
+    const before = (await s.status()).taken_at;
+    past.summary = { tip: 25, total: 175 };
+    clock += 61 * 60_000;
+    await s.sync();
+    const rows = await tips();
+    assert.equal(rows.length, 1);
+    assert.deepEqual([Number(rows[0].booking_id), Number(rows[0].tip_from), Number(rows[0].tip_to)], [past.id, 10, 25]);
+    assert.equal(new Date(rows[0].prev_read_at).toISOString(), before);
+    assert.equal(new Date(rows[0].seen_at).toISOString(), new Date(clock).toISOString());
+    assert.equal(rows[0].visit_date instanceof Date ? rows[0].visit_date.toISOString().slice(0, 10) : String(rows[0].visit_date).slice(0, 10), '2026-10-20');
+
+    // Read again with nothing changed: no new line. The tip on an upcoming visit, seen on a quick read.
+    clock += 61 * 60_000;
+    await s.sync();
+    assert.equal((await tips()).length, 1);
+    const soon = w.bookings.find((b) => b.user.id === 3);
+    soon.summary = { tip: 15, total: 165 };
+    clock += 5 * 60_000;
+    await s.sync({ kind: 'near' });
+    assert.deepEqual((await tips()).slice(1).map((r) => [Number(r.booking_id), Number(r.tip_from), Number(r.tip_to)]), [[soon.id, 0, 15]]);
+    // The Scheduling page's "Changes to handle" is not where tips go.
+    assert.ok(!(await s.changes()).items.some((i) => /tip/i.test(i.kind)));
+    await db.close();
   });
 });

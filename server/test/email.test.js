@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { openDb } from '../src/db/index.js';
 import { seed, UM, OUR_IDENTITIES } from '../src/inbox/seed.js';
+import { TEAM_SIGNATURE } from '../src/inbox/workforce.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { buildMessage, parseGmailMessage, stripQuoted, htmlToText, decodeHeader } from '../src/inbox/email/mime.js';
@@ -282,12 +283,18 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     assert.equal(out.via, 'send'); // no files: the ordinary send
     assert.match(out.raw, /^To: jane@example\.com$/m);
     assert.match(out.raw, /^In-Reply-To: <cust-1@example\.com>$/m);
-    // Formatted: plain text and HTML, both ending with the agent's signature (default: their name and the business).
+    // Formatted: plain text and HTML, both ending with the team signature (the person's name, Customer
+    // Service Rep, the main line, info@, the refer-a-friend offer).
     assert.match(out.raw, /^Content-Type: multipart\/alternative; boundary="alt-/m);
-    assert.equal(partOf(out.raw, 'text/plain').replace(/\r\n/g, '\n'), `Thursday 9am works. See you then!\n\n${sent.body.body.split('\n\n').at(-1)}`);
+    assert.equal(
+      partOf(out.raw, 'text/plain').replace(/\r\n/g, '\n'),
+      'Thursday 9am works. See you then!\n\nBoss\nCustomer Service Rep\nPhone: 613-691-9880 (tel:+16136919880)\ninfo@urbanmop.ca\n\nRefer a friend and you both receive a $25 Amazon Gift card. Get It Now (https://share.urbanmop.ca/email-signature)',
+    );
+    assert.match(partOf(out.raw, 'text/html'), /<strong>Boss<\/strong><br>Customer Service Rep<br>Phone: <a href="tel:\+16136919880" target="_blank">613-691-9880<\/a><br><a href="mailto:info@urbanmop\.ca" target="_blank">info@urbanmop\.ca<\/a>/);
+    assert.match(partOf(out.raw, 'text/html'), /<a href="https:\/\/share\.urbanmop\.ca\/email-signature" target="_blank">Get It Now<\/a>/);
     assert.match(partOf(out.raw, 'text/html'), /^<div style="font-family: Arial[^"]*">Thursday 9am works\. See you then!<br><br>/);
     assert.ok(sent.body.body.startsWith('Thursday 9am works. See you then!\n\n'));
-    assert.match(sent.body.body, /UrbanMop$/);
+    assert.match(sent.body.body, /Get It Now \(https:\/\/share\.urbanmop\.ca\/email-signature\)$/);
     const stored = (await db.query('SELECT meta, external_id FROM messages WHERE id = $1', [sent.body.id])).rows[0];
     assert.equal(stored.meta.message_id, out.messageId);
     assert.equal(stored.meta.gmail_id, out.id);
@@ -302,6 +309,8 @@ describe('customer email conversations end to end (fake Gmail)', () => {
   });
 
   test('Cc, my own signature (bold and links) and the sender name from Support settings', async () => {
+    // With the team signature turned off, each person's own signature is used again.
+    await api('/api/admin/settings', { team_signature: '' }, 'PUT');
     const sig = await api('/api/me/signature', { body: '**Sam Agent**\n[urbanmop.ca](https://urbanmop.ca) · <b>no html</b>' }, 'PUT');
     assert.equal(sig.body.custom, true);
     await api('/api/admin/settings', { email_from_name: 'UrbanMop Residential' }, 'PUT');
@@ -317,7 +326,7 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     assert.equal((await api(`/api/conversations/${convId}/messages`, { body: 'x', idempotency_key: 'em-cc2', cc: ['not an address'] })).status, 400);
     // Clearing the signature goes back to the default; the sender name back to EMAIL_FROM_NAME.
     assert.equal((await api('/api/me/signature', { body: '' }, 'PUT')).body.custom, false);
-    await api('/api/admin/settings', { email_from_name: '' }, 'PUT');
+    await api('/api/admin/settings', { email_from_name: '', team_signature: TEAM_SIGNATURE }, 'PUT');
   });
 
   test('files go with an email: one message with the text and each file, sent by upload', async () => {

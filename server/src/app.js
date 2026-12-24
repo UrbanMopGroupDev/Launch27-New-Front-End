@@ -135,6 +135,11 @@ export function createApp(
       await logWrite({ outcome: 'blocked', status: 403, error: "availability is changed from the cleaner's page" });
       return res.status(403).json({ error: "Change a cleaner's availability from their page in the portal.", code: 'use_cleaner_page' });
     }
+    // Likewise a cleaner's tags: the portal's route checks, reads back and logs who changed what (docs/cleaner-tags.md).
+    if (isWrite && /^\/v1\/staff\/teams\/\d+\/tags(\/|$)/i.test(req.path)) {
+      await logWrite({ outcome: 'blocked', status: 403, error: "tags are changed from the cleaner's page" });
+      return res.status(403).json({ error: "Change a cleaner's tags from their page in the portal.", code: 'use_cleaner_page' });
+    }
     if (isWrite && !config.allowWrites) {
       await logWrite({ outcome: 'blocked', status: 403 });
       return res.status(403).json({ error: config.production ? 'Writes to Launch27 are turned off (set L27_ALLOW_WRITES=true)' : `Writes to the live Launch27 are blocked in ${config.appEnv}` });

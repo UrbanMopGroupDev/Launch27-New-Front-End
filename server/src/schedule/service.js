@@ -13,6 +13,7 @@ import {
   weekday, weeklyHours, workingWindow, travelMinutes,
 } from './rules.js';
 import { clashes, pairsOut, resolvePairs } from './pairs.js';
+import { applyTagChange, sameTags, tagList, tagRequests } from './cleaner-tags.js';
 import { hourlyCleaners, shortBy } from './crew.js';
 
 const PAST_DAYS = 91;
@@ -131,7 +132,35 @@ export function slimVisit(b) {
     note_tags: noteHints(b.staff_notes),
     // The booking form's "Any Pets?" answer ("Yes - Dog"), for cleaners who can't work around pets.
     pets: petsAnswer(b.custom_fields),
+    // The tip on the booking (Launch27's summary.tip, dollars), so a tip added in Launch27 (a
+    // client tipping online) is noticed and listed on the booking's Changes tab (tipChanges).
+    tip: tipOf(b),
   };
+}
+
+/** A booking's tip in dollars as Launch27 shows it (summary.tip); null when the row doesn't say. */
+export function tipOf(b) {
+  const t = b?.summary?.tip;
+  if (t === null || t === undefined || t === '' || !Number.isFinite(Number(t))) return null;
+  return Math.round(Number(t) * 100) / 100;
+}
+
+/**
+ * Tips that changed between two reads of Launch27, on every booking both reads have: past visits
+ * too, since a client usually tips after the visit. A read that did not carry the tip (a snapshot
+ * from before tips were kept) is no comparison, so nothing is reported for it. Who changed it
+ * is not known; the booking's Changes tab says so.
+ */
+export function tipChanges(prev, next) {
+  const before = new Map((prev?.visits || []).filter((v) => v.id && v.tip != null).map((v) => [v.key, v]));
+  const out = [];
+  for (const a of next?.visits || []) {
+    if (!a.id || a.tip == null) continue;
+    const b = before.get(a.key);
+    if (!b || Math.round(b.tip * 100) === Math.round(a.tip * 100)) continue;
+    out.push({ booking_id: Number(a.id), from: b.tip, to: a.tip, visit_date: a.date || null, prev_read_at: prev.taken_at || null });
+  }
+  return out;
 }
 // What a client's home is known to have: pets from their next visit's "Any Pets?" answer (else
 // their latest past one) and their tags; smoking from their tags only (Launch27 has no question).
@@ -629,17 +658,22 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
       await loadUnavailable();
       const next = index(data);
       const found = [...(prev ? diff(prev, next) : []), ...problems(next)];
+      const tips = prev ? tipChanges(prev, data) : [];
       let added = 0;
       await db.tx(async (q) => {
         if (restart) await q.query("UPDATE schedule_changes SET resolved_at = now(), resolution = 'gone' WHERE resolved_at IS NULL");
         await q.query('INSERT INTO schedule_snapshots (data) VALUES ($1::jsonb)', [JSON.stringify(data)]);
         await q.query('DELETE FROM schedule_snapshots WHERE id NOT IN (SELECT id FROM schedule_snapshots ORDER BY id DESC LIMIT 2)');
         added = await recordChanges(q, found);
+        // A tip changed in Launch27 (e.g. a client tipping online): kept for the booking's Changes tab.
+        for (const c of tips) {
+          await q.query('INSERT INTO booking_tip_changes (booking_id, tip_from, tip_to, visit_date, prev_read_at, seen_at) VALUES ($1,$2,$3,$4,$5,$6)', [c.booking_id, c.from, c.to, c.visit_date, c.prev_read_at, data.taken_at]);
+        }
       });
       snap = next;
       await recordDays(next);
       lastRun = (await db.query("UPDATE schedule_runs SET status = 'done', finished_at = now(), visits = $2, cleaners = $3, changes = $4 WHERE id = $1 RETURNING *", [run.id, data.visits.length, data.cleaners.length, added])).rows[0];
-      log.info('schedule updated', { trigger, kind: doNear ? 'near' : 'full', visits: data.visits.length, cleaners: data.cleaners.length, changes: added });
+      log.info('schedule updated', { trigger, kind: doNear ? 'near' : 'full', visits: data.visits.length, cleaners: data.cleaners.length, changes: added, tips: tips.length });
       return lastRun;
     } catch (err) {
       if (/returned 401/.test(err.message)) cachedBearer = null;
@@ -1375,7 +1409,7 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     }
     let res;
     try {
-      res = await fetchImpl(`${config.l27BaseUrl}${path}`, { method, headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+      res = await fetchImpl(`${config.l27BaseUrl}${path}`, { method, headers: { authorization: `Bearer ${bearer}`, accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
     } catch (err) {
       await logWrite({ outcome: 'failed', body, error: err.message });
       throw Object.assign(new Error(`Launch27 didn't answer: ${err.message}`), { status: 502 });
@@ -1427,6 +1461,62 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
   /** Whether a cleaner is excluded from the schedule, as last read from Launch27. */
   async function isExcluded(cleanerId) {
     return !!(await need()).byId.get(Number(cleanerId))?.excluded;
+  }
+
+  // ---------- one cleaner's tags, read and changed in Launch27 (docs/cleaner-tags.md) ----------
+  const readTags = async (cleanerId, bearer) => {
+    const rows = await get(bearer, `/v1/staff/teams/${Number(cleanerId)}/tags`);
+    // null is Launch27's empty list; anything else unexpected must not read as "no tags".
+    if (rows != null && (!Array.isArray(rows) || rows.some((t) => !t?.id || !t.name))) throw new Error("Launch27's answer couldn't be read");
+    return tagList(rows);
+  };
+
+  /** The cleaner's tags right now, and every tag Launch27 has for people and bookings. */
+  async function cleanerTags(cleanerId, bearer) {
+    const [tags, all] = await Promise.all([readTags(cleanerId, bearer), pullAll(bearer, '/v1/staff/tags', { type: 'regular' }, 20)])
+      .catch((err) => { throw Object.assign(new Error(`Couldn't read the tags from Launch27${err.l27Status ? ` (${err.l27Status})` : ''}.`), { status: 502 }); });
+    return { tags, all: tagList(all).sort((a, b) => a.name.localeCompare(b.name)) };
+  }
+
+  /**
+   * Add and remove tags on a cleaner in Launch27, one request each, then read them back. Returns what
+   * really changed: { tags, before, added, removed, error }; error is set when some of it didn't go
+   * through. The planner's copy (rules, do-not-pair) takes what Launch27 holds at once.
+   */
+  async function saveCleanerTags(cleanerId, change, bearer, email = null) {
+    const { tags: before, all } = await cleanerTags(cleanerId, bearer);
+    const next = applyTagChange(before, all, change);
+    if (!next.added.length && !next.removed.length) return { ...next, before, error: null };
+    let failed = null;
+    let done = 0;
+    for (const request of tagRequests(cleanerId, next)) {
+      try {
+        await l27Write(request, bearer, email, 'cleaner tags');
+        done++;
+      } catch (err) {
+        failed = err;
+        break;
+      }
+    }
+    // Refused outright (writes off, no permission): nothing changed, so nothing to read back.
+    if (failed && !done && failed.status === 403) throw failed;
+    let held;
+    try {
+      held = await readTags(cleanerId, bearer);
+    } catch {
+      throw failed || Object.assign(new Error("Launch27 took the change, but the tags couldn't be read back. Check them in Launch27."), { status: 502 });
+    }
+    const s = await load();
+    const c = s?.byId.get(Number(cleanerId));
+    if (c) {
+      const fresh = parseCleaner({ id: c.id, title: c.title, tags_info: held });
+      Object.assign(c, { tags: fresh.tags, rules: fresh.rules, gender: fresh.gender });
+      s.pairs = resolvePairs(s.cleaners);
+    }
+    const has = (list, t) => list.some((x) => x.id === t.id);
+    const now = `Tags in Launch27 now: ${held.map((t) => t.name).join(', ') || 'none'}.`;
+    const error = failed ? `${failed.message} ${now}` : sameTags(held, next.tags) ? null : `Launch27 doesn't hold exactly what was asked. ${now}`;
+    return { tags: held, before, added: next.added.filter((t) => has(held, t)), removed: next.removed.filter((t) => !has(held, t)), error };
   }
 
   // Everything the cleaner profile needs from the planner's stored schedule.
@@ -1615,6 +1705,6 @@ export function createSchedule({ db, config, fetchImpl = fetch, log = { info() {
     return out;
   }
 
-  return { utilizationSource, teamAvailability, cleanerBrief, readAvailability, weeklyAffected, saveWeekly, setExcluded, isExcluded, availabilityDays, saveAvailability, recommendFor, recordedDays, firstRecordedDay, reset, dataChanged, cleanerProfile, cleanerForBooking, clientWishes: clientWishesOut, sync, start, soon, maybeRun, status, overview, plan, gapOptions, unassigned, continuity, changes, resolveChange, findSlots, checkSlot, assign, markUnavailable, cleaners, isRunning: () => !!running, _load: load, _window: windowFor };
+  return { utilizationSource, teamAvailability, cleanerTags, saveCleanerTags, cleanerBrief, readAvailability, weeklyAffected, saveWeekly, setExcluded, isExcluded, availabilityDays, saveAvailability, recommendFor, recordedDays, firstRecordedDay, reset, dataChanged, cleanerProfile, cleanerForBooking, clientWishes: clientWishesOut, sync, start, soon, maybeRun, status, overview, plan, gapOptions, unassigned, continuity, changes, resolveChange, findSlots, checkSlot, assign, markUnavailable, cleaners, isRunning: () => !!running, _load: load, _window: windowFor };
 }
 

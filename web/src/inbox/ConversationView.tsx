@@ -4,19 +4,21 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type Channel, type ContactConversation, type ConversationDetail, type Disposition, type Message } from './api';
-import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
+import { CHANNEL_LABEL, ROLE_LABEL, ago, canEditNote, displayIdentity, exactTime, fullTime, composerOpen, draftSummary, drafts, fillTemplate, filledVariables, firstName, templateKey, formatSelection, lastDisposition, linkAddress, optionsAZ, NOTE_IMAGES_MAX, NOTE_IMAGE_TYPES, pickNoteImages, slaText, startingDisposition, templateVars, tidyEmailText, unfilledVariables, useInboxMe, useMeta, type EmailFormat } from './util';
 import { fmtDateTime, fmtTime } from '../format';
 import { l27 } from '../api';
 import type { Booking } from '../types';
 import { bookingVars, groupByFolder, insertAt, searchReplies, usesBooking } from './savedReplies';
 import { Icon } from '../components/Icon';
 import { useActiveTeams } from '../hooks';
-import { useContactConversations } from './Customer360';
+import { Avatar, photoUrl, useContactConversations } from './Customer360';
 import { ConvCard, OpenCard, TimelineFilters, VisitRows } from './PersonTimeline';
 import { emailDetails } from './fullEmail';
 import { isFirstText, textOpener } from './opener';
 import { around, type StatusFilter, type TimelineFilter, type TimelineRow } from './timeline';
 import { HeldMessage } from './HeldMessage';
+import { MentionText, useMentionPicker, useMentionTeam } from './MentionPicker';
+import { NoticeCaller } from './NumberPeople';
 import { UNSENT_EVENT, isHeld, noteServerTime } from './heldSend';
 
 export interface ComposerHandle {
@@ -95,6 +97,8 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
                 : <> · <SubjectField subject={c.subject} busy={act.isPending} onSave={(subject) => act.mutate(() => inbox.patch(c.id, { subject }))} /></>}
             </div>
           )}
+          {/* A phone system notice ("New Call from … (613) 555-0142"): who that number is, when someone is saved under it. */}
+          {!min && <NoticeCaller conversation={c} />}
         </div>
         {!min && (
           <div className="conv-state">
@@ -109,7 +113,7 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
         <div className="conv-toolbar">
           <span className="small">
             <CleanerField detail={d} onSave={(cleaner) => act.mutate(() => inbox.patch(id, cleaner))} /> ·{' '}
-            {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <b>{d.owner.name || d.owner.email}</b>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
+            {d.queue?.name || 'No queue'} · {d.owner ? <>Owner: <span className="conv-owner"><Avatar name={d.owner.name || d.owner.email} size={20} photo={photoUrl(d.owner.id, d.owner.photo_at)} /><b>{d.owner.name || d.owner.email}</b></span>{d.owner.presence !== 'available' && <span className="muted"> ({d.owner.presence})</span>}</> : <span className="warn">Unassigned</span>}
           </span>
           <div className="actions">
             {c.status !== 'done' && !c.owner_id && <button onClick={() => act.mutate(() => inbox.claim(id))}>Claim</button>}
@@ -132,6 +136,17 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
       )}
       {error && <div className="error small">{error}</div>}
       {!min && <ComplaintFlagBanner conversationId={c.id} />}
+      {!min && mine && c.status === 'open' && d.untouched && (
+        <StillOnIt
+          since={d.untouched.since}
+          alertMinutes={d.untouched.alert_minutes}
+          serverTime={d.server_time}
+          busy={act.isPending}
+          onStill={() => act.mutate(() => inbox.stillOnIt(id))}
+          onSnooze={() => setPanel('snooze')}
+          onDone={() => setPanel('done')}
+        />
+      )}
 
       {panel === 'done' && meta.data && <DonePanel key={c.id} roles={d.contact?.roles || []} meta={meta.data.dispositions} busy={act.isPending} onCancel={() => setPanel(null)} onSave={(disposition) => act.mutate(() => inbox.patch(id, { status: 'done', disposition }))} />}
       {panel === 'snooze' && <SnoozePanel onCancel={() => setPanel(null)} onSave={(until) => act.mutate(() => inbox.patch(id, { status: 'snoozed', snooze_until: until }))} />}
@@ -290,7 +305,7 @@ function deliveryLabel(state: string | null) {
 
 // A long message starts as a preview (about 8 lines, faded) that the agent can open.
 // Measured, so short messages look exactly as before and only real overflow gets the button.
-function LongText({ text, className = 'pre' }: { text: string; className?: string }) {
+function LongText({ text, className = 'pre', children }: { text: string; className?: string; children?: React.ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
@@ -300,7 +315,7 @@ function LongText({ text, className = 'pre' }: { text: string; className?: strin
   }, [text, open]);
   return (
     <>
-      <div ref={box} className={`${className}${open ? '' : ' clamp'}${long && !open ? ' faded' : ''}`}>{text}</div>
+      <div ref={box} className={`${className}${open ? '' : ' clamp'}${long && !open ? ' faded' : ''}`}>{children ?? text}</div>
       {(long || open) && (
         <button type="button" className="link small show-more" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'Show less' : 'Show more'}
@@ -429,6 +444,10 @@ function NoteMessage({ m }: { m: Message }) {
   const [error, setError] = useState<string | null>(null);
   const [photo, setPhoto] = useState<NoteImage | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const editArea = useRef<HTMLTextAreaElement>(null);
+  // @ offers the team while editing; only people newly tagged are told (the server's rule).
+  const mention = useMentionPicker({ on: editing, text, setText, area: editArea, before: m.body || '' });
+  const team = useMentionTeam();
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['inbox', 'conversation', m.conversation_id] });
     queryClient.invalidateQueries({ queryKey: ['inbox', 'history'] });
@@ -501,21 +520,27 @@ function NoteMessage({ m }: { m: Message }) {
       {editing ? (
         <div className="note-editor">
           <textarea
+            ref={editArea}
             className="full"
             rows={Math.min(12, Math.max(3, text.split('\n').length + 1))}
             value={text}
             autoFocus
             aria-label="Edit internal note"
-            onChange={(e) => setText(e.target.value)}
+            placeholder="Only your team sees this. Type @ to tag a teammate."
+            {...mention.box}
+            onChange={(e) => { setText(e.target.value); mention.track(e.target); }}
             onPaste={(e) => {
               const pasted = [...(e.clipboardData?.files || [])];
               if (pasted.length) { e.preventDefault(); addImages(pasted); }
             }}
             onKeyDown={(e) => {
+              if (mention.onKeyDown(e)) return;
               if (e.key === 'Escape') cancel();
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && changed && !save.isPending) save.mutate();
             }}
           />
+          {mention.popup}
+          {mention.telling}
           {(images.length > 0 || adding.length > 0) && (
             <div className="file-grid note-images-edit">
               {images.map((img) => (
@@ -546,7 +571,8 @@ function NoteMessage({ m }: { m: Message }) {
         </div>
       ) : (
         <>
-          {m.body && <LongText text={m.body} />}
+          {/* Tags that reached a teammate are highlighted (not on notes brought over from Kustomer: nobody was told here). */}
+          {m.body && <LongText text={m.body}>{m.meta?.source === 'kustomer' ? undefined : <MentionText text={m.body} find={team.find} />}</LongText>}
           {images.length > 0 && (
             <div className="tl-media note-images">
               {images.map((img) => (
@@ -769,13 +795,18 @@ function FullEmail({ m }: { m: Message }) {
 // "Forward": send this one email on to someone else (sales@, a colleague), with a note on top.
 // What is shown under "This will be sent" is exactly what goes out. The conversation stays as
 // it is; a line on its timeline says who forwarded it to whom.
+// Cc is on the email everyone gets. Bcc stays private: each Bcc address gets a separate copy
+// addressed only to them, so the To and Cc people (and the other Bcc people) never see it.
 function ForwardEmail({ m }: { m: Message }) {
   const queryClient = useQueryClient();
   const meta = useMeta();
   const [open, setOpen] = useState(false);
   const [to, setTo] = useState('');
+  const [cc, setCc] = useState('');
+  const [bcc, setBcc] = useState('');
+  const [copies, setCopies] = useState(false);
   const [note, setNote] = useState('');
-  const [asked, setAsked] = useState({ to: '', note: '' });
+  const [asked, setAsked] = useState({ to: '', cc: '', bcc: '', note: '' });
   const [done, setDone] = useState<string | null>(null);
   const key = useRef('');
   useEffect(() => {
@@ -786,28 +817,42 @@ function ForwardEmail({ m }: { m: Message }) {
   }, [open]);
   // The preview follows what is typed, a moment after typing stops.
   useEffect(() => {
-    const t = setTimeout(() => setAsked({ to: to.trim(), note: note.trim() }), 400);
+    const t = setTimeout(() => setAsked({ to: to.trim(), cc: cc.trim(), bcc: bcc.trim(), note: note.trim() }), 400);
     return () => clearTimeout(t);
-  }, [to, note]);
+  }, [to, cc, bcc, note]);
   const ready = /\S+@\S+\.\S+/.test(asked.to);
-  const preview = useQuery({ queryKey: ['inbox', 'forward-preview', m.id, asked.to, asked.note], queryFn: () => inbox.forwardPreview(m.id, asked.to, asked.note), enabled: open && ready, retry: false });
+  const preview = useQuery({
+    queryKey: ['inbox', 'forward-preview', m.id, asked.to, asked.cc, asked.bcc, asked.note],
+    queryFn: () => inbox.forwardPreview(m.id, { to: asked.to, cc: asked.cc || undefined, bcc: asked.bcc || undefined, note: asked.note || undefined }),
+    enabled: open && ready,
+    retry: false,
+  });
   const send = useMutation({
-    mutationFn: () => inbox.forward(m.id, { to: to.trim(), note: note.trim() || undefined, idempotency_key: key.current }),
+    mutationFn: () => inbox.forward(m.id, { to: to.trim(), cc: cc.trim() || undefined, bcc: bcc.trim() || undefined, note: note.trim() || undefined, idempotency_key: key.current }),
     onSuccess: (r) => {
-      setDone(`Forwarded to ${r.forward.to.join(', ')}${r.forward.state === 'sandbox' ? ' (test environment: recorded, not sent)' : ''}.${r.forward.files_left.length ? ` Not included: ${r.forward.files_left.join(', ')}.` : ''}`);
+      const f = r.forward;
+      const failed = f.bcc_failed || [];
+      setDone(
+        `Forwarded to ${f.to.join(', ')}${f.cc?.length ? `, Cc ${f.cc.join(', ')}` : ''}${f.bcc?.length ? `, Bcc ${f.bcc.join(', ')}` : ''}${f.state === 'sandbox' ? ' (test environment: recorded, not sent)' : ''}.` +
+          `${f.files_left.length ? ` Not included: ${f.files_left.join(', ')}.` : ''}` +
+          `${failed.length ? ` The blind copy to ${failed.map((x) => x.to).join(', ')} didn't go out (${failed[0].note}); forward it to them again if they still need it.` : ''}`,
+      );
       queryClient.invalidateQueries({ queryKey: ['inbox'] });
     },
   });
   const start = () => {
     key.current = crypto.randomUUID();
     setTo('');
+    setCc('');
+    setBcc('');
+    setCopies(false);
     setNote('');
     setDone(null);
     send.reset();
     setOpen(true);
   };
   const shortcuts = meta.data?.forward_to || [];
-  const current = to.trim() === asked.to && note.trim() === asked.note;
+  const current = to.trim() === asked.to && cc.trim() === asked.cc && bcc.trim() === asked.bcc && note.trim() === asked.note;
   const sandbox = meta.data?.channels?.email?.state === 'sandbox';
   const add = (address: string) => setTo((cur) => (cur.toLowerCase().includes(address.toLowerCase()) ? cur : cur.trim() ? `${cur.trim().replace(/[,;]$/, '')}, ${address}` : address));
   return (
@@ -837,6 +882,21 @@ function ForwardEmail({ m }: { m: Message }) {
                     <span className="muted">Several addresses: separate them with commas.</span>
                   </div>
                 )}
+                {copies ? (
+                  <>
+                    <label className="forward-field">
+                      <span>Cc</span>
+                      <input type="text" inputMode="email" autoComplete="off" placeholder="Copy others: everyone sees these addresses" value={cc} onChange={(e) => setCc(e.target.value)} />
+                    </label>
+                    <label className="forward-field">
+                      <span>Bcc (private)</span>
+                      <input type="text" inputMode="email" autoComplete="off" placeholder="Blind copy: nobody else sees these addresses" value={bcc} onChange={(e) => setBcc(e.target.value)} />
+                      <span className="small muted forward-hint">Each Bcc address gets its own copy, so the people on To and Cc, and the other Bcc people, never see it.</span>
+                    </label>
+                  </>
+                ) : (
+                  <button type="button" className="link small forward-add-copies" onClick={() => setCopies(true)}>Add Cc or Bcc</button>
+                )}
                 <label className="forward-field">
                   <span>Note on top (optional)</span>
                   <textarea rows={2} maxLength={2000} placeholder="Why you're sending it, or what you need from them" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -844,10 +904,21 @@ function ForwardEmail({ m }: { m: Message }) {
                 {ready && preview.error && <div className="error small">{(preview.error as Error).message}</div>}
                 {ready && preview.data && (
                   <div className="forward-preview">
-                    <div className="small muted">This will be sent{preview.data.from ? ` from ${preview.data.from}` : ''} to {preview.data.to.join(', ')}:</div>
+                    <div className="small muted">
+                      This will be sent{preview.data.from ? ` from ${preview.data.from}` : ''} to {preview.data.to.join(', ')}
+                      {preview.data.cc?.length ? `, with a copy (Cc) to ${preview.data.cc.join(', ')}` : ''}:
+                    </div>
                     <div className="small"><b>{preview.data.subject}</b></div>
                     <div className="pre small">{preview.data.body}</div>
                     {preview.data.files.length > 0 && <div className="small muted">Files on this email, sent along when they can still be read from the mailbox: {preview.data.files.map((f) => f.filename).join(', ')}</div>}
+                    {preview.data.bcc?.length > 0 && (
+                      <div className="small forward-bcc">
+                        <div className="muted">
+                          Blind copies (Bcc), each sent on its own to {preview.data.bcc.join(', ')}. Nobody on To or Cc sees them. Each starts with this line, then the email above:
+                        </div>
+                        <div className="pre">{preview.data.bcc_note}</div>
+                      </div>
+                    )}
                   </div>
                 )}
                 {sandbox && <div className="small muted">Test environment: the forward is recorded here, not sent.</div>}
@@ -988,6 +1059,8 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
   const opener = textOpener(meta.data?.sms_opener, { contactFirstName: firstName(detail.contact), agentName: me.data?.name });
   const openerDue = !!opener && mode === 'reply' && channel === 'sms' && isFirstText(detail.messages, c.id);
   const [typed, setTyped] = useState(() => !!text);
+  // Internal note: typing @ offers the team, and the box says who will be told.
+  const mention = useMentionPicker({ on: mode === 'note', text, area, setText: (next) => { sendKey.current = null; setTyped(true); setText(next); } });
   // Only the opener, nothing written yet: counts as an empty box (no draft kept, nothing to send).
   const onlyOpener = !!opener && text.trim() === opener.trim();
   useEffect(() => {
@@ -1255,11 +1328,13 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           ref={area}
           rows={4}
           value={text}
-          placeholder={mode === 'note' ? 'Only your team sees this. @name to notify someone.' : 'Write a reply…'}
+          placeholder={mode === 'note' ? 'Only your team sees this. Type @ to tag a teammate.' : 'Write a reply…'}
+          {...mention.box}
           onChange={(e) => {
             sendKey.current = null; // edited: a new message
             setTyped(true);
             setText(e.target.value);
+            mention.track(e.target);
           }}
           onPaste={(e) => {
             // A pasted screenshot or copied file becomes an attachment; pasted text stays text.
@@ -1268,6 +1343,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
             if (pasted.length && !attachLocked && mode === 'reply') { e.preventDefault(); addFiles(pasted.map((f) => (f.name === 'image.png' ? new File([f], `Screenshot ${new Date().toLocaleString('en-CA', { hour12: false }).replace(/[/:,]/g, '-').replace(/\s+/g, ' ')}.png`, { type: f.type }) : f))); }
           }}
           onKeyDown={(e) => {
+            if (mention.onKeyDown(e)) return;
             if (canFormat && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'i')) { e.preventDefault(); format(e.key === 'b' ? 'bold' : 'italic'); return; }
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (text.trim() || (mode === 'note' && noteImages.length)) && !(mode === 'reply' && onlyOpener) && !busy && !optedOut && !emailLocked && !cantFill.length) send();
           }}
@@ -1282,6 +1358,8 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
           </div>
         )}
       </div>
+      {mention.popup}
+      {mention.telling}
       {error && <div className="error small">{error}</div>}
       {optedOut && <div className="error small">This number replied STOP. Texts are blocked until they text START.</div>}
       {willFill.length > 0 && !cantFill.length && <div className="muted small composer-vars">{willFill.map((v) => <span key={v.written}><code>{v.written}</code> will be sent as <b>{v.value || '(nothing)'}</b></span>)}</div>}
@@ -1398,7 +1476,7 @@ const Composer = forwardRef<ComposerHandle, { detail: ConversationDetail; mine: 
 // person), never with what was picked on another ticket. The one exception is a run of the same
 // kind of close, such as cleaner availability changes: the last who / reason / outcome are filled
 // in and say so. Otherwise "Same as your last" fills them in on request. Notes and cancellation
-// reasons always start empty.
+// reasons always start empty. Reason and Outcome are listed A to Z, "Other" last; Who keeps its order.
 export function DonePanel({ roles, meta, busy, onCancel, onSave }: { roles: string[]; meta: { audience: string[]; reason: string[]; outcome: string[]; cancellationReasons: string[] }; busy: boolean; onCancel: () => void; onSave: (d: Disposition) => void }) {
   const me = useInboxMe();
   const userId = me.data?.id;
@@ -1429,8 +1507,8 @@ export function DonePanel({ roles, meta, busy, onCancel, onSave }: { roles: stri
       )}
       <div className="grid-3">
         <label>Who<select value={d.audience || ''} onChange={set('audience')}><option value="">Pick…</option>{meta.audience.map((x) => <option key={x}>{x}</option>)}</select></label>
-        <label>Reason<select value={d.reason || ''} onChange={set('reason')}><option value="">Pick…</option>{meta.reason.map((x) => <option key={x}>{x}</option>)}</select></label>
-        <label>Outcome<select value={d.outcome || ''} onChange={set('outcome')}><option value="">Pick…</option>{meta.outcome.map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Reason<select value={d.reason || ''} onChange={set('reason')}><option value="">Pick…</option>{optionsAZ(meta.reason).map((x) => <option key={x}>{x}</option>)}</select></label>
+        <label>Outcome<select value={d.outcome || ''} onChange={set('outcome')}><option value="">Pick…</option>{optionsAZ(meta.outcome).map((x) => <option key={x}>{x}</option>)}</select></label>
       </div>
       {d.reason === 'Cancellation' && (
         <label>Cancellation reason (required)<select required value={d.cancellation_reason || ''} onChange={set('cancellation_reason')}><option value="">Pick…</option>{meta.cancellationReasons.map((x) => <option key={x}>{x}</option>)}</select></label>
@@ -1709,5 +1787,26 @@ function CleanerField({ detail, onSave }: { detail: ConversationDetail; onSave: 
       Cleaner: {c.cleaner_id ? <b>{c.cleaner_name || `#${c.cleaner_id}`}</b> : suggested ? <><span className="muted">{suggested.name} (from booking)</span> <button className="link small" onClick={() => onSave({ cleaner_id: suggested.id, cleaner_name: suggested.name })}>Use</button></> : <span className="muted">none</span>}
       {' '}<button className="link small" onClick={() => setEditing(true)}>{c.cleaner_id ? 'Change' : 'Set'}</button>
     </span>
+  );
+}
+
+// "Still on it?": on a conversation that is yours and has had nothing done on it for an hour
+// (Routing policies). Still on it starts the hour again; Snooze and Done open their usual panels.
+function StillOnIt({ since, alertMinutes, serverTime, busy, onStill, onSnooze, onDone }: { since: string; alertMinutes: number; serverTime?: string; busy: boolean; onStill: () => void; onSnooze: () => void; onDone: () => void }) {
+  const now = serverTime ? new Date(serverTime).getTime() : Date.now();
+  const minutes = Math.floor((now - new Date(since).getTime()) / 60_000);
+  if (!(minutes >= alertMinutes)) return null;
+  const span = minutes >= 120 ? `${Math.floor(minutes / 60)} hours` : minutes >= 60 ? 'over an hour' : minutes === 1 ? 'a minute' : `${minutes} minutes`;
+  return (
+    <div className="still-on-it" role="status">
+      <span>
+        <b>Still on it?</b> Nothing has been done on this for {span}. If it takes under 5 minutes, finish it and mark it done; if you're waiting on something, snooze it.
+      </span>
+      <span className="actions">
+        <button type="button" className="secondary" disabled={busy} onClick={onStill}>Still on it</button>
+        <button type="button" className="secondary" onClick={onSnooze}>Snooze</button>
+        <button type="button" onClick={onDone}>Done</button>
+      </span>
+    </div>
   );
 }
