@@ -118,6 +118,26 @@ describe('migrations', () => {
     await db.close();
   });
 
+  test('the Google review note recorded as 0077 moves to 0078, and 0077_own_signature then applies', async () => {
+    const db = await openDb({ migrate: false });
+    const migrations = loadMigrations();
+    await runMigrations(db, { migrations });
+    const { checksum } = REPLACED['0077_google_review_note_only'];
+    assert.equal(migrations.find((m) => m.name === '0078_google_review_note_only').checksum, checksum, 'the same SQL under the new number');
+    // As the dev database has it: the Google review note recorded as 0077, no own signature, no 0078.
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0077', '0078')");
+    await db.query('ALTER TABLE user_signatures DROP COLUMN replaces_team');
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0077', '0077_google_review_note_only', $1)", [checksum]);
+    assert.deepEqual(await runMigrations(db, { migrations }), ['0077_own_signature']);
+    const rows = (await db.query("SELECT version, name FROM schema_migrations WHERE version IN ('0077', '0078') ORDER BY version")).rows;
+    assert.deepEqual(rows.map((r) => r.name), ['0077_own_signature', '0078_google_review_note_only']);
+    assert.ok((await migrationStatus(db)).every((s) => s.state === 'applied'));
+    // As production has it: 0077_own_signature recorded, the Google review note not yet. It applies as 0078.
+    await db.query("DELETE FROM schema_migrations WHERE version = '0078'");
+    assert.deepEqual(await runMigrations(db, { migrations }), ['0078_google_review_note_only']);
+    await db.close();
+  });
+
   test('statement splitting ignores semicolons in comments', () => {
     assert.deepEqual(splitStatements('CREATE TABLE a (id int); -- note; here\nCREATE TABLE b (id int, -- x; y\n v int);'), ['CREATE TABLE a (id int)', 'CREATE TABLE b (id int, \n v int)']);
   });
