@@ -11,9 +11,10 @@ Launch27 has no "cleaners required" field, so two rules decide it:
    on the booking. That number is final: "1 Cleaner x 6.00 Hours" is never flagged, however long.
 2. **Otherwise, its length decides.**
    - `TWO_CLEANER_HOURS` hours or longer (default 5): two cleaners.
-   - Over `THREE_CLEANER_HOURS` hours (default 9): three cleaners. Nine hours exactly is still two.
+   - `THREE_CLEANER_HOURS` hours or longer (default 9): three cleaners. Nine hours exactly calls for three
+     (the Residential team's rule: 5 hours and above needs two, 9 hours and above needs three).
 
-   So a 10-hour booking with one cleaner reads "1 of 3", and with two cleaners "2 of 3". Setting either
+   So a 9-hour booking with one cleaner reads "1 of 3", and with two cleaners "2 of 3". Setting either
    to 0 turns that step off; both at 0 keeps only the hourly rule.
 
 A booking with no cleaner at all is not "short": it is already under **Needs a cleaner**.

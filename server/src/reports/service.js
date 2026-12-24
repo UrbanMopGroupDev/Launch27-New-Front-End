@@ -771,8 +771,12 @@ export function createReports({ db, config, fetchImpl = fetch, schedule, log = {
     const st = stats.get(cid);
     const { ov, util } = await plannerView(locations);
     const i = (ov?.rows || []).find((r) => r.id === cid);
-    if (!st && !i) throw Object.assign(new Error('No report for this cleaner'), { status: 404 });
-    const base = st || emptyStats(cid, i?.name);
+    // A former cleaner (not on the planner's list) with no visits in the dates picked still has a
+    // report, for rehire decisions: the dates can then be widened on the page. Their name comes
+    // from the visits the reports hold (the last 12 months). Someone with none has nothing to show.
+    const seen = !st && !i ? s.visits.find((v) => v.teams.some((t) => t.id === cid))?.teams.find((t) => t.id === cid) : null;
+    if (!st && !i && !seen) throw Object.assign(new Error('No report for this cleaner: they have no visits in the last 12 months, which is as far back as the reports go.'), { status: 404 });
+    const base = st || emptyStats(cid, i?.name || seen?.name);
     const row = cleanerRow(base, { name: i?.name });
     const u = util.get(cid);
     const today = localDate(now());

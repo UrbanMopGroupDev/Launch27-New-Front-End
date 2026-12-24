@@ -80,10 +80,10 @@ describe('short a cleaner', () => {
     expect(teamLabel(booking({ duration: 360, teams: [ada] }), { two: 0, three: 0 }, before)).toBe('Solo');
   });
 
-  test('over nine hours calls for three: a team of two is short one', () => {
-    expect(teamLabel(booking({ duration: 600, teams: [ada, ben] }), rule, before)).toBe('Team of 2 · needs 3');
-    expect(teamNote(booking({ duration: 600, teams: [ada, ben] }), 1, name, rule, before)).toBe('Team of 2: with Ben Test. Short a cleaner: 2 of 3 (over 9 hours)');
-    expect(teamLabel(booking({ duration: 540, teams: [ada, ben] }), rule, before)).toBe('Team of 2');
+  test('nine hours or longer calls for three: a team of two is short one', () => {
+    expect(teamLabel(booking({ duration: 540, teams: [ada, ben] }), rule, before)).toBe('Team of 2 · needs 3');
+    expect(teamNote(booking({ duration: 600, teams: [ada, ben] }), 1, name, rule, before)).toBe('Team of 2: with Ben Test. Short a cleaner: 2 of 3 (9 hours or longer)');
+    expect(teamLabel(booking({ duration: 539, teams: [ada, ben] }), rule, before)).toBe('Team of 2');
   });
 
   test('a visit that is over is left alone', () => {
