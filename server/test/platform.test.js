@@ -123,7 +123,8 @@ describe('migrations', () => {
     const migrations = loadMigrations();
     await runMigrations(db, { migrations });
     const { checksum } = REPLACED['0077_google_review_note_only'];
-    assert.equal(migrations.find((m) => m.name === '0078_google_review_note_only').checksum, checksum, 'the same SQL under the new number');
+    // The same statement under the new number (only the file's comment says why it moved).
+    assert.deepEqual(splitStatements(migrations.find((m) => m.name === '0078_google_review_note_only').sql), ['ALTER TABLE google_review_status ALTER COLUMN status DROP NOT NULL']);
     // As the dev database has it: the Google review note recorded as 0077, no own signature, no 0078.
     await db.query("DELETE FROM schema_migrations WHERE version IN ('0077', '0078')");
     await db.query('ALTER TABLE user_signatures DROP COLUMN replaces_team');

@@ -59,7 +59,8 @@ export const REPLACED = {
   '0063_complaint_delete': { by: '0071_complaint_records_deleted', checksum: '77ebe50d304dadb30848b13b8a37d1e434a00389b873a838cddc430ca18d8a37' },
   // develop's Google review note (on the dev database as 0077) and the hotfix to main's
   // 0077_own_signature took the same number on the same day. Production has 0077_own_signature, so
-  // it keeps the number; the Google review file is 0078, with the same SQL.
+  // it keeps the number; the Google review file is 0078, with the same statement (the checksum below
+  // is the 0077 file's, as the dev database recorded it).
   '0077_google_review_note_only': { by: '0078_google_review_note_only', checksum: '9d82960d7b81268c69b8c646a0c4a42bbf04e392a2a83eca41be703410ebfcc4' },
 };
 
