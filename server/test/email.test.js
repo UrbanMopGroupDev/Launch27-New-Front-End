@@ -288,7 +288,7 @@ describe('customer email conversations end to end (fake Gmail)', () => {
     assert.match(out.raw, /^Content-Type: multipart\/alternative; boundary="alt-/m);
     assert.equal(
       partOf(out.raw, 'text/plain').replace(/\r\n/g, '\n'),
-      'Thursday 9am works. See you then!\n\nBoss\nCustomer Service Rep\nPhone: 613-691-9880 (tel:+16136919880)\ninfo@urbanmop.ca\n\nRefer a friend and you both receive a $25 Amazon Gift card. Get It Now (https://share.urbanmop.ca/email-signature)',
+      'Thursday 9am works. See you then!\n\nBoss\nCustomer Service Rep\nPhone: 613-691-9880\ninfo@urbanmop.ca\n\nRefer a friend and you both receive a $25 Amazon Gift card. Get It Now (https://share.urbanmop.ca/email-signature)',
     );
     assert.match(partOf(out.raw, 'text/html'), /<strong>Boss<\/strong><br>Customer Service Rep<br>Phone: <a href="tel:\+16136919880" target="_blank">613-691-9880<\/a><br><a href="mailto:info@urbanmop\.ca" target="_blank">info@urbanmop\.ca<\/a>/);
     assert.match(partOf(out.raw, 'text/html'), /<a href="https:\/\/share\.urbanmop\.ca\/email-signature" target="_blank">Get It Now<\/a>/);

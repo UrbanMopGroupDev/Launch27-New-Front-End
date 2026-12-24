@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db/index.js';
 import { seed } from '../src/inbox/seed.js';
 import { createApp } from '../src/app.js';
-import { cleanPhone, fillTeamSignature } from '../src/inbox/email/signature.js';
+import { cleanPhone, fillTeamSignature, signatureText } from '../src/inbox/email/signature.js';
+import { signatureFor } from '../src/inbox/service.js';
 import { TEAM_SIGNATURE } from '../src/inbox/workforce.js';
 
 describe('team signature: filling it in', () => {
@@ -27,6 +28,11 @@ describe('team signature: filling it in', () => {
     const template = '**{{name}}**\n{{title}}\nDirect: {{direct_phone}}\n{{email}}';
     assert.equal(fillTeamSignature(template, { name: 'Ada Example', email: 'ada@urbanmop.ca' }), '**Ada Example**\nada@urbanmop.ca');
     assert.equal(fillTeamSignature(template, { name: 'Ada Example', title: 'Lead', email: 'ada@urbanmop.ca', direct_phone: '613-555-0142' }), '**Ada Example**\nLead\nDirect: 613-555-0142\nada@urbanmop.ca');
+  });
+  test('plain text: a phone number written out is not repeated as "(tel:…)"', () => {
+    assert.equal(signatureText('Phone: [613-555-0100](tel:+16135550100)\n[info@example.com](mailto:info@example.com)'), 'Phone: 613-555-0100\ninfo@example.com');
+    assert.equal(signatureText('[+1 613 555 0100](tel:+16135550100) [Call us](tel:+16135550100)'), '+1 613 555 0100 Call us (tel:+16135550100)');
+    assert.equal(signatureText('[555-0100](tel:+16135550199) [Get It Now](https://share.example.com/x)'), '555-0100 (tel:+16135550199) Get It Now (https://share.example.com/x)');
   });
   test('direct phones as people type them; anything else refused', () => {
     assert.equal(cleanPhone(' (613) 555-0142 '), '(613) 555-0142');
@@ -78,14 +84,18 @@ describe('team signature over /api', () => {
     await api('/api/admin/settings', { team_signature: null }, 'PUT'); // back to the default
   });
 
-  test('a personal signature is kept but not used while the team one is on', async () => {
-    await api('/api/me/signature', { body: 'My own sign-off' }, 'PUT');
-    assert.equal((await api('/api/me/signature')).body.team, true);
+  test('a signature saved before the team one came on is kept but not used', async () => {
     await api('/api/admin/settings', { team_signature: '' }, 'PUT');
+    await api('/api/me/signature', { body: 'My own sign-off' }, 'PUT');
     const own = (await api('/api/me/signature')).body;
     assert.equal(own.team, false);
+    assert.equal(own.team_on, false);
     assert.equal(own.body, 'My own sign-off');
     await api('/api/admin/settings', { team_signature: TEAM_SIGNATURE }, 'PUT');
+    const sig = (await api('/api/me/signature')).body;
+    assert.equal(sig.team, true, 'the team signature is used, not the old one');
+    assert.equal(sig.custom, false);
+    assert.equal(sig.body, sig.team_body);
   });
 
   test('Commercial staff keep their own signature', async () => {
@@ -94,6 +104,31 @@ describe('team signature over /api', () => {
     assert.equal(sig.team, false);
     assert.equal(sig.body, 'My own sign-off');
     await db.query("UPDATE users SET brand = NULL WHERE email = 'boss@urbanmop.ca'");
+  });
+
+  test('anyone writes their own in place of the team signature: only their emails change', async () => {
+    const ada = (await db.query("INSERT INTO users (email, name) VALUES ('ada@urbanmop.ca', 'Ada Example') RETURNING id, email, name")).rows[0];
+    const mine = '**Boss**\nOffice Manager\nPhone: [613-555-0100](tel:+16135550100)';
+    const saved = (await api('/api/me/signature', { body: mine }, 'PUT')).body;
+    assert.equal(saved.body, mine);
+    assert.equal(saved.team, false);
+    assert.equal(saved.custom, true);
+    assert.equal(saved.team_on, true);
+    assert.match(saved.team_body, /^\*\*Boss\*\*\nCustomer Service Rep\n/, 'the team signature is still there to go back to');
+    // Everyone else keeps the team signature, with their own name.
+    const hers = await signatureFor(db, ada);
+    assert.equal(hers.team, true);
+    assert.match(hers.body, /^\*\*Ada Example\*\*\nCustomer Service Rep\n/);
+    // A change to the team signature reaches her, not the person who wrote their own.
+    await api('/api/admin/settings', { team_signature: '**{{name}}** · UrbanMop' }, 'PUT');
+    assert.equal((await api('/api/me/signature')).body.body, mine);
+    assert.equal((await signatureFor(db, ada)).body, '**Ada Example** · UrbanMop');
+    await api('/api/admin/settings', { team_signature: null }, 'PUT');
+    // Empty: back to the team signature.
+    const back = (await api('/api/me/signature', { body: '' }, 'PUT')).body;
+    assert.equal(back.team, true);
+    assert.equal(back.custom, false);
+    assert.match(back.body, /^\*\*Boss\*\*\nCustomer Service Rep\n/);
   });
 
   test('an admin changes the team signature for everyone', async () => {
