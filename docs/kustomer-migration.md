@@ -326,6 +326,15 @@ copy, 12 months), so the list does not depend on the rating email reaching the i
 emails in the Google Reviews queue are added for anyone Launch27's copy doesn't have yet. Partner
 clients booked under one account (homemaking, hospital programs) are left out.
 
+**Notes.** Anyone can write a note on any row of the Google reviews page (Add note / Edit note in
+the Note column) or on the Customer 360, with or without a status: "No answer, try again Friday"
+on someone not asked yet. A note alone keeps the person on **To ask**; it stays when a status is
+set, changed or put back to Not asked yet, and goes only when someone empties it. Last change
+shows who last changed the status or the note. Up to 1,000 characters. In the table a row with a
+note and no status has an empty `status` (migration 0079); the change log records that a note was
+added, changed or removed, never its words. Like the status, a note stays in the platform:
+nothing goes to Launch27, Google or the customer.
+
 | Kustomer value | Here |
 | --- | --- |
 | Couldnt reach but sent an email for review | `emailed`: Couldn't reach, emailed |
@@ -345,13 +354,15 @@ clients booked under one account (homemaking, hospital programs) are left out.
 - **Check** reads Kustomer and counts (to set, changed in Kustomer since, already here, set here
   by someone, waiting) and changes nothing.
 - **Import** is safe to run again: Kustomer's current value replaces an earlier import's, but a
-  status someone set or changed here is never overwritten.
+  status someone set or changed here is never overwritten. Someone who has only a note here (no
+  status yet) gets Kustomer's status and keeps the note.
 - **Roll back** puts what that run set back to what was there before (or removes it), except
-  statuses someone has changed here since.
-- **Afterwards:** set statuses on the Customer 360 or the Google reviews page. Supervisors and
-  admins can set many at once with `POST /api/google-review-status/bulk` (`only_if_empty`, and
-  `source: "google"` for customers matched to a review on Google); it never replaces
-  "do not contact".
+  statuses someone has changed here since. A note that was there before the run stays.
+- **Afterwards:** set statuses on the Customer 360 or the Google reviews page
+  (`PUT /api/google-review-status` with `status`, `note` or both; left out, each stays as it is).
+  Supervisors and admins can set many at once with `POST /api/google-review-status/bulk`
+  (`only_if_empty`, and `source: "google"` for customers matched to a review on Google); it never
+  replaces "do not contact". A note alone doesn't count as a status for `only_if_empty`.
 
 ## Limits and things to check on the real account
 - **Cutover:** it is a one-time match, not a live link: after it, changes made in Kustomer do not
