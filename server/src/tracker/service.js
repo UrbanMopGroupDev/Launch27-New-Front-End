@@ -375,6 +375,12 @@ export function createTracker({ db, config, fetchImpl = fetch, log = { info() {}
       l27Customer = link.customer_id || l27Customer;
       values.customer_name ??= link.customer || null;
       caseMoney = link.money;
+      // Started from a conversation: the complaint note starts with the client's own words, for
+      // the owner to add what happened, where, and what they want.
+      if (convId && !String(values.complaint_notes || '').trim()) {
+        const said = await one(db, "SELECT body FROM messages WHERE conversation_id = $1 AND direction = 'in' AND kind = 'message' AND coalesce(btrim(body), '') <> '' ORDER BY created_at DESC, id DESC LIMIT 1", [convId]);
+        if (said) values.complaint_notes = `Client's own words: "${String(said.body).trim().slice(0, 2000)}"`;
+      }
       const missing = missingToCreate({ ...values, contact_id: contactId }).filter((k) => k !== 'complaint_notes' || !convId);
       if (!convId && missing.length) throw fail(400, `To create a complaint, fill in: ${missing.map((k) => F.find((f) => f.key === k).label).join('; ')}`);
     }

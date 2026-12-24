@@ -342,7 +342,8 @@ describe('Complaint Case v2', () => {
       await s.tracker.patch(agent, r.id, { status: 'Awaiting client response' });
       const outbound = async () => (await s.db.query("SELECT subject, body, delivery_state, author_id FROM messages WHERE conversation_id = $1 AND direction = 'out' ORDER BY id", [got.conversationId])).rows;
 
-      // Client emails are not approved yet: nothing is sent and nothing closes, however long it waits.
+      // Client emails turned off in Case settings: nothing is sent and nothing closes, however long it waits.
+      await s.kase.saveSettings(admin, { emails: { approved: false } });
       s.time.now = Date.parse('2027-02-01T15:00:00Z');
       assert.equal((await s.kase.autoClose()).off, 'client emails are not approved yet');
       assert.equal((await outbound()).length, 0);

@@ -64,7 +64,8 @@ export const DEFAULT_SETTINGS = {
 };
 
 // Client emails the case sends by itself. {{client_first_name}}, {{owner_first_name}} and
-// {{service_date}} are filled in. Nothing goes out until `approved` is on.
+// {{service_date}} are filled in. The owner approved these on Dec 24, 2026, so `approved` is on
+// unless an admin turns it off in Case settings (then nothing is sent and nothing closes by itself).
 export const CASE_EMAILS = {
   closing_notice: {
     subject: 'Checking in before we close this out',
@@ -94,7 +95,7 @@ export const CASE_DEFAULTS = {
   comp_hour_rate: 55, // the one-time hourly rate a complimentary hour is worth to the client
   notes_hard_block: false, // Phase B: refuse a note under its minimum (off = warn only)
   not_complaint_reasons: ['A question, not a complaint', 'Scheduling or booking request', 'Billing question', 'Feedback or a compliment', 'Not a client (cleaner, vendor, spam)', 'Already handled in another case', 'Other'],
-  emails: { approved: false, ...structuredClone(CASE_EMAILS) },
+  emails: { approved: true, ...structuredClone(CASE_EMAILS) },
 };
 DEFAULT_SETTINGS.case = structuredClone(CASE_DEFAULTS);
 
@@ -122,7 +123,7 @@ export function normalizeCase(input = {}) {
     comp_hour_rate: n(src.comp_hour_rate, 1, 1000, d.comp_hour_rate),
     notes_hard_block: src.notes_hard_block === true,
     not_complaint_reasons: Array.isArray(src.not_complaint_reasons) && src.not_complaint_reasons.some((r) => String(r || '').trim()) ? [...new Set(src.not_complaint_reasons.map((r) => String(r || '').trim().slice(0, 80)).filter(Boolean))].slice(0, 20) : [...d.not_complaint_reasons],
-    emails: { approved: src.emails?.approved === true },
+    emails: { approved: src.emails?.approved !== false },
   };
   for (const key of Object.keys(CASE_EMAILS)) {
     const e = src.emails?.[key] || {};

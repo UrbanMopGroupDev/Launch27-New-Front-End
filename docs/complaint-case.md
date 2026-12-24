@@ -35,7 +35,7 @@ everyone can read them). Business days are Monday to Friday without Ontario's st
 | Phase B: refuse short notes when saving | off |
 | Location for new cases | Ottawa |
 | "Not a complaint" reasons | seven, editable; "Other" asks why |
-| Client emails approved | **off** |
+| Client emails approved | **on** (the owner approved both templates on Dec 24, 2026) |
 
 The office manager is whoever `complaint_settings.roles` names `office_manager`, `gm` or `owner`;
 admins count too.
@@ -76,6 +76,18 @@ admins count too.
   is only for pictures that came another way.
 - CS Agent and Assigned User are gone from the case: the person who opens it owns it.
 
+## What a case needs, and when
+
+| When | Needed |
+|---|---|
+| New complaint (by hand) | Customer, the booking, Complaint Type, a complaint note (any length) |
+| From a conversation (Inbox button or banner) | The booking. The complaint note starts with the client's own words from their last message; Complaint Type is asked for on the checklist |
+| Before **Resolved** | Booking, Complaint Type, complaint note of 150+ characters, cleaner feedback of 75+ characters **or** marked pending, a solution, and the office manager's answer when one is waiting |
+| Before **Closed** | The same, and the cleaner feedback written (pending is not enough) |
+| Phase B (setting, off) | A note shorter than its minimum is refused when saved |
+
+Photos are on the checklist but never block.
+
 ## Detection (Inbox)
 
 Every inbound client message is read for complaint words (`complaintSignals`: the complaint rules
@@ -93,8 +105,8 @@ client reply for 5 business days gets the closing notice; 2 business days later 
 "Auto-closed: no response". A client reply at any point puts it back to For Review and tells the
 owner. Auto-closed cases are their own list, never counted with Resolved or All Closed.
 
-**Nothing is sent and nothing closes by itself until "These emails are approved" is ticked** in
-Case settings. Emails go on the case's email thread (or to the contact's email), signed with the
+Both templates were approved by the owner on Dec 24, 2026, so "These emails are approved" is on by
+default. **Untick it in Case settings and nothing is sent and nothing closes by itself.** Emails go on the case's email thread (or to the contact's email), signed with the
 owner's first name. Dev and QA use the sandbox mailbox as always.
 
 ## Credits

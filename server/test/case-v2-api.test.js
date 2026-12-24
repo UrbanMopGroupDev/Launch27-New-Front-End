@@ -76,9 +76,14 @@ describe('Complaint Case v2: /api', () => {
     // Admin settings read and save; a bad number keeps the default.
     const s = (await api('/api/tracker/case/settings')).body;
     assert.equal(s.settings.overhead_pct, 40);
-    assert.equal(s.settings.emails.approved, false);
+    assert.equal(s.settings.emails.approved, true, 'the templates were approved on Dec 24, 2026');
     const saved = await api('/api/tracker/case/settings', { overhead_pct: 35, resolution_days: -4 }, 'PUT');
     assert.equal(saved.body.settings.overhead_pct, 35);
     assert.equal(saved.body.settings.resolution_days, 3);
+    const off = await api('/api/tracker/case/settings', { emails: { approved: false } }, 'PUT');
+    assert.equal(off.body.settings.emails.approved, false, 'an admin can still turn the emails off');
+    // A case started from the conversation begins its note with the client's own words.
+    const note = String((await api(`/api/tracker/complaints/${id}`)).body.record.complaint_notes || '');
+    assert.match(note, /^Client's own words: "The bathroom wasn't cleaned at all\. Can someone come back\?"$/);
   });
 });
