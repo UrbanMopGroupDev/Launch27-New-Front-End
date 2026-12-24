@@ -5,19 +5,23 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type MySignatureInfo, type WorkspaceSettings } from './api';
 import { SignaturePreview } from './signature';
 
-export function MySignature({ canEdit = false }: { canEdit?: boolean }) {
+// Everyone sets their own signature here. Only admins see and change the team signature (the default).
+export function MySignature({ isAdmin = false }: { isAdmin?: boolean }) {
   const q = useQuery({ queryKey: ['inbox', 'signature'], queryFn: inbox.signature });
+  // Writing my own in place of the team signature: open until saved or cancelled.
+  const [writing, setWriting] = useState(false);
   if (!q.data) return <div className="muted">Loading…</div>;
   return (
     <>
-      {q.data.team ? <MyDetails info={q.data} /> : <OwnSignature info={q.data} />}
-      {canEdit && <TeamSignature />}
+      {q.data.team && !writing ? <MyDetails info={q.data} onWriteOwn={() => setWriting(true)} /> : <OwnSignature info={q.data} onDone={() => setWriting(false)} />}
+      {isAdmin && <TeamSignature />}
     </>
   );
 }
 
-// The team signature is on: each person adds their job title and direct phone; the rest is the team's.
-function MyDetails({ info }: { info: MySignatureInfo }) {
+// The team signature is what this person uses: they add their job title and direct phone where it
+// asks for them, or write their own signature in its place (theirs only).
+function MyDetails({ info, onWriteOwn }: { info: MySignatureInfo; onWriteOwn: () => void }) {
   const qc = useQueryClient();
   const [title, setTitle] = useState(info.details.title);
   const [phone, setPhone] = useState(info.details.direct_phone);
@@ -36,8 +40,9 @@ function MyDetails({ info }: { info: MySignatureInfo }) {
     <section className="card">
       <h3>My email signature</h3>
       <p className="muted small">
-        Everyone's emails end with the team signature.{' '}
-        {asksAny ? 'Add the details below; your name comes from your login. A line you leave empty is left out.' : 'Your name comes from your login; there is nothing else to add.'}
+        Your emails end with the team signature.{' '}
+        {asksAny ? 'Add the details below; your name comes from your login. A line you leave empty is left out.' : 'Your name comes from your login.'}{' '}
+        To change anything else (your title, for example), write your own: only your emails change.
       </p>
       {asksAny && (
         <div className="sig-fields">
@@ -57,17 +62,18 @@ function MyDetails({ info }: { info: MySignatureInfo }) {
       )}
       <div className="muted small" style={{ margin: '8px 0 4px' }}>How it looks{dirty ? ' (after you save)' : ''}</div>
       <SignaturePreview text={info.body} />
-      {asksAny && (
-        <div className="backfill-actions">
-          <button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</button>
-        </div>
-      )}
+      <div className="backfill-actions" style={{ marginTop: 8 }}>
+        {asksAny && <button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save</button>}
+        <button type="button" className="secondary" onClick={onWriteOwn}>Write my own signature</button>
+      </div>
       {save.isError && <div className="error small">{(save.error as Error).message}</div>}
     </section>
   );
 }
 
-function OwnSignature({ info }: { info: MySignatureInfo }) {
+// My own signature. With a team signature it takes the team's place for my emails only, starts
+// from the team's text, and "Use the team signature" goes back. With none it is simply mine.
+function OwnSignature({ info, onDone }: { info: MySignatureInfo; onDone: () => void }) {
   const qc = useQueryClient();
   const [text, setText] = useState<string | null>(null);
   const save = useMutation({
@@ -75,28 +81,40 @@ function OwnSignature({ info }: { info: MySignatureInfo }) {
     onSuccess: (r) => {
       qc.setQueryData(['inbox', 'signature'], r);
       setText(null);
+      onDone();
     },
   });
-  const value = text ?? info.body;
-  const dirty = text !== null && text !== info.body;
+  const teamOn = info.team_on === true;
+  // Not written yet: start from the team signature with my details filled in.
+  const saved = teamOn && !info.custom ? (info.team_body ?? info.body) : info.body;
+  const value = text ?? saved;
+  const dirty = text !== null && text !== saved;
   return (
     <section className="card">
       <h3>My email signature</h3>
-      <p className="muted small">Added to the end of every email you send from the inbox. Write <b>**bold**</b> for bold and <b>[text](https://address)</b> for a link (web, mailto: or tel:).</p>
-      <textarea className="full" rows={5} value={value} onChange={(e) => setText(e.target.value)} aria-label="My email signature" />
+      <p className="muted small">
+        {teamOn
+          ? 'Your own signature, in place of the team signature. Only your emails change; everyone else keeps theirs.'
+          : 'Added to the end of every email you send from the inbox.'}{' '}
+        Write <b>**bold**</b> for bold and <b>[text](https://address)</b> for a link (web, mailto: or tel:).
+      </p>
+      <textarea className="full" rows={teamOn ? 8 : 5} value={value} onChange={(e) => setText(e.target.value)} aria-label="My email signature" />
       <div className="muted small" style={{ margin: '8px 0 4px' }}>How it looks</div>
       <SignaturePreview text={value} />
       <div className="backfill-actions">
-        <button type="button" disabled={!dirty || save.isPending} onClick={() => save.mutate(value)}>Save signature</button>
-        {info.custom && <button type="button" className="secondary" disabled={save.isPending} onClick={() => save.mutate('')}>Use the default</button>}
-        {!info.custom && <span className="muted small">Using the default: your name and the business.</span>}
+        <button type="button" disabled={!dirty || (teamOn && !value.trim()) || save.isPending} onClick={() => save.mutate(value)}>Save my signature</button>
+        {teamOn && info.custom && <button type="button" className="secondary" disabled={save.isPending} onClick={() => save.mutate('')}>Use the team signature</button>}
+        {teamOn && !info.custom && <button type="button" className="secondary" disabled={save.isPending} onClick={onDone}>Cancel</button>}
+        {!teamOn && info.custom && <button type="button" className="secondary" disabled={save.isPending} onClick={() => save.mutate('')}>Use the default</button>}
+        {!teamOn && !info.custom && <span className="muted small">Using the default: your name and the business.</span>}
+        {teamOn && info.custom && !dirty && <span className="muted small">You are using your own signature.</span>}
       </div>
       {save.isError && <div className="error small">{(save.error as Error).message}</div>}
     </section>
   );
 }
 
-// For whoever can change Support settings: the one signature everyone's emails end with.
+// For admins: the signature everyone starts with.
 function TeamSignature() {
   const qc = useQueryClient();
   const wf = useQuery({ queryKey: ['inbox', 'workforce'], queryFn: inbox.workforce });
@@ -122,8 +140,8 @@ function TeamSignature() {
     <section className="card">
       <h3>Team signature</h3>
       <p className="muted small">
-        One signature for everyone in the Residential inbox (Commercial staff keep their own). <b>{'{{name}}'}</b>, <b>{'{{title}}'}</b>, <b>{'{{email}}'}</b> and <b>{'{{direct_phone}}'}</b> become each
-        person's own; a line whose detail someone hasn't given is left out for them. Empty: everyone uses their own signature.
+        The signature everyone in the Residential inbox starts with (Commercial staff keep their own). Only admins see and change it. <b>{'{{name}}'}</b>, <b>{'{{title}}'}</b>, <b>{'{{email}}'}</b> and <b>{'{{direct_phone}}'}</b> become each
+        person's own; a line whose detail someone hasn't given is left out for them. Anyone can write their own under My email signature: a change here doesn't reach theirs. Empty: everyone uses their own signature.
       </p>
       <textarea className="full" rows={9} value={value} onChange={(e) => setText(e.target.value)} aria-label="Team signature" />
       <div className="muted small" style={{ margin: '8px 0 4px' }}>How it looks, for a made-up person</div>

@@ -220,10 +220,14 @@ export interface SignatureDetails {
   title: string;
   direct_phone: string;
 }
-/** team: everyone's emails end with the team signature (body, filled in with this person's details). */
+/** team: this person's emails end with the team signature (body, filled in with their details). */
 export interface MySignatureInfo {
   body: string;
   team: boolean;
+  /** There is a team signature for this person: it is what they use unless they wrote their own. */
+  team_on?: boolean;
+  /** The team signature filled in with this person's details, to start their own from. */
+  team_body?: string;
   custom: boolean;
   fallback: string;
   details: SignatureDetails;

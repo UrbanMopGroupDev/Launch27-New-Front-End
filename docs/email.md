@@ -181,19 +181,31 @@ Agents can only pick "from" addresses that are in `GMAIL_MAILBOXES`.
 
 ## Team signature
 
-Every email from the Residential inbox ends with one team signature (Support settings → My email
-signature; `team_signature` in the workspace settings, `server/src/inbox/email/signature.js`
-`fillTeamSignature`). The default (since migration 0074, which cleared the earlier saved one so
-everyone got it) is the person's name, "Customer Service Rep", "Phone: 613-691-9880",
-info@urbanmop.ca and the refer-a-friend offer ("Refer a friend and you both receive a $25 Amazon
-Gift card. Get It Now", linking to share.urbanmop.ca/email-signature).
+Emails from the Residential inbox end with the team signature unless the person wrote their own
+(Support settings → My email signature; `team_signature` in the workspace settings,
+`server/src/inbox/email/signature.js` `fillTeamSignature`). The default (since migration 0074,
+which cleared the earlier saved one so everyone got it) is the person's name, "Customer Service
+Rep", "Phone: 613-691-9880", info@urbanmop.ca and the refer-a-friend offer ("Refer a friend and you
+both receive a $25 Amazon Gift card. Get It Now", linking to share.urbanmop.ca/email-signature).
 
+- **Write my own signature** (anyone): starts from the team signature with the person's details
+  filled in; what they save takes the team signature's place for **their emails only**
+  (`PUT /api/me/signature`; `user_signatures.replaces_team`, migration 0077). Everyone else keeps
+  the team signature, and a later change to the team signature doesn't reach theirs. **Use the
+  team signature** goes back. Since a person can change every line, the refer-a-friend offer is
+  on their emails only while they keep it.
 - If the team signature uses `{{title}}` or `{{direct_phone}}`, each person adds their **job title** and
   **direct phone** (the default uses neither, so nobody is asked)
   (`PUT /api/me/signature-details`; `users.job_title`, `users.direct_phone`, migration 0073).
   Name and email come from their login. A line whose detail is empty is left out.
-- Whoever can change Support settings edits the team signature (`{{name}}`, `{{title}}`,
-  `{{email}}`, `{{direct_phone}}`), restores the default, or empties it to go back to personal
-  signatures. Agents can't change it, so the offer stays on every email.
-- Personal signatures (`user_signatures`) are kept but not used while the team signature is on.
-  Commercial staff (`users.brand = 'commercial'`) keep their own.
+- **Only admins** see and edit the team signature (`{{name}}`, `{{title}}`, `{{email}}`,
+  `{{direct_phone}}`), restore the default, or empty it so everyone uses their own
+  (`PUT /api/admin/settings` refuses `team_signature` from anyone else, whoever may change the
+  other Support settings). Everyone else changes only their own signature.
+- A signature saved while there was no team signature is kept but not used once the team signature
+  is on (the person writes their own again to use it). Commercial staff
+  (`users.brand = 'commercial'`) keep their own.
+- In the plain-text copy of an email (also what the inbox's thread shows) a link reads
+  "text (address)" unless the text already says the address: the same web page or email, or the
+  same phone number however it is written, so the phone line reads "Phone: 613-691-9880", not
+  "613-691-9880 (tel:+16136919880)". Emails already sent keep the text they went out with.
