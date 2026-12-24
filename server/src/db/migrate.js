@@ -56,10 +56,11 @@ async function ensureTable(db) {
 // already recorded too, it goes (its SQL is in the new file). The number it frees then takes
 // production's file.
 // develop's 0077_google_review_note_only (on the dev database only) is the same statement as
-// 0078_google_review_note_only: production took 0077 for 0077_own_signature the same day.
+// 0079_google_review_note_only: production took 0077 for 0077_own_signature the same day, and
+// develop took 0078 for 0078_complaint_case_v2.
 export const REPLACED = {
   '0063_complaint_delete': { by: '0071_complaint_records_deleted', checksum: '77ebe50d304dadb30848b13b8a37d1e434a00389b873a838cddc430ca18d8a37' },
-  '0077_google_review_note_only': { by: '0078_google_review_note_only', checksum: '9d82960d7b81268c69b8c646a0c4a42bbf04e392a2a83eca41be703410ebfcc4' },
+  '0077_google_review_note_only': { by: '0079_google_review_note_only', checksum: '9d82960d7b81268c69b8c646a0c4a42bbf04e392a2a83eca41be703410ebfcc4' },
 };
 
 async function followReplaced(db, migrations) {

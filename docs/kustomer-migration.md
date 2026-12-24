@@ -331,7 +331,7 @@ the Note column) or on the Customer 360, with or without a status: "No answer, t
 on someone not asked yet. A note alone keeps the person on **To ask**; it stays when a status is
 set, changed or put back to Not asked yet, and goes only when someone empties it. Last change
 shows who last changed the status or the note. Up to 1,000 characters. In the table a row with a
-note and no status has an empty `status` (migration 0078); the change log records that a note was
+note and no status has an empty `status` (migration 0079); the change log records that a note was
 added, changed or removed, never its words. Like the status, a note stays in the platform:
 nothing goes to Launch27, Google or the customer.
 
