@@ -290,6 +290,9 @@ export function loadConfig(env = process.env) {
     // Complaint tracking, guided (docs/complaint-tracker.md): one status with an "Update status" question in place of
     // Mark done, Delete with restore, and what a complaint needs to be created and to be resolved. On in dev and QA;
     // production stays Kustomer's tracker until TRACKER_GUIDED=1.
+    // Complaint Case v2 (docs/complaint-case.md): the case screen with its status bar, clocks, margin panel, credit
+    // ledger and the "looks like a complaint" banner. On in dev and QA; production stays as it is until COMPLAINT_CASE_V2=1.
+    complaintCaseV2: env.COMPLAINT_CASE_V2 === undefined || env.COMPLAINT_CASE_V2 === '' ? !isProd : truthy(env.COMPLAINT_CASE_V2),
     trackerGuided: env.TRACKER_GUIDED === undefined || env.TRACKER_GUIDED === '' ? !isProd : truthy(env.TRACKER_GUIDED),
     // Complaint engine demo (made-up numbers, prewritten replies): dev and QA only, never production. COMPLAINT_ENGINE_DEMO=0 hides it.
     complaintEngineDemo: !isProd && (env.COMPLAINT_ENGINE_DEMO === undefined || env.COMPLAINT_ENGINE_DEMO === '' ? true : truthy(env.COMPLAINT_ENGINE_DEMO)),

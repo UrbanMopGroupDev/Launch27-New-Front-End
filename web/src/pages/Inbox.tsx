@@ -321,6 +321,8 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
   const attention = [
     { key: 'breached', label: 'Late', n: counts.data?.breached, hint: 'Past their reply target' },
     { key: 'mentions', label: 'Mentions', n: counts.data?.mentions, hint: 'Teammates @mentioned you' },
+    // Complaint Case v2: messages that look like complaints and have no case yet (red ones first).
+    { key: 'possible-complaints', label: 'Possible complaints — unlogged', n: counts.data?.possible_complaints, hint: counts.data?.possible_complaints_red ? `${counts.data.possible_complaints_red} not logged for over a day` : 'Messages that look like a complaint and have no case yet' },
   ].filter((v) => !!v.n || view === v.key);
   // Searches: the master inbox, each teammate's inbox and each queue, with open counts.
   const groups = searchGroups({ counts: counts.data, queues: meta.data?.queues, meId: me.data?.id });
@@ -491,6 +493,7 @@ function WorkList({ view, setView, activeId }: { view: string; setView: (v: stri
                     {c.kustomer_snoozed && <span className="chip warn" title={c.kustomer_snooze_until ? `Snoozed in Kustomer until ${new Date(c.kustomer_snooze_until).toLocaleString('en-CA', { timeZone: 'America/Toronto', dateStyle: 'medium', timeStyle: 'short' })}` : 'Snoozed in Kustomer when the team moved over'}>Snoozed in Kustomer</span>}
                     {listStatus === 'all' && c.status !== 'open' && <span className="chip">{c.status === 'done' ? 'Done' : 'Snoozed'}</span>}
                     {c.has_complaint && <span className="chip neg">Complaint</span>}
+                    {!c.has_complaint && c.complaint_flag && <span className={`chip ${c.complaint_flag === 'red' ? 'neg case-flag-chip' : 'warn'}`} title="Looks like a complaint with no case yet">{c.complaint_flag === 'red' ? 'Unlogged complaint' : 'Possible complaint'}</span>}
                     {c.l27_booking_id && <span className="chip">#{c.l27_booking_id}</span>}
                     {view !== 'mine' && (c.owner_name ? <span className="muted small ws-owner" title={`Assigned to ${c.owner_name}`}><Avatar name={c.owner_name} size={18} photo={photoUrl(c.owner_id, c.owner_photo_at)} />{c.owner_name}</span> : <span className="muted small ws-owner">Unassigned</span>)}
                   </div>

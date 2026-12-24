@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import { ClientCredits } from '../tracker/CaseV2';
 import { PinnedNotes } from '../components/PinnedNotes';
 import { GoogleReviewStatus } from '../components/GoogleReviewStatus';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -29,7 +30,13 @@ type Props = { contact: Contact; conversationId?: number; pinnedBookingId?: numb
 export function Customer360(props: Props) {
   const cid = props.contact.l27_customer_id;
   if (!cid) return <LinkToLaunch27 contact={props.contact} hideHistory={props.hideHistory} />;
-  return <CustomerView cid={cid} {...props} />;
+  // Complaint Case v2: active credits show wherever the client does (the profile shows the full ledger).
+  return (
+    <>
+      {!props.full && <ClientCredits l27CustomerId={cid} contactId={props.contact.id} compact />}
+      <CustomerView cid={cid} {...props} />
+    </>
+  );
 }
 
 /** Every conversation of a contact, newest first, loaded a page at a time (years of Kustomer history included). */
