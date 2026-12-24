@@ -56,7 +56,10 @@ describe('Complaint Case v2: /api', () => {
     assert.equal((await api('/api/tracker/complaints', { conversation_id: conv })).status, 400);
     const picked = (await api('/api/tracker/case/bookings?l27_customer_id=50000')).body.rows;
     assert.ok(picked.length > 0 && picked.length <= 5);
-    const made = await api('/api/tracker/complaints', { conversation_id: conv, l27_booking_id: picked[0].id });
+    const noType = await api('/api/tracker/complaints', { conversation_id: conv, l27_booking_id: picked[0].id });
+    assert.equal(noType.status, 400);
+    assert.match(noType.body.error, /Complaint Type/);
+    const made = await api('/api/tracker/complaints', { conversation_id: conv, l27_booking_id: picked[0].id, complaint_type: 'Quality of Cleaning' });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     const id = made.body.record.id;
     const info = made.body.record.case;

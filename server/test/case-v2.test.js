@@ -82,7 +82,8 @@ describe('Complaint Case v2', () => {
       await assert.rejects(() => s.kase.dismissFlag(agent, got.conversationId, { reason: 'because' }), /Pick why/);
 
       // Create the case from the thread: the client, the booking's details and the email's photo come with it.
-      const made = await s.tracker.create(agent, { conversation_id: got.conversationId, l27_booking_id: s.bookings[0].id });
+      await assert.rejects(() => s.tracker.create(agent, { conversation_id: got.conversationId, l27_booking_id: s.bookings[0].id }), /Complaint Type/, 'from the Inbox, the Complaint Type is asked for');
+      const made = await s.tracker.create(agent, { conversation_id: got.conversationId, l27_booking_id: s.bookings[0].id, complaint_type: 'Quality of Cleaning' });
       const r = made.record;
       assert.equal(r.customer_name, 'Ada Example');
       assert.equal(r.conversation_id, got.conversationId);

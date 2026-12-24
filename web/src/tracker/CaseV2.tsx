@@ -239,6 +239,7 @@ export function BookingPicker({ params, selected, onPick }: { params: { contact_
   const list = useQuery({ queryKey: ['tracker', 'case-bookings', params], queryFn: () => kase.bookings(params), enabled: has, staleTime: 60_000 });
   const one = useQuery({ queryKey: ['tracker', 'case-booking', lookup], queryFn: () => kase.bookings({ booking_id: lookup! }), enabled: !!lookup, retry: false });
   const rows = list.data?.rows || [];
+  const find = () => { const n = Number(number.replace(/\D/g, '')); if (n) setLookup(n); };
   const linked = list.data?.linked_booking_id;
   const row = (b: CaseBooking) => (
     <button type="button" key={b.id} className={`case-pick-row${b.id === selected || b.id === linked ? ' on' : ''}`} onClick={() => onPick(b)}>
@@ -255,10 +256,11 @@ export function BookingPicker({ params, selected, onPick }: { params: { contact_
       {list.error && <div className="error small">{(list.error as Error).message}</div>}
       {has && list.data && !rows.length && <div className="muted small">No completed bookings found for this client. Look one up by its number.</div>}
       {rows.map(row)}
-      <form className="case-pick-number" onSubmit={(e) => { e.preventDefault(); const n = Number(number.replace(/\D/g, '')); if (n) setLookup(n); }}>
-        <input inputMode="numeric" placeholder="Booking number" aria-label="Booking number" value={number} onChange={(e) => setNumber(e.target.value)} />
-        <button type="submit" className="secondary" disabled={!number.trim()}>Look up</button>
-      </form>
+      {/* Not a <form>: the picker sits inside other forms (New complaint), and forms can't nest. */}
+      <div className="case-pick-number">
+        <input inputMode="numeric" placeholder="Booking number" aria-label="Booking number" value={number} onChange={(e) => setNumber(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); find(); } }} />
+        <button type="button" className="secondary" disabled={!number.trim()} onClick={find}>Look up</button>
+      </div>
       {one.isLoading && <div className="muted small">Looking up…</div>}
       {one.error && <div className="error small">{(one.error as Error).message}</div>}
       {one.data?.rows.map(row)}
@@ -597,9 +599,13 @@ export function ComplaintFlagBanner({ conversationId }: { conversationId: number
 export function StartCaseDialog({ conversationId, onClose, beforeOpen }: { conversationId: number; onClose: () => void; beforeOpen?: (recordId: number, existing: boolean) => Promise<void> | void }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const meta = useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
+  const types = meta.data?.fields.find((f) => f.key === 'complaint_type')?.options || [];
+  const [type, setType] = useState('');
+  const [booking, setBooking] = useState<CaseBooking | null>(null);
   const make = useMutation({
     mutationFn: async (b: CaseBooking) => {
-      const made = await tracker.create({ conversation_id: conversationId, l27_booking_id: b.id });
+      const made = await tracker.create({ conversation_id: conversationId, l27_booking_id: b.id, complaint_type: type });
       await beforeOpen?.(made.record.id, !!made.existing);
       return made.record.id;
     },
@@ -610,18 +616,34 @@ export function StartCaseDialog({ conversationId, onClose, beforeOpen }: { conve
     },
   });
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Which booking is this about?">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Start a complaint case">
+      {/* Start case is a plain button: Enter in the booking number box looks the booking up. */}
       <div className="card modal case-start">
-        <h2>Which booking is this complaint about?</h2>
-        <p className="muted small">The case takes the date, cleaners, service, price and address from it.</p>
-        <BookingPicker params={{ conversation_id: conversationId }} onPick={(b) => !make.isPending && make.mutate(b)} />
+        <h2>Start a complaint case</h2>
+        <label className="case-start-type"><span>Complaint Type<Req /></span>
+          <select autoFocus value={type} onChange={(e) => setType(e.target.value)}>
+            <option value="">Choose…</option>
+            {types.map((o) => <option key={o}>{o}</option>)}
+          </select>
+        </label>
+        <div className="case-start-booking"><span>Which booking is this complaint about?<Req /></span>
+          <p className="muted small">The case takes the date, cleaners, service, price and address from it.</p>
+          <BookingPicker params={{ conversation_id: conversationId }} selected={booking?.id} onPick={setBooking} />
+        </div>
         {make.isPending && <div className="muted small">Starting the case…</div>}
         {make.error && <div className="error small">{(make.error as Error).message}</div>}
-        <div className="actions end"><button type="button" className="secondary" onClick={onClose}>Cancel</button></div>
+        <div className="actions end">
+          <span className="muted small">{!type && !booking ? 'Pick the type and the booking.' : !type ? 'Pick the Complaint Type.' : !booking ? 'Pick the booking.' : ''}</span>
+          <button type="button" className="secondary" onClick={onClose}>Cancel</button>
+          <button type="button" disabled={!type || !booking || make.isPending} onClick={() => booking && make.mutate(booking)}>Start case</button>
+        </div>
       </div>
     </div>
   );
 }
+
+/** The red asterisk on a field that must be filled. */
+const Req = () => <span className="case-req" aria-label="required" title="Required">*</span>;
 
 // ---------- admin settings ----------
 const NUMBERS: { key: keyof CaseSettings; label: string; unit: string; group: string }[] = [

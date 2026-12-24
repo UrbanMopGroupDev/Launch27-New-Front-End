@@ -81,7 +81,7 @@ admins count too.
 | When | Needed |
 |---|---|
 | New complaint (by hand) | Customer, the booking, Complaint Type, a complaint note (any length) |
-| From a conversation (Inbox button or banner) | The booking. The complaint note starts with the client's own words from their last message; Complaint Type is asked for on the checklist |
+| From a conversation (Inbox button or banner) | Complaint Type and the booking, both picked when starting. The complaint note starts with the client's own words from their last message |
 | Before **Resolved** | Booking, Complaint Type, complaint note of 150+ characters, cleaner feedback of 75+ characters **or** marked pending, a solution, and the office manager's answer when one is waiting |
 | Before **Closed** | The same, and the cleaner feedback written (pending is not enough) |
 | Phase B (setting, off) | A note shorter than its minimum is refused when saved |

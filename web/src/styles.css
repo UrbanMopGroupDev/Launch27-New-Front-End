@@ -3186,3 +3186,8 @@ body.ws-resizing iframe { pointer-events: none; }
   .case-opt { grid-template-columns: 1fr; }
   .case-pick-row { grid-template-columns: 1fr; }
 }
+
+.case-start-type, .case-start-booking { display: grid; gap: 4px; margin: 10px 0; }
+.case-start-type select { max-width: 360px; }
+.case-start-booking > span, .case-start-type > span { font-weight: 600; }
+.case-req { color: var(--danger); margin-left: 3px; }
