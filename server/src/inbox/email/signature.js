@@ -26,14 +26,23 @@ export function signatureHtml(md) {
 }
 const bold = (html) => html.replace(BOLD, '<strong>$1</strong>');
 
-/** The signature as plain text: "text (address)" for a link unless the text already says it. */
+/** The signature as plain text: "text (address)" for a link unless the text already says it
+ * (the same web page or email, or the same phone number however it is written). */
 export function signatureText(md) {
   return String(md || '')
-    .replace(LINK, (_, text, href) => {
-      const bare = href.replace(/^(https?:\/\/|mailto:|tel:)/, '').replace(/\/$/, '');
-      return bare.toLowerCase() === text.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase() ? text : `${text} (${href})`;
-    })
+    .replace(LINK, (_, text, href) => (saysIt(text, href) ? text : `${text} (${href})`))
     .replace(BOLD, '$1');
+}
+
+const digits = (s) => s.replace(/\D/g, '');
+function saysIt(text, href) {
+  if (/^tel:/i.test(href)) {
+    // "613-555-0100" and tel:+16135550100 are one number: the country code may be left out.
+    const [shown, number] = [digits(text), digits(href)];
+    return shown.length >= 7 && number.endsWith(shown) && number.length - shown.length <= 3;
+  }
+  const bare = (s) => s.replace(/^(https?:\/\/|mailto:)/i, '').replace(/\/$/, '').toLowerCase();
+  return bare(href) === bare(text);
 }
 
 /**
