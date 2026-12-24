@@ -14,7 +14,8 @@
 // Where a status goes, in order: the Launch27 id Kustomer keeps on the customer (l27IdStr); the
 // latest dry run's match; a profile an earlier import made for that Kustomer customer; the same
 // matching the dry run uses (email, then phone). Cleaners and people with no profile here wait:
-// they are counted, not guessed. A status someone set here is never overwritten.
+// they are counted, not guessed. A status someone set here is never overwritten. Someone with
+// only a note here (no status yet) gets Kustomer's status on that same row, and keeps the note.
 import * as K from './normalize.js';
 import { buildDirectory, matchCustomer } from './dryrun.js';
 import { sanitize } from './export.js';
@@ -150,6 +151,10 @@ export function createKustomerReviewStatus({ db, getSource, l27Directory, ourDom
       if (!cur) {
         counts.to_set++;
         todo.push({ ...it, existing: null });
+      } else if (cur.status == null) {
+        // A note only (nobody has set a status): Kustomer's status goes on it, the note stays.
+        counts.to_set++;
+        todo.push({ ...it, existing: null, note_row: cur });
       } else if (cur.source !== 'kustomer' || cur.updated_by != null) counts.kept++; // set here by someone: theirs stands
       else if (cur.status === it.status) counts.unchanged++;
       else {
@@ -186,7 +191,15 @@ export function createKustomerReviewStatus({ db, getSource, l27Directory, ourDom
           await db.tx(async (q) => {
             for (const it of todo.slice(i, i + batch)) {
               const meta = { customer_ids: it.customer_ids, value: it.value, updated_at: it.updated_at };
-              if (it.existing) {
+              if (it.note_row) {
+                // Keep who wrote the note, so a roll-back of this run puts the row back as a note only.
+                const previous = { status: null, note_only: true, source: it.note_row.source, updated_by: num(it.note_row.updated_by) };
+                const r = await q.query(
+                  "UPDATE google_review_status SET status = $2, source = 'kustomer', source_meta = $3::jsonb, source_id = $4, import_run_id = $5, updated_by = NULL, updated_at = now() WHERE id = $1 AND status IS NULL RETURNING id",
+                  [it.note_row.id, it.status, JSON.stringify({ ...meta, previous }), `kustomer:customer:${it.customer_ids[0]}`, run.id],
+                );
+                set += r.rows.length;
+              } else if (it.existing) {
                 // Keep what was there, so a roll-back of this run puts it back.
                 const previous = { status: it.existing.status, import_run_id: num(it.existing.import_run_id), source_meta: it.existing.source_meta || null };
                 const r = await q.query(
@@ -218,8 +231,9 @@ export function createKustomerReviewStatus({ db, getSource, l27Directory, ourDom
       return get(run.id);
     },
     /**
-     * Undo one run: statuses it set go back to what an earlier import had set, or go, except
-     * any someone has changed here since (a person's decision stays).
+     * Undo one run: statuses it set go back to what an earlier import had set, or go (a note
+     * that was there before the run stays), except any someone has changed here since (a
+     * person's decision stays).
      */
     async rollback(user, id) {
       guard();
@@ -232,6 +246,8 @@ export function createKustomerReviewStatus({ db, getSource, l27Directory, ourDom
         for (const row of rows) {
           const prev = row.source_meta?.previous;
           if (prev?.status) await q.query('UPDATE google_review_status SET status = $2, import_run_id = $3, source_meta = $4::jsonb, updated_at = now() WHERE id = $1', [row.id, prev.status, prev.import_run_id, JSON.stringify(prev.source_meta || {})]);
+          // It was a note only before this run: the status goes, the note and its writer stay.
+          else if (prev?.note_only) await q.query('UPDATE google_review_status SET status = NULL, source = $2, updated_by = (SELECT id FROM users WHERE id = $3), import_run_id = NULL, source_id = NULL, source_meta = NULL, updated_at = now() WHERE id = $1', [row.id, prev.source || 'platform', prev.updated_by ?? null]);
           else await q.query('DELETE FROM google_review_status WHERE id = $1', [row.id]);
           undone++;
         }
