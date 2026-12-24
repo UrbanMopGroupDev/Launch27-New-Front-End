@@ -4,7 +4,8 @@
 -- and that person is still on To ask. A row always has a status or a note (the server removes
 -- it when both are gone).
 -- Additive only: one column allowed to be empty. The earlier release never writes an empty
--- status and reads one as "Not asked yet". Numbered 0078: production has 0077_own_signature. On the
+-- status and reads one as "Not asked yet".
+-- Numbered 0079: production has 0077_own_signature and develop has 0078_complaint_case_v2. On the
 -- dev database it first ran as 0077_google_review_note_only (same statement); its record there
 -- moves to this file (REPLACED in server/src/db/migrate.js, on develop).
 ALTER TABLE google_review_status ALTER COLUMN status DROP NOT NULL;
