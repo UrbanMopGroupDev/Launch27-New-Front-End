@@ -9,11 +9,12 @@ import { ago, useInboxMe } from '../inbox/util';
 import { inbox } from '../inbox/api';
 import { useActiveTeams } from '../hooks';
 import { ComplaintEngine } from '../tracker/ComplaintEngine';
+import { CaseSettingsPage, CaseView } from '../tracker/CaseV2';
 import { NewComplaintGuided, PrefilledNote, Req, ReqLegend, StatusDialog, StatusPill, StillNeeded } from '../tracker/Guided';
 import { CLOSED, PROMPTS, SHORT_NUDGE, groupViews, missingNow, missingToResolve, needKind, tooShort } from '../tracker/guidedView';
 import { DeleteDialog, DeletedBanner } from '../tracker/DeleteComplaint';
 import { ComplaintSummaryBox } from '../tracker/ComplaintSummaryBox';
-import { tracker, cleanersOf, type ComplaintCleaner, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
+import { caseOf, tracker, cleanersOf, type ComplaintCleaner, type ComplaintPatch, type ComplaintRecord, type CustomerProfile, type HighComplainer, type DecisionForm, type DecisionOption, type Guidance, type Ranked, type TrackerField, type TrackerMeta } from '../tracker/api';
 
 const useTrackerMeta = () => useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
 const day = (v: unknown) => (v ? String(v).slice(0, 10) : '—');
@@ -37,7 +38,7 @@ export function ComplaintTrackerPage() {
           <div key={g.key} className={g.label ? 'ct-view-group' : undefined}>
             {g.label && <div className="ct-view-group-title">{g.label}</div>}
             {g.views.map((v) => (
-              <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && slug !== 'high-complainers' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
+              <Link key={v.slug} to={`/complaint-tracking?view=${v.slug}`} className={!id && slug !== 'credits' && slug !== 'case-settings' && slug !== 'high-complainers' && v.slug === current.slug ? 'ct-view active' : 'ct-view'} title={v.name}>
                 <span className="clip">{v.name}</span>
                 {counts.data?.[v.slug] ? <span className="count">{counts.data[v.slug]}</span> : null}
               </Link>
@@ -45,7 +46,8 @@ export function ComplaintTrackerPage() {
             {(!g.label || g.key === 'checks') && (
               <>
                 <Link to="/complaint-tracking?view=high-complainers" className={!id && slug === 'high-complainers' ? 'ct-view active' : 'ct-view'} title="Customers with many bookings with complaints for how much they book"><span className="clip">High complaint frequency</span></Link>
-                {meta.data.extras && <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>}
+                {(meta.data.extras || meta.data.case_v2) && <Link to="/complaint-tracking?view=credits" className={!id && slug === 'credits' ? 'ct-view active' : 'ct-view'} title="Credits promised to clients"><span className="clip">Client credits</span></Link>}
+                {meta.data.case_v2 && <Link to="/complaint-tracking?view=case-settings" className={!id && slug === 'case-settings' ? 'ct-view active' : 'ct-view'} title="Clocks, money rules, note lengths and client emails"><span className="clip">Case settings</span></Link>}
               </>
             )}
           </div>
@@ -58,8 +60,10 @@ export function ComplaintTrackerPage() {
           <RecordView key={id} id={Number(id)} meta={meta.data} />
         ) : slug === 'high-complainers' ? (
           <HighComplainers />
-        ) : slug === 'credits' && meta.data.extras ? (
+        ) : slug === 'credits' && (meta.data.extras || meta.data.case_v2) ? (
           <CreditsLedger />
+        ) : slug === 'case-settings' && meta.data.case_v2 ? (
+          <CaseSettingsPage />
         ) : current.kind === 'conversations' ? (
           <PositiveFeedbackList name={current.name} />
         ) : (
@@ -798,6 +802,10 @@ function CreditsLedger() {
   );
 }
 
+// Shown by the case screen itself, so not repeated in the panels below it. One owner end to
+// end: the case's opener, so CS Agent and Assigned User are not asked for.
+const CASE_SHOWN = ['status', 'cs_agent', 'case_opened_by', 'complaint_notes', 'cleaner_feedback', 'received_photos'];
+
 function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
   const queryClient = useQueryClient();
   const me = useInboxMe();
@@ -836,14 +844,18 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
     remove.reset();
     setAsking(what);
   };
-  const byPanel = useMemo(() => meta.panels.map((p) => ({ ...p, fields: meta.fields.filter((f) => f.panel === p.key) })), [meta]);
+  const caseOn = !!meta.case_v2 && !!(detail.data && caseOf(detail.data.record));
+  const byPanel = useMemo(() => meta.panels.map((p) => ({ ...p, fields: meta.fields.filter((f) => f.panel === p.key && !(caseOn && CASE_SHOWN.includes(f.key))) })), [meta, caseOn]);
   // After a refused close, the fields it asked for are outlined until they're filled.
   const closeNeeds = save.error && /close/i.test((save.error as Error).message) && detail.data ? missingCloseKeys(detail.data.record) : [];
   if (detail.isLoading) return <div className="muted">Loading…</div>;
   if (detail.error || !detail.data) return <div className="error">{(detail.error as Error)?.message || 'Complaint not found'}</div>;
   const r = detail.data.record;
   const mine = me.data && r.assigned_user_id === me.data.id;
-  const guided = !!meta.guided;
+  // Case v2: the case screen (status bar, margin, solution, notes, photos) replaces the guided extras.
+  const info = caseOf(r);
+  const v2 = !!meta.case_v2 && !!info;
+  const guided = !!meta.guided && !v2;
   const deleted = !!r.deleted_at;
   const closed = r.status === CLOSED;
   const lead = me.data?.role === 'admin' || me.data?.role === 'supervisor';
@@ -860,10 +872,12 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
       <header className="ct-record-head">
         <div className="ct-record-title">
           <TitleInput value={r.title} disabled={deleted} onSave={(title) => save.mutate({ title })} />
-          {guided ? <StatusPill record={r} /> : <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>}
+          {v2 ? null : guided ? <StatusPill record={r} /> : <span className={`status-pill ${r.state}`}>{r.state === 'snoozed' ? `Snoozed until ${fmtDateTime(r.snooze_until || undefined)}` : STATE_LABEL[r.state]}</span>}
         </div>
         {!deleted && <div className="actions">
-          {guided ? (
+          {v2 ? (
+            <>{!closed && <button className="secondary" onClick={() => setSnoozing(!snoozing)}>Snooze</button>}</>
+          ) : guided ? (
             <>
               {closed ? <button className="secondary" onClick={() => ask('status')}>Reopen</button> : <button onClick={() => ask('status')}>Update status</button>}
               {!closed && <button className="secondary" onClick={() => setSnoozing(!snoozing)}>Snooze</button>}
@@ -874,13 +888,13 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
               {r.state !== 'done' ? <button onClick={() => save.mutate({ state: 'done' })}>Mark done</button> : <button className="secondary" onClick={() => save.mutate({ state: 'open' })}>Reopen</button>}
             </>
           )}
-          {!mine && <button className="secondary" onClick={() => save.mutate({ assigned_user_id: 'me' })}>Assign to me</button>}
-          <label className="inline small">Assigned User
+          {!v2 && !mine && <button className="secondary" onClick={() => save.mutate({ assigned_user_id: 'me' })}>Assign to me</button>}
+          {!v2 && <label className="inline small">Assigned User
             <select value={r.assigned_user_id ?? ''} onChange={(e) => save.mutate({ assigned_user_id: e.target.value ? Number(e.target.value) : null })}>
               <option value="">Unassigned</option>
               {meta.users.map((u) => <option key={u.id} value={u.id}>{u.name || u.email}</option>)}
             </select>
-          </label>
+          </label>}
           <button className="link ct-delete" title={`For a complaint made by mistake or a duplicate. It can be restored for ${meta.restore_days ?? 30} days.`} onClick={() => ask('delete')}>Delete</button>
         </div>}
       </header>
@@ -901,7 +915,8 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
           </div>
         </div>
       )}
-      {save.error && <div className="error small">{(save.error as Error).message}</div>}
+      {!v2 && save.error && <div className="error small">{(save.error as Error).message}</div>}
+      {v2 && info && <CaseView record={r} info={info} onPatch={(p) => save.mutate(p)} saving={save.isPending} error={save.error ? (save.error as Error).message : null} />}
       <div className="ct-meta small muted">
         Created {fmtDateTime(r.created_at)}{r.created_by_name ? ` by ${r.created_by_name}` : r.source === 'kustomer' ? ' in Kustomer' : ''}
         {' · '}Related Conversation: {r.conversation_id ? <Link to={`/inbox/${r.conversation_id}?view=all`}>{r.conversation_subject || `#${r.conversation_id}`}</Link> : 'none'}
@@ -911,9 +926,10 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
         {!r.input_into_um_portal && r.original_service_date ? <> · Launch27 rating link: {daysLeft(r.rating_days_left)}</> : null}
       </div>
       {/* Read this first: the whole complaint in one box, from the fields below. */}
-      <ComplaintSummaryBox record={r} />
+      {/* Case v2 has its own summary and booking card at the top. */}
+      {!v2 && <ComplaintSummaryBox record={r} />}
       {!deleted && <CustomerCard id={id} record={r} />}
-      {meta.engine && !deleted && <ComplaintEngine id={id} record={r} />}
+      {meta.engine && !v2 && !deleted && <ComplaintEngine id={id} record={r} />}
       {meta.playbook && !deleted && <WorkedBefore id={id} record={r} />}
       {meta.extras && !deleted && <LogDecision id={id} users={meta.users} />}
       {guided && !deleted && <ReqLegend />}
@@ -926,7 +942,7 @@ function RecordView({ id, meta }: { id: number; meta: TrackerMeta }) {
               {guided && p.key === 'resolution' && <p className="ct-panel-note small muted"><b>Proposed</b> is what we offered the client. <b>Final</b> is what actually happened.</p>}
               {p.fields.map((f) => {
                 const kind = guided ? needKind(f.key, r, meta) : null;
-                const tag = !guided && r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? (f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close') : null;
+                const tag = !guided && !v2 && r.status !== 'Closed' && meta.close_fields?.includes(f.key) ? (f.key === 'mia_categories' ? 'needed to close, if it cost something' : 'needed to close') : null;
                 // Not a <label>: the cleaners field holds several controls (a remove button per cleaner).
                 if (f.type === 'cleaner') return <div key={f.key} data-field={f.key} className="field-like"><span>{f.label}{kind ? <Req kind={kind} /> : null}</span><LinkedField field={f} record={r} meta={meta} onSave={(p) => save.mutate(p)} /></div>;
                 return (

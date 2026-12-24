@@ -1,3 +1,4 @@
+import { ComplaintFlagBanner } from '../tracker/CaseV2';
 import { ComplaintButtons } from '../tracker/ConversationComplaint';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -134,6 +135,7 @@ export function ConversationView({ id, composerRef, assist, onShowPerson }: { id
         </div>
       )}
       {error && <div className="error small">{error}</div>}
+      {!min && <ComplaintFlagBanner conversationId={c.id} />}
       {!min && mine && c.status === 'open' && d.untouched && (
         <StillOnIt
           since={d.untouched.since}

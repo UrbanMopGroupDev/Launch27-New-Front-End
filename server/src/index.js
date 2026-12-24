@@ -166,7 +166,7 @@ const kustomerMigration = createKustomerMigration({
 await kustomerMigration.recover();
 // Complaints tracker and Cleaner Adjustment form (the office's two Kustomer tools). Production
 // loads recent complaints from Kustomer on request; dev and QA get a few invented ones.
-const tracker = createTracker({ db, config, fetchImpl, log, complaints, reports, connectors });
+const tracker = createTracker({ db, config, fetchImpl, log, complaints, reports, connectors, classifier: createClassifier({ apiKey: config.anthropicApiKey, log }) });
 // Kustomer's complaints, kept in step every 15 minutes in production (read-only on Kustomer).
 const trackerBearer = createSyncBearer({ config, fetchImpl });
 const trackerTeams = async () => {
@@ -183,6 +183,8 @@ if (config.sampleData && config.l27Mode === 'mock') {
 }
 await tracker.ensureSample().catch((err) => log.warn('complaint tracker: sample complaints not loaded', { error: err.message }));
 await tracker.engine.ensureDemo().catch((err) => log.warn('complaint engine demo: sample complaints not loaded', { error: err.message }));
+// Complaint Case v2: the first read sets where complaint detection starts (history is never flagged).
+if (tracker.kase.on) await tracker.kase.scan().catch((err) => log.warn('complaint cases: first scan failed', { error: err.message }));
 
 // In production the server also hosts the built front end.
 const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
@@ -207,6 +209,7 @@ const worker = setInterval(async () => {
     await kpi.cancellations.pauseTick(localDate(Date.now())).catch((err) => log.error('pause reminders failed', { error: err.message }));
     complaints.maybeRun().catch((err) => log.error('complaints automatic update failed', { error: err.message }));
     tracker.maybeSync({ teams: trackerTeams });
+    tracker.kase.tick().catch((err) => log.error('complaint cases: tick failed', { error: err.message }));
     lateAlerts.maybeRun().catch((err) => log.error('late alerts failed', { error: err.message }));
     await reports.raiseDigest().catch((err) => log.error('monthly raise check failed', { error: err.message }));
     await placement.purge();

@@ -1,12 +1,14 @@
 // The conversation toolbar's "Complaint" button: opens the complaint already made for this
 // conversation, or makes one (prefilled from the conversation) and opens it. Beside it,
 // "Positive feedback" puts the conversation on the Input to UM Portal - Positive Feedback list.
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type ConversationDetail } from '../inbox/api';
 import { insights } from '../lib/customer360';
 import type { Booking } from '../types';
 import { tracker } from './api';
+import { StartCaseDialog } from './CaseV2';
 
 export function ComplaintButtons({ detail }: { detail: ConversationDetail }) {
   const navigate = useNavigate();
@@ -15,6 +17,12 @@ export function ComplaintButtons({ detail }: { detail: ConversationDetail }) {
   const key = ['tracker', 'conversation', c.id];
   const linked = useQuery({ queryKey: key, queryFn: () => tracker.forConversation(c.id), staleTime: 15_000 });
   const open = linked.data?.complaints.find((r) => r.open ?? r.state !== 'done');
+  // Case v2: a new case starts by picking its booking.
+  const meta = useQuery({ queryKey: ['tracker', 'meta'], queryFn: tracker.meta, staleTime: 5 * 60_000 });
+  const [picking, setPicking] = useState(false);
+  const markConversation = async (_id: number, existing: boolean) => {
+    if (!existing && !c.complaint) await inbox.patch(c.id, { complaint: { booking_id: c.l27_booking_id, status: 'open', outcome: 'pending' } });
+  };
   const open_ = useMutation({
     mutationFn: async () => {
       if (open) return open.id;
@@ -39,9 +47,10 @@ export function ComplaintButtons({ detail }: { detail: ConversationDetail }) {
   const error = (open_.error || flag.error) as Error | null;
   return (
     <>
-      <button className="secondary" disabled={open_.isPending} title={open ? `Open "${open.title}"` : 'Start a complaint for this conversation'} onClick={() => open_.mutate()}>{open ? 'Complaint ●' : c.complaint || linked.data?.complaints.length ? 'Complaint ✓' : 'Complaint'}</button>
+      <button className="secondary" disabled={open_.isPending} title={open ? `Open "${open.title}"` : 'Start a complaint for this conversation'} onClick={() => (!open && meta.data?.case_v2 ? setPicking(true) : open_.mutate())}>{open ? 'Complaint ●' : c.complaint || linked.data?.complaints.length ? 'Complaint ✓' : 'Complaint'}</button>
       <button className="secondary" disabled={flag.isPending} title={waiting ? 'Waiting to be entered in the UM Portal. Click to take it off the list.' : positive?.done_at ? 'Entered in the UM Portal. Click to list it again.' : 'A client praised a cleaner: list it for entry in the UM Portal'} onClick={() => flag.mutate()}>{waiting ? 'Positive feedback ●' : positive?.done_at ? 'Positive feedback ✓' : 'Positive feedback'}</button>
       {error && <span className="error small">{error.message}</span>}
+      {picking && <StartCaseDialog conversationId={c.id} onClose={() => setPicking(false)} beforeOpen={markConversation} />}
     </>
   );
 }
