@@ -118,6 +118,24 @@ describe('migrations', () => {
     await db.close();
   });
 
+  test("the Google review note migration, first applied on dev as 0077, is recorded as 0079 and frees 0077", async () => {
+    const db = await openDb({ migrate: false });
+    const migrations = loadMigrations();
+    await runMigrations(db, { migrations });
+    const { by, checksum } = REPLACED['0077_google_review_note_only'];
+    assert.equal(by, '0079_google_review_note_only');
+    // As the dev database has it: the note migration recorded as 0077, nothing as 0079.
+    await db.query("DELETE FROM schema_migrations WHERE version IN ('0077', '0079')");
+    await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ('0077', '0077_google_review_note_only', $1)", [checksum]);
+    const ran = await runMigrations(db, { migrations });
+    assert.ok(!ran.includes('0079_google_review_note_only'), 'the same statement is not run again');
+    assert.equal((await db.query("SELECT name FROM schema_migrations WHERE version = '0079'")).rows[0].name, '0079_google_review_note_only');
+    assert.ok(!(await db.query("SELECT 1 FROM schema_migrations WHERE name = '0077_google_review_note_only'")).rows.length, '0077 is free for the file production has under that number');
+    assert.equal((await db.query("SELECT name FROM schema_migrations WHERE version = '0078'")).rows[0].name, '0078_complaint_case_v2', "develop's 0078 is left as it is");
+    assert.ok((await migrationStatus(db)).every((s) => s.state === 'applied'));
+    await db.close();
+  });
+
   test('statement splitting ignores semicolons in comments', () => {
     assert.deepEqual(splitStatements('CREATE TABLE a (id int); -- note; here\nCREATE TABLE b (id int, -- x; y\n v int);'), ['CREATE TABLE a (id int)', 'CREATE TABLE b (id int, \n v int)']);
   });
