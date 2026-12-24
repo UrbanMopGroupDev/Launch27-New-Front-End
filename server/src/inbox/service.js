@@ -815,24 +815,28 @@ export function readAttachments(list, channel) {
   return files;
 }
 
-// The agent's email signature. With a team signature (Support settings -> My email signature, on
-// by default) everyone in the Residential inbox uses it, filled in with their own name, title,
-// email and direct phone; their own signature is kept but not used. Commercial staff, and
-// everyone when the team signature is empty, use their own, else their name and the business.
+// The agent's email signature. The team signature (Support settings -> My email signature, on by
+// default) is what everyone in the Residential inbox starts with, filled in with their own name,
+// title, email and direct phone. Anyone can write their own in its place: theirs is then used for
+// their emails only (user_signatures.replaces_team), and everyone else keeps the team's. A
+// signature saved while there was no team signature is kept but not used once the team one is on.
+// Commercial staff, and everyone when the team signature is empty, use their own, else their name
+// and the business.
 export async function signatureFor(q, user) {
   const me = (await one(q, 'SELECT id, name, email, brand, job_title, direct_phone FROM users WHERE id = $1', [user.id])) || user;
-  const own = await one(q, 'SELECT body FROM user_signatures WHERE user_id = $1', [user.id]);
+  const own = await one(q, 'SELECT body, replaces_team FROM user_signatures WHERE user_id = $1', [user.id]);
   const settings = await getSettings(q);
   const fallback = [me.name || '', settings.email_from_name || 'UrbanMop'].filter(Boolean).join('\n');
   const details = { title: me.job_title || '', direct_phone: me.direct_phone || '' };
   const template = String(settings.team_signature || '').trim();
   if (template && me.brand !== 'commercial') {
-    const body = fillTeamSignature(template, { name: me.name, email: me.email, ...details });
+    const team_body = fillTeamSignature(template, { name: me.name, email: me.email, ...details });
     // Which of the person's own details the team signature uses: only those are asked for.
     const uses = { title: /\{\{\s*title\s*\}\}/.test(template), direct_phone: /\{\{\s*direct_phone\s*\}\}/.test(template) };
-    return { body, team: true, custom: false, fallback, details, uses };
+    if (own?.replaces_team) return { body: own.body, team: false, team_on: true, team_body, custom: true, fallback, details, uses };
+    return { body: team_body, team: true, team_on: true, team_body, custom: false, fallback, details, uses };
   }
-  return { body: own?.body ?? fallback, team: false, custom: !!own, fallback, details };
+  return { body: own?.body ?? fallback, team: false, team_on: false, custom: !!own, fallback, details };
 }
 
 // cc (email): more addresses to copy, each checked.

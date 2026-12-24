@@ -569,10 +569,14 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
   }));
 
   // My email signature (Support settings -> My email signature): **bold** and [link](address).
+  // Only ever the signed-in person's own.
   r.get('/me/signature', wrap(async (req, res) => res.json(await svc.signatureFor(db, req.user))));
   r.put('/me/signature', wrap(async (req, res) => {
     const body = String(req.body?.body ?? '').replace(/\r\n/g, '\n').slice(0, 2000).trim();
-    if (body) await db.query('INSERT INTO user_signatures (user_id, body) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET body = EXCLUDED.body, updated_at = now()', [req.user.id, body]);
+    // Saved while the team signature is on: it takes the team signature's place for this person only.
+    // Empty: back to the team signature (or, with none, their name and the business).
+    const replacesTeam = (await svc.signatureFor(db, req.user)).team_on === true;
+    if (body) await db.query('INSERT INTO user_signatures (user_id, body, replaces_team) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO UPDATE SET body = EXCLUDED.body, replaces_team = EXCLUDED.replaces_team, updated_at = now()', [req.user.id, body, replacesTeam]);
     else await db.query('DELETE FROM user_signatures WHERE user_id = $1', [req.user.id]);
     res.json(await svc.signatureFor(db, req.user));
   }));
@@ -1256,6 +1260,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       throw new svc.InboxError(400, e.message);
     }
     if ('settings_editors' in patch) adminOnly(req, 'who can edit settings');
+    // The team signature is everyone's default: admins only. Each person changes their own (PUT /me/signature).
+    if ('team_signature' in patch) adminOnly(req, 'the team signature');
     await db.tx(async (q) => {
       for (const [k, v] of Object.entries(patch)) await q.query('INSERT INTO workspace_settings (key, value, updated_at) VALUES ($1,$2::jsonb, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()', [k, toJson(v)]);
       await svc.audit(q, req.user.id, 'settings.updated', 'workspace', 'settings', patch);

@@ -134,7 +134,7 @@ export function InboxSettingsPage() {
           {tab === 'statuses' && <StatusesSettings canEdit={canEdit} />}
           {tab === 'channels' && <ChannelsPanel isAdmin={isAdmin} canEdit={canEdit} />}
           {tab === 'photo' && <MyPhoto />}
-          {tab === 'signature' && <MySignature canEdit={canEdit} />}
+          {tab === 'signature' && <MySignature isAdmin={isAdmin} />}
           {tab === 'canned' && <CannedEditor canEdit={canEdit} />}
           {tab === 'history' && <HistoryPanel />}
           {tab === 'brands' && <BrandsSettings canEdit={isAdmin} />}
