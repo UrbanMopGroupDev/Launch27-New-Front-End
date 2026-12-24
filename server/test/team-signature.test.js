@@ -131,6 +131,27 @@ describe('team signature over /api', () => {
     assert.match(back.body, /^\*\*Boss\*\*\nCustomer Service Rep\n/);
   });
 
+  test('only admins change the team signature; everyone else changes just their own', async () => {
+    const res = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'ada@urbanmop.ca', password: 'x' }) });
+    const hers = res.headers.get('set-cookie').split(';')[0];
+    const asAda = async (path, body, method = body ? 'POST' : 'GET') => {
+      const r = await fetch(`${base}${path}`, { method, headers: { cookie: hers, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    };
+    const before = (await api('/api/me/signature')).body.body;
+    const refused = await asAda('/api/admin/settings', { team_signature: '**{{name}}**\nOffice Manager' }, 'PUT');
+    assert.equal(refused.status, 403);
+    assert.match(refused.body.error, /Only admins can change the team signature/);
+    assert.equal((await asAda('/api/admin/settings', { team_signature: null }, 'PUT')).status, 403, 'restoring the default too');
+    assert.equal((await api('/api/me/signature')).body.body, before, 'nobody else was changed');
+    // Other Support settings are still hers to change, and so is her own signature.
+    assert.equal((await asAda('/api/admin/settings', { email_from_name: 'UrbanMop' }, 'PUT')).status, 200);
+    const own = (await asAda('/api/me/signature', { body: '**Ada Example**\nOffice Manager' }, 'PUT')).body;
+    assert.equal(own.custom, true);
+    assert.equal(own.body, '**Ada Example**\nOffice Manager');
+    assert.equal((await api('/api/me/signature')).body.body, before);
+  });
+
   test('an admin changes the team signature for everyone', async () => {
     const out = await api('/api/admin/settings', { team_signature: '**{{name}}** · UrbanMop' }, 'PUT');
     assert.equal(out.status, 200);

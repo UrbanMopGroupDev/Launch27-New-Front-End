@@ -5,7 +5,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { inbox, type MySignatureInfo, type WorkspaceSettings } from './api';
 import { SignaturePreview } from './signature';
 
-export function MySignature({ canEdit = false }: { canEdit?: boolean }) {
+// Everyone sets their own signature here. Only admins see and change the team signature (the default).
+export function MySignature({ isAdmin = false }: { isAdmin?: boolean }) {
   const q = useQuery({ queryKey: ['inbox', 'signature'], queryFn: inbox.signature });
   // Writing my own in place of the team signature: open until saved or cancelled.
   const [writing, setWriting] = useState(false);
@@ -13,7 +14,7 @@ export function MySignature({ canEdit = false }: { canEdit?: boolean }) {
   return (
     <>
       {q.data.team && !writing ? <MyDetails info={q.data} onWriteOwn={() => setWriting(true)} /> : <OwnSignature info={q.data} onDone={() => setWriting(false)} />}
-      {canEdit && <TeamSignature />}
+      {isAdmin && <TeamSignature />}
     </>
   );
 }
@@ -113,7 +114,7 @@ function OwnSignature({ info, onDone }: { info: MySignatureInfo; onDone: () => v
   );
 }
 
-// For whoever can change Support settings: the signature everyone starts with.
+// For admins: the signature everyone starts with.
 function TeamSignature() {
   const qc = useQueryClient();
   const wf = useQuery({ queryKey: ['inbox', 'workforce'], queryFn: inbox.workforce });
@@ -139,7 +140,7 @@ function TeamSignature() {
     <section className="card">
       <h3>Team signature</h3>
       <p className="muted small">
-        The signature everyone in the Residential inbox starts with (Commercial staff keep their own). <b>{'{{name}}'}</b>, <b>{'{{title}}'}</b>, <b>{'{{email}}'}</b> and <b>{'{{direct_phone}}'}</b> become each
+        The signature everyone in the Residential inbox starts with (Commercial staff keep their own). Only admins see and change it. <b>{'{{name}}'}</b>, <b>{'{{title}}'}</b>, <b>{'{{email}}'}</b> and <b>{'{{direct_phone}}'}</b> become each
         person's own; a line whose detail someone hasn't given is left out for them. Anyone can write their own under My email signature: a change here doesn't reach theirs. Empty: everyone uses their own signature.
       </p>
       <textarea className="full" rows={9} value={value} onChange={(e) => setText(e.target.value)} aria-label="Team signature" />

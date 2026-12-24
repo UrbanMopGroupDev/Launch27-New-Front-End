@@ -185,8 +185,10 @@ both receive a $25 Amazon Gift card. Get It Now", linking to share.urbanmop.ca/e
   **direct phone** (the default uses neither, so nobody is asked)
   (`PUT /api/me/signature-details`; `users.job_title`, `users.direct_phone`, migration 0073).
   Name and email come from their login. A line whose detail is empty is left out.
-- Whoever can change Support settings edits the team signature (`{{name}}`, `{{title}}`,
-  `{{email}}`, `{{direct_phone}}`), restores the default, or empties it so everyone uses their own.
+- **Only admins** see and edit the team signature (`{{name}}`, `{{title}}`, `{{email}}`,
+  `{{direct_phone}}`), restore the default, or empty it so everyone uses their own
+  (`PUT /api/admin/settings` refuses `team_signature` from anyone else, whoever may change the
+  other Support settings). Everyone else changes only their own signature.
 - A signature saved while there was no team signature is kept but not used once the team signature
   is on (the person writes their own again to use it). Commercial staff
   (`users.brand = 'commercial'`) keep their own.

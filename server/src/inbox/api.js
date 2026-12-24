@@ -1240,6 +1240,8 @@ export function createInboxRouter({ db, sessions, cookieName, config, l27, conne
       throw new svc.InboxError(400, e.message);
     }
     if ('settings_editors' in patch) adminOnly(req, 'who can edit settings');
+    // The team signature is everyone's default: admins only. Each person changes their own (PUT /me/signature).
+    if ('team_signature' in patch) adminOnly(req, 'the team signature');
     await db.tx(async (q) => {
       for (const [k, v] of Object.entries(patch)) await q.query('INSERT INTO workspace_settings (key, value, updated_at) VALUES ($1,$2::jsonb, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()', [k, toJson(v)]);
       await svc.audit(q, req.user.id, 'settings.updated', 'workspace', 'settings', patch);
